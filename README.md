@@ -1,8 +1,12 @@
-# macOS userland in a Linux container (work in progress)
+# Juicebox: macOS userland in a Linux container (work in progress)
 
 Apple's own macOS programs (arm64e, from Apple's restore image), with Apple's dyld and Apple's dyld shared cache,
 running on arm64 Linux: Darling serves them as their kernel. Nothing of Apple's is in this repository; the root is
 made on the machine from Apple's download (`make-root.sh`).
+
+Licence: GPL-3.0 (`LICENSE`), as Darling's, which this builds on. It began as the `macos/` directory of
+[agent-sim](https://github.com/AttilaTheFun/agent-sim) (the iOS simulator on arm64 Linux), whose container image and
+Darling build it still starts from.
 
 How a process is put together (`applehost.c` has the long version):
 
@@ -19,7 +23,7 @@ How a process is put together (`applehost.c` has the long version):
 |---|---|
 | `dscbake.c` | the dyld cache as files a Linux process maps as they are |
 | `applehost.c`, `build-applehost.sh` | the kernel side of an Apple process |
-| `patch-kernel.py`, `install.sh` | the changes to Darling (mldr, dyld, darlingserver, the emulation) on top of `scripts/setup-arm64.sh`'s checkout, and their build |
+| `patch-kernel.py`, `install.sh` | the changes to Darling (mldr, dyld, darlingserver, the emulation) on top of the checkout agent-sim's `scripts/setup-arm64.sh` makes (`rebuild.sh` fetches agent-sim at a pinned commit for it), and their build |
 | `make-root.sh` | Apple's system volume and cache into a root directory |
 | `make-user.py` | a local user written into such a root (`make-user.py <root> tester tester --admin --autologin`), logged in at boot where asked |
 | `run-init.sh`, `boot.sh` | a container on that root: a script, or Apple's launchd, as its first process |
@@ -36,20 +40,20 @@ fix ships, no other size). The disk ends about 95 GB full. Run everything as roo
 **2. Darling and the root** (about 12 minutes, most of it Apple's download):
 
 ```sh
-git clone -b macos https://github.com/AttilaTheFun/agent-sim /root/as-macos && cd /root/as-macos
-bash macos/rebuild.sh /root/macos2          # progress in ~/rebuild.log; the root is /root/macos2/root
+git clone https://github.com/AttilaTheFun/juicebox /root/juicebox && cd /root/juicebox
+bash rebuild.sh /root/macos2          # progress in ~/rebuild.log; the root is /root/macos2/root
 rm -rf /root/macos2/fs /root/macos2/cache   # what the root was made from: 22 GB
-python3 macos/make-user.py /root/macos2/root tester tester --admin --autologin
+python3 make-user.py /root/macos2/root tester tester --admin --autologin
 ```
 
-After a change to `macos/`, `bash macos/install.sh` rebuilds what changed (a minute); `build-applehost.sh` alone
+After a change here, `bash install.sh` rebuilds what changed (a minute); `build-applehost.sh` alone
 is enough for `applehost.c`.
 
-**3. Boot.** `bash macos/boot.sh /root/macos2/root /sbin/launchd <seconds>` boots Apple's launchd as process 1 and
+**3. Boot.** `bash boot.sh /root/macos2/root /sbin/launchd <seconds>` boots Apple's launchd as process 1 and
 ends the container when the seconds are up. One boot at a time. What you want run goes in
 `<root>/private/var/db/agent-sim-run.sh` (run once, as root, by a LaunchDaemon; its output is `/tmp/agent-sim-run.out`
 in the lease, and a path below `/Volumes/SystemRoot` in the container is the lease's own). The desktop is up some
-40 s in; give a script a `sleep 15` first. Without launchd, `bash macos/run-init.sh <root> <script> [seconds]` runs
+40 s in; give a script a `sleep 15` first. Without launchd, `bash run-init.sh <root> <script> [seconds]` runs
 a script as the first process (its own prefix: `DPREFIX=/root/.macos-prefix-cli`; stdin is not a terminal, so give
 programs that read it `< /dev/null`). The prefix (`~/.macos-prefix`) is the root's writable layer: delete it for a
 clean system.
@@ -82,7 +86,7 @@ codesign and xcrun work under `run-init.sh`; ibtool for iOS needs step 5 and lau
 cd /private/var/run/com.apple.security.cryptexd/mnt/com.apple.iPhoneOS.SimulatorRuntime-*/Library/Developer/CoreSimulator/Profiles/Runtimes
 sudo COPYFILE_DISABLE=1 tar -cf - "iOS 27.2.simruntime" | nc 192.168.64.1 <port>
 # in the lease: unpacked into <root>/Library/Developer/CoreSimulator/Profiles/Runtimes, then, once
-python3 macos/bake-sim-cache.py "<root>/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.2.simruntime/Contents/Resources/RuntimeRoot/System/Library/Caches/com.apple.dyld/"dyld_sim_shared_cache_arm64*
+python3 bake-sim-cache.py "<root>/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.2.simruntime/Contents/Resources/RuntimeRoot/System/Library/Caches/com.apple.dyld/"dyld_sim_shared_cache_arm64*
 ```
 
 (`bake-sim-cache.py` changes the cache's files, each once, and leaves the others as they are.) Then in the run
@@ -127,10 +131,10 @@ runtime).
 **Metal itself as the GPU's host** (2026-12-02; `metalhost/`). mtlvk draws on Vulkan; for what a Mac draws, bit for
 bit, iokitd's commands go to a Mac's Metal instead:
 
-1. In the container, before the boot: `python3 -u macos/metalhost/relay.py /tmp/macos-mtlvk.sock <port>` (a port of
+1. In the container, before the boot: `python3 -u metalhost/relay.py /tmp/macos-mtlvk.sock <port>` (a port of
    the container that a Mac can reach: a Nimbus lease's forwarded one). It keeps the buffers' memory, which no Mac
    across a network can map, in step both ways. Start one afresh for each boot.
-2. On a Mac (a Nimbus macOS VM): `swiftc -O -o metalhost macos/metalhost/main.swift`, then
+2. On a Mac (a Nimbus macOS VM): `swiftc -O -o metalhost metalhost/main.swift`, then
    `metalhost --connect <container's address>:<port>` in a loop (it ends when a boot does; from a Nimbus VM the
    container's forwarded port is at 192.168.64.1).
 3. Boot with `METAL_HOST_READY=1` (`boot.sh` then leaves the socket to the relay and starts no mtlvk). One program of
@@ -206,7 +210,7 @@ State (2026-12-01, macOS 27.0.1 26A434, in one Nimbus container lease):
   launching and installing apps, input.
 - Compute passes run at the host (2026-12-01): a compute pipeline, its textures, samplers and buffers and its
   dispatches go to mtlvk as render passes do. Kernels with an imageblock (CoreAnimation's blurs, CoreImage's) need
-  mtlvk to be told the imageblock's size: apply `macos/patches/mtlvk-imageblock-size.patch` in `~/x86sim` and build
+  mtlvk to be told the imageblock's size: apply `patches/mtlvk-imageblock-size.patch` in `~/x86sim` and build
   `linux/mtlvk` again (`cargo build --release`). With an mtlvk as it comes, set `IOKITD_NO_IMAGEBLOCK_KERNELS` for
   iokitd, or the first blur stops mtlvk.
 - File watches work (kqueue's vnode events; no file was ever watched on arm64 before: see `install.sh` and
@@ -230,19 +234,19 @@ State (2026-12-01, macOS 27.0.1 26A434, in one Nimbus container lease):
   and `log show` (logd's unified log) all work. configd, notifyd, securityd, loginwindow and the like stay up. Two
   faults are left per boot: an assertion in analyticsd and a trap in Spotlight's metadata server.
 - Darling's own programs run beside Apple's (started with `DYLD_ROOT_PATH` naming Darling's tree; mldr loads them
-  above 2^46). Darling's `iokitd` runs this way as a LaunchDaemon and is the host's IOKit; `macos/iokitd` adds the
+  above 2^46). Darling's `iokitd` runs this way as a LaunchDaemon and is the host's IOKit; `iokitd` adds the
   services Apple's programs look for first (IOHIDSystem with its shared event memory, and stand-ins by name for the
   TimeSync driver). With `IOKITD_TRACE` it says what it is asked: `/tmp/iokitd.err` is the list of what is missing.
 - WindowServer starts, opens IOHIDSystem, gets its time-sync manager from clocksyncd, makes its session and finds
-  the display: `macos/iokitd` publishes a virtual Mac's (`AppleParavirtDisplay`, an IOMobileFramebuffer, 1920 by
+  the display: `iokitd` publishes a virtual Mac's (`AppleParavirtDisplay`, an IOMobileFramebuffer, 1920 by
   1200) with IOSurfaceRoot beside it. WindowServer looks up the display's surface, which applehost maps into it,
   and submits a first swap; iokitd writes each submitted frame to `/tmp/iomfb-frame-<n>.ppm` (black so far). It
   registers its hot-plug, power and vsync callbacks (notification ports; none is called yet).
 - WindowServer runs with Apple's own Metal plugin for a virtual Mac's GPU (`AppleParavirtGPUMetalIOGPUFamily`,
-  unmodified), and what it draws is drawn: `macos/iokitd` answers the GPU's kernel interface as a virtual Mac's
-  kernel does (device, queues, resources, shared memory, submits; learnt with `macos/metal-probe` on a real one),
+  unmodified), and what it draws is drawn: `iokitd` answers the GPU's kernel interface as a virtual Mac's
+  kernel does (device, queues, resources, shared memory, submits; learnt with `metal-probe` on a real one),
   reads the plugin's command stream and hands it to **mtlvk**, x86Sim's Metal on Vulkan (Mesa's lavapipe without a
-  GPU; `boot.sh` starts one), which the iOS phones draw with too (`macos/iokitd/MetalHost.h`): shader functions
+  GPU; `boot.sh` starts one), which the iOS phones draw with too (`iokitd/MetalHost.h`): shader functions
   as the metallibs they arrive as, render pipelines from Metal's own packed descriptions, samplers, depth and
   stencil states, textures over the program's memory, over IOSurfaces, or the host's own, and the dozen commands
   WindowServer uses (render pass, pipeline, buffers, textures, samplers, viewport, scissor, draws). The probe's

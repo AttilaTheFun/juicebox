@@ -564,7 +564,7 @@ static long client_memory(uint32_t connection, uint32_t reply_port, uint32_t mem
 	return result;
 }
 
-// A surface's Mach port (IOSurfaceCreateMachPort; macos/iokitd/AppleServices.mm, selector 35): iokitd answers a
+// A surface's Mach port (IOSurfaceCreateMachPort; iokitd/AppleServices.mm, selector 35): iokitd answers a
 // word that names the surface ('APOR', the ID below), and the port is made here: a fileport of the small file of
 // iokitd's that names the surface, which goes to another program in a message as any port does.
 static uint32_t surface_port(uint32_t connection, uint32_t reply_port, uint32_t surface)
@@ -595,7 +595,7 @@ static uint32_t surface_of_port(uint32_t port)
 }
 
 // A word of an answer from iokitd that names memory of the connection where a kernel's answer has an address (the
-// GPU's shared regions and queues; macos/iokitd/AppleServices.mm, clientMemoryWord): 0x415056 in its top 24 bits,
+// GPU's shared regions and queues; iokitd/AppleServices.mm, clientMemoryWord): 0x415056 in its top 24 bits,
 // then 16 bits of which memory and 24 of an offset into it. The memory is mapped here once for a connection and the
 // word becomes the address.
 static struct { uint32_t connection, type; uint64_t address; } client_maps[512];
@@ -1294,7 +1294,7 @@ static long mach_msg2(long* a)
 	if (request && ret == 0 && id == 2865)
 	{
 		// An IOSurface record from iokitd (a create or a lookup's answer to IOConnectCallMethod): it names the surface
-		// where the kernel's has addresses (macos/iokitd/AppleServices.mm). The surface's memory and its two shared
+		// where the kernel's has addresses (iokitd/AppleServices.mm). The surface's memory and its two shared
 		// regions are mapped here and their addresses written in.
 		uint32_t* r = (uint32_t*) (rcv_addr ? rcv_addr : data);
 		if (r[5] == 2965 && r[8] == 0 && r[1] >= 44 + r[9])
@@ -3798,7 +3798,7 @@ static void audit_write(const char* name, const uint8_t* info)
 }
 
 // The session's ID into the task's audit token, which darlingserver keeps and stamps on what the task sends
-// (task_set_info with a flavor of this project's: macos/install.sh). Servers know their callers' sessions by it.
+// (task_set_info with a flavor of this project's: install.sh). Servers know their callers' sessions by it.
 static void audit_tell(void)
 {
 	if (!kernel)

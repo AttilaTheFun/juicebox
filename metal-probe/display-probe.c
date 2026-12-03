@@ -1,5 +1,5 @@
 // What a virtual Mac's display answers: the calls WindowServer makes on its IOMobileFramebuffer connection that
-// only read (their selectors by name are in macos/iokitd/AppleServices.mm), made here on a real one and printed, so
+// only read (their selectors by name are in iokitd/AppleServices.mm), made here on a real one and printed, so
 // that iokitd's display can answer the same.
 //   clang display-probe.c -framework IOKit -framework CoreFoundation -o display-probe && sudo ./display-probe
 #include <CoreFoundation/CoreFoundation.h>

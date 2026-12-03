@@ -1,4 +1,4 @@
-// Built into Darling's iokitd by macos/install.sh (under iokitd's own licence, the GPL version 3 or later).
+// Built into Darling's iokitd by install.sh (under iokitd's own licence, the GPL version 3 or later).
 //
 // The services of a Mac's IOKit that Apple's own programs look for at start and that iokitd, made for programs
 // running on Darling's libraries, does not have. Each is here as far as its first client needs it: WindowServer
@@ -157,7 +157,7 @@ private:
 // (the pixels, and two 16 KB shared regions the framework reads its state from), answers a record whose first
 // word names the surface (kAppleSurfaceMagic | ID) instead of an address, and lends the three files as the
 // connection's memory (types ID * 4 + 0, 1, 2). applehost, on the caller's side, sees the record go by, maps the
-// files and writes the addresses in (macos/applehost.c).
+// files and writes the addresses in (applehost.c).
 static const uint64_t kAppleSurfaceMagic = 0x4153524600000000ull; // "ASRF", the ID below
 static const uint32_t kAppleSurfacePortBase = 0x53000000;          // a surface's "Mach port" as a number: this | ID
 
@@ -284,7 +284,7 @@ static AppleSurface* displaySurface(void)
 // Memory the kernel would map into the program that asks (the GPU's shared pages and queues): a file here, named in
 // an answer by a word applehost knows (the top 24 bits say so, then 16 bits of which memory, the connection's
 // "client memory" type, and 24 bits of an offset into it). applehost maps the file where the answer goes and writes
-// the address in the word's place (macos/applehost.c, client memory words).
+// the address in the word's place (applehost.c, client memory words).
 static const uint64_t kClientMemoryWord = 0x415056ull << 40;
 static inline uint64_t clientMemoryWord(uint32_t type, uint32_t offset = 0)
 {
@@ -672,7 +672,7 @@ public:
 
 // Metal's connection to a virtual Mac's GPU (AppleParavirtGPU's user client of type 5, the IOGPU family's device
 // connection): what Apple's Metal plugin for it, AppleParavirtGPUMetalIOGPUFamily, asks as it makes its device, and
-// what a virtual Mac answers (macos/metal-probe: traced on one). Selectors:
+// what a virtual Mac answers (metal-probe: traced on one). Selectors:
 //   2    the family's configuration (536 bytes)      0   memory limits (64 bytes)
 //   5    the device's ID and two shared regions      265 the host's capabilities (292 bytes, AppleParavirt's own)
 //   7    a command queue (its number and ID)         16  a notification queue (shared: an IODataQueue) and its ID
@@ -1131,7 +1131,7 @@ private:
 	// the kernel's commands for it, one after another as a type, a size and that many bytes in all. Type 0x10000
 	// runs pieces of Metal's own commands: a count, then for each the number of the resource (a buffer) they are
 	// in and their length. There: the length again (8 bytes), then commands as a number, a size (with these 8
-	// bytes) and their arguments, as the plugin's encoders wrote them (macos/metal-probe/ops.py lists them).
+	// bytes) and their arguments, as the plugin's encoders wrote them (metal-probe/ops.py lists them).
 	// Done so far, in software: the clear of a render pass's color attachments. Everything else is skipped.
 	// The host's objects for this connection's: a resource's memory is a buffer of the host's over the same pages
 	// (its descriptor goes along), a texture one over that buffer's bytes, drawn by the host and copied back to
@@ -1259,7 +1259,7 @@ private:
 	// in a second plane, which SwiftUI's renderer draws its layers into; 552 to 555) are no formats of the host's:
 	// such a texture is one of 16-bit floats there, which holds the same values and more. Nothing reads its
 	// memory but the GPU, and a pipeline that draws into one is made for the same format (hostRenderPipeline).
-	// (A host that is Metal itself, macos/metalhost, has them: asked once, with a small texture of 550. There the
+	// (A host that is Metal itself, metalhost, has them: asked once, with a small texture of 550. There the
 	// format stays what the program asked for, and what it draws is rounded as on a Mac: an icon drawn through
 	// 16-bit floats instead differed from the Mac's by a level or two around every shape.)
 	uint32_t hostFormat(uint32_t format)
@@ -2961,7 +2961,7 @@ void registerAppleServices(ServiceRegistry* registry)
 	surfaces->registerInPlane(kIOServicePlane, "IOSurfaceRoot", resources);
 
 	// Stand-ins by name (IOKITD_STAND_INS, separated by commas): services that only have to be there, each with a
-	// connection that takes every call. The list is the LaunchDaemon's (macos/make-root.sh), with the reason for each.
+	// connection that takes every call. The list is the LaunchDaemon's (make-root.sh), with the reason for each.
 	const char* names = getenv("IOKITD_STAND_INS");
 	NSArray* list = names ? [[NSString stringWithUTF8String: names] componentsSeparatedByString: @","] : @[];
 	for (NSString* name in list)

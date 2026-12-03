@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Darling's XNU emulation (libsystem_kernel) for applehost (macos/applehost.c):
+# Darling's XNU emulation (libsystem_kernel) for applehost (applehost.c):
 #  - every signal handler the emulation gives Linux enters and leaves through a hook, and so does its call of the
 #    program's own handler (applehost switches the thread register there). With no hook set nothing changes.
 #  - __darling_applehost_interface(): the system call and Mach trap tables, the registered thread entry points, the
@@ -191,7 +191,7 @@ s = open(p).read()
 if "__darling_applehost_interface" not in s:
     s += """
 #ifndef VARIANT_DYLD
-// applehost (macos/applehost.c) serves a program of Apple's macOS through these
+// applehost (applehost.c) serves a program of Apple's macOS through these
 #include <stdbool.h>
 #include <darling/emulation/xnu_syscall/mach/mach_syscall_table.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.h>

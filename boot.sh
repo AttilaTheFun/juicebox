@@ -1,7 +1,7 @@
 #!/bin/bash
 # Boots a container on Apple's root with a program of the root as its first process (Apple's launchd by default) for
 # some seconds, and shows what that process wrote. APPLEHOST_VERBOSE=1: every system call of every Apple process.
-#   macos/boot.sh <Apple root> [program, default /sbin/launchd] [seconds, default 30]
+#   boot.sh <Apple root> [program, default /sbin/launchd] [seconds, default 30]
 ROOT=${1:?usage: boot.sh <root> [program] [seconds]}
 INIT=${2:-/sbin/launchd}
 WAIT=${3:-30}
@@ -59,10 +59,10 @@ for limit in max_user_instances:65536 max_user_watches:1048576; do
 	[ "$(cat $f 2>/dev/null || echo 0)" -ge "${limit##*:}" ] || echo "${limit##*:}" > $f 2>/dev/null || echo "boot.sh: could not raise $f" >&2
 done
 # The GPU's host for this boot: x86Sim's mtlvk (Metal on Vulkan; Mesa's lavapipe without a GPU), where iokitd sends
-# what Metal draws (macos/iokitd/MetalHost.h). setup-arm64.sh builds it; without it nothing is drawn.
+# what Metal draws (iokitd/MetalHost.h). setup-arm64.sh builds it; without it nothing is drawn.
 MTLVK_BIN=${MTLVK:-$HOME/x86sim/linux/mtlvk/target/release/mtlvk}
 MTLVK_SOCKET=/tmp/macos-mtlvk.sock
-# (METAL_HOST_READY=1: something else already listens there, macos/metalhost/relay.py for a Mac's own Metal: left alone)
+# (METAL_HOST_READY=1: something else already listens there, metalhost/relay.py for a Mac's own Metal: left alone)
 [ -f /tmp/macos-mtlvk.pid ] && kill "$(cat /tmp/macos-mtlvk.pid)" 2>/dev/null
 [ -n "$METAL_HOST_READY" ] || rm -f "$MTLVK_SOCKET"
 if [ -z "$METAL_HOST_READY" ] && [ -x "$MTLVK_BIN" ]; then

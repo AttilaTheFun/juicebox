@@ -1,6 +1,6 @@
 #!/bin/bash
 # Boots a container whose root is Apple's system volume and runs a shell script in it as its first process.
-#   macos/run-init.sh <Apple root (a directory)> <script> [seconds]
+#   run-init.sh <Apple root (a directory)> <script> [seconds]
 # The script's output comes back on stdout. The prefix (the root's writable layer) is ~/.macos-prefix.
 ROOT=${1:?usage: run-init.sh <root> <script> [seconds]}
 SCRIPT=${2:?usage: run-init.sh <root> <script> [seconds]}

@@ -3,7 +3,7 @@ mtlvk: a compute encoder's imageblock size
 mtlvk's protocol had no command for setImageblockWidth:height:, so a kernel with an imageblock ran at the encoder's
 1 by 1. CoreAnimation's blurs and CoreImage's kernels in the iOS simulator set 32 by 32 or 16 by 32: their first
 dispatch wrote past the workgroup's memory in lavapipe and mtlvk stopped ("corrupted size vs. prev_size"). Command 23
-carries the size to metal2vulkan's set_imageblock_size. macos/iokitd sends it; apply with `git -C ~/x86sim apply`,
+carries the size to metal2vulkan's set_imageblock_size. iokitd sends it; apply with `git -C ~/x86sim apply`,
 then `cargo build --release` in linux/mtlvk.
 
 diff --git a/linux/mtlvk/src/conn.rs b/linux/mtlvk/src/conn.rs

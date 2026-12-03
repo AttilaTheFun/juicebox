@@ -3,7 +3,7 @@
 // draw with too, over its own wire protocol, VKMTL (x86Sim's host/metalhostd/vkmtl_proto.h): a Unix socket, one
 // message after another as {u32 operation, u32 size, u64 sequence} and that many bytes, replies with the request's
 // sequence and the operation's top bit set, events (a command buffer is done) in between, and the memory of
-// buffers as descriptors beside their message. The socket's path is in IOKITD_MTLVK_SOCKET (macos/boot.sh starts
+// buffers as descriptors beside their message. The socket's path is in IOKITD_MTLVK_SOCKET (boot.sh starts
 // an mtlvk for the boot); without it nothing is drawn and command buffers are only said to be done.
 #ifndef AGENT_SIM_METAL_HOST_H
 #define AGENT_SIM_METAL_HOST_H

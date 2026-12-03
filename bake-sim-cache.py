@@ -10,7 +10,7 @@
 # Without them a thread-local variable of a simulator process is looked up from address 0 (libdyld's tlv_get_addr):
 # backboardd, securityd, locationd and others stopped with SIGSEGV at their first one.
 #
-#   macos/bake-sim-cache.py <RuntimeRoot/System/Library/Caches/com.apple.dyld/dyld_sim_shared_cache_arm64> [more files]
+#   bake-sim-cache.py <RuntimeRoot/System/Library/Caches/com.apple.dyld/dyld_sim_shared_cache_arm64> [more files]
 #
 # Each file is changed in place, once: a file beside it (<file>.agent-sim-baked) says it was done, since a second pass
 # would take the rewritten thread register reads for reads of the CPU number. Apple's runtime stays where it is.

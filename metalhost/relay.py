@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Between iokitd and a metalhost on another machine (macos/metalhost/main.swift): iokitd speaks VKMTL on a Unix
+# Between iokitd and a metalhost on another machine (metalhost/main.swift): iokitd speaks VKMTL on a Unix
 # socket and hands its buffers over as memory (descriptors beside BUF_NEW), which no Mac across a network can map.
 # This keeps the memory here and the far host's copies the same as it:
 #   - BUF_NEW goes on without its descriptor (the host makes a buffer of its own, zeroed);
@@ -9,9 +9,9 @@
 # Everything else passes through as it is.
 #
 #   relay.py <unix socket path> <tcp port>
-#   RELAY_RECORD=<file>: every message for the host is kept there too (macos/metalhost/replay.py)
+#   RELAY_RECORD=<file>: every message for the host is kept there too (metalhost/replay.py)
 #
-# iokitd connects to the path (IOKITD_MTLVK_SOCKET; macos/boot.sh leaves it alone with METAL_HOST_READY=1),
+# iokitd connects to the path (IOKITD_MTLVK_SOCKET; boot.sh leaves it alone with METAL_HOST_READY=1),
 # the host dials the port (a Nimbus VM reaches a container's forwarded port, not the other way round). One iokitd
 # and one host at a time; when either goes, both are closed and the next pair is waited for.
 # (A development tool: its place in the end is inside iokitd.)

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Puts applehost into a patched Darling checkout (setup-arm64.sh's ~/darling) and rebuilds its dyld.
-#   macos/install.sh [darling checkout]
+#   install.sh [darling checkout]
 set -e
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 D=${1:-$HOME/darling}
@@ -207,7 +207,7 @@ if old in s[at:at + 600]:
 PY
 # ... and a task's audit session: task_set_info with a flavor of applehost's own ('AUDT') puts the session's ID and its audit user in the
 # task's audit token, which every message the task sends carries and its children start with. (XNU keeps the
-# session with the process's credentials; the emulation has none, and applehost keeps them: macos/applehost.c.)
+# session with the process's credentials; the emulation has none, and applehost keeps them: applehost.c.)
 python3 - "$D/src/external/darlingserver/duct-tape/src/task.c" <<'PY'
 import sys
 p = sys.argv[1]
@@ -485,12 +485,12 @@ static kern_return_t own_port(mach_port_t* port)
 """ + old, 1)
     open(p, "w").write(s)
 PY
-# ... with the services Apple's own programs look for (macos/iokitd), and, with IOKITD_TRACE in its environment, what
+# ... with the services Apple's own programs look for (iokitd), and, with IOKITD_TRACE in its environment, what
 # it is asked: every matching dictionary with how many services matched, and every IOServiceOpen
 cp "$HERE/iokitd/AppleServices.mm" "$HERE/iokitd/MetalHost.h" "$D/src/external/iokitd/src/"
 # (the routines iokitd does not have say so where its trace goes, not on a stdout nobody reads)
 sed -i 's/printf("STUB called: %s\\n", __FUNCTION__)/fprintf(stderr, "iokitd: stub %s\\n", __FUNCTION__)/' "$D/src/external/iokitd/src/stubs.c" "$D/src/external/iokitd/src/stubs-powermanagement.c"
-# (IOConnectSetNotificationPort, IOConnectGetService and IOServiceWaitQuiet are macos/iokitd's)
+# (IOConnectSetNotificationPort, IOConnectGetService and IOServiceWaitQuiet are iokitd's)
 sed -i -E 's/^kern_return_t is_(io_connect_set_notification_port_64|io_connect_get_service|io_service_wait_quiet)$/kern_return_t unused_is_\1/' "$D/src/external/iokitd/src/stubs.c"
 python3 - "$D/src/external/iokitd" <<'PY'
 import sys
@@ -534,7 +534,7 @@ if "IOKITD_TRACE" not in s:
 
 	return matching;""", 1)
     open(p, "w").write(s)
-# Apple's programs get macos/iokitd's IOSurfaceRoot; Darling's own is not registered beside it
+# Apple's programs get iokitd's IOSurfaceRoot; Darling's own is not registered beside it
 p = d + "/src/main.mm"
 s = open(p).read()
 if "	IOSurfaceRoot::registerSelf(registry);\n" in s:
@@ -626,7 +626,7 @@ L=$(find "$D/build/src/startup" -maxdepth 1 -name darling -type f | head -1)
 [ -n "$L" ] && put "$L" /usr/local/bin/darling && chmod 4755 /usr/local/bin/darling
 I=$(find "$D/build/src/external/iokitd" -maxdepth 1 -name iokitd -type f | head -1)
 [ -n "$I" ] && put "$I" /usr/local/libexec/darling/usr/sbin/iokitd
-# mtlvk, the GPU's host (x86Sim's, in the image as it comes): our changes to it (macos/patches/mtlvk-*.patch), once.
+# mtlvk, the GPU's host (x86Sim's, in the image as it comes): our changes to it (patches/mtlvk-*.patch), once.
 # Without the imageblock size's command it answers "unknown command 23" and fails every command buffer that runs a
 # blur or a glass kernel: an app icon rendered by actool then has its artwork and none of its shading.
 X=${X86SIM:-$HOME/x86sim}

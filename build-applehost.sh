@@ -2,7 +2,7 @@
 # Builds applehost.c as an arm64 macOS program for Darling, with the Darling build's own SDK and ld64 (as
 # scripts/build-simhost-arm64.sh builds x86Sim's simhost), linked above 2^46: the kernel side's code is there. Its
 # libraries are Darling's, from Darling's own tree, whatever root the process is in (LC_DYLD_ENVIRONMENT; dyld takes no DYLD_ROOT_PATH from a load command).
-#   macos/build-applehost.sh [darling checkout] [output]
+#   build-applehost.sh [darling checkout] [output]
 set -e
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 D=${1:-$HOME/darling}

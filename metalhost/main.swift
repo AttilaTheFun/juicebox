@@ -1,10 +1,10 @@
 // metalhost: the GPU's host on a Mac. What mtlvk is on Linux (Metal's commands run on Vulkan), this is where the
 // machine has Metal itself: it takes the same wire protocol, VKMTL (x86Sim's host/metalhostd/vkmtl_proto.h, the
-// operations macos/iokitd/MetalHost.h sends), and runs every command on the Mac's own GPU. A macOS container's
+// operations iokitd/MetalHost.h sends), and runs every command on the Mac's own GPU. A macOS container's
 // drawing is then the Mac's, to the pixel, where mtlvk's on a software or another vendor's Vulkan is only close.
 //
 // The container and the Mac share no memory, so buffers are copies here (the protocol's own fallback: BUF_NEW
-// without a descriptor, BUF_WRITE, BUF_READ). macos/metalhost/relay.py stands between iokitd, which hands its
+// without a descriptor, BUF_WRITE, BUF_READ). metalhost/relay.py stands between iokitd, which hands its
 // buffers over as memory, and this program: it sends what changed in them before a command buffer and takes back
 // what the GPU wrote (the one message this program adds, 102: {u64 buffer, u64 offset, u64 length, bytes}, sent
 // before the command buffer's "done").

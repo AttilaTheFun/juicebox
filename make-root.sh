@@ -1,7 +1,7 @@
 #!/bin/bash
 # Makes the root of a macOS container: Apple's system volume and its dyld cache, out of Apple's own restore image,
 # on this machine (they are Apple's: fetched here, never committed or published, like the iOS runtime).
-#   macos/make-root.sh <work directory> [build]          (default build 26A434, macOS 27.0.1)
+#   make-root.sh <work directory> [build]          (default build 26A434, macOS 27.0.1)
 # Needs ~90 GB free while it runs (the restore image is deleted when its parts are out) and leaves <work>/root
 # (~30 GB: the system volume, 23 GB, and the baked cache, 6.6 GB). Run as root on arm64 Linux with /dev/fuse.
 set -e
@@ -69,7 +69,7 @@ chmod 755 root/sbin/mount
 # waits for a Bluetooth controller's state before anything else
 touch root/private/var/db/.AppleSetupDone
 # Darling's IOKit server, started by Apple's launchd: a program of Darling's own, with Darling's libraries
-# (IOKITD_MTLVK_SOCKET: where the GPU's commands are executed, the socket of the mtlvk that macos/boot.sh starts.
+# (IOKITD_MTLVK_SOCKET: where the GPU's commands are executed, the socket of the mtlvk that boot.sh starts.
 # IOKITD_STAND_INS: services that are only there, with connections that take any call. The TimeSync driver's three:
 # clocksyncd waits for them, and WindowServer waits for clocksyncd's answer when it starts.)
 cat > root/System/Library/LaunchDaemons/dev.agent-sim.iokitd.plist <<'PLIST'
@@ -166,4 +166,4 @@ mkdir -p root/System/Library/dyld
 dscbake "$(ls -d cache/*/ | head -1)" root/System/Library/dyld/baked
 cp "$DYLD" root/System/Library/dyld/baked/dyld
 fusermount3 -u mnt 2> /dev/null || umount mnt || true
-echo "$W/root is ready: macos/run-init.sh $W/root <script>"
+echo "$W/root is ready: run-init.sh $W/root <script>"
