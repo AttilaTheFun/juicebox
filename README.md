@@ -25,6 +25,7 @@ How a process is put together (`applehost.c` has the long version):
 | `applehost.c`, `build-applehost.sh` | the kernel side of an Apple process |
 | `patch-kernel.py`, `install.sh` | the changes to Darling (mldr, dyld, darlingserver, the emulation) on top of the checkout agent-sim's `scripts/setup-arm64.sh` makes (`rebuild.sh` fetches agent-sim at a pinned commit for it), and their build |
 | `make-root.sh` | Apple's system volume and cache into a root directory |
+| `tools/stacks.py` | every thread's stack of a Linux process that runs Darling's or Apple's code, with names (gdb for the registers; symbols from the Mach-O images in its memory): `python3 tools/stacks.py <linux pid>`. What a hung program waits in, when `sample` names nothing |
 | `make-user.py` | a local user written into such a root (`make-user.py <root> tester tester --admin --autologin`), logged in at boot where asked |
 | `run-init.sh`, `boot.sh` | a container on that root: a script, or Apple's launchd, as its first process |
 
@@ -132,7 +133,12 @@ a provisioning profile signs too (2026-12-03: Visor's app, its widget and entitl
 Apple's WWDR intermediate in the System keychain (`security add-certificates -k /Library/Keychains/System.keychain`;
 in the file keychain alone the identity is called valid and codesign still finds no chain). A secret kept in the
 lease's `/dev/shm` is not seen inside (the system's `/dev` is its own): mount a tmpfs elsewhere, seen under
-`/Volumes/SystemRoot`. Xcode alone is enough (no simulator
+`/Volumes/SystemRoot`. Networking as tools use it (2026-12-03, in a booted system as the user): curl, `git` over HTTPS and SSH, Python and
+pip, URLSession (`nscurl`; Network.framework registers a flow with NECP before it opens a socket), `swift package
+resolve`, and Go programs: bazelisk downloads and runs Bazel, `gh` reaches the API. Go hung one run in four until
+a program's `sigaltstack` outlived the call that set it (see applehost.c, at the end of `sigsys`); `boot.sh` marks
+global IPv6 unreachable where the lease's leads nowhere. Not there: `ping` sends and hears nothing (Linux's ICMP
+datagram sockets give no IP header and their own identifier). Xcode alone is enough (no simulator
 runtime).
 
 **Metal itself as the GPU's host** (2026-12-02; `metalhost/`). mtlvk draws on Vulkan; for what a Mac draws, bit for
