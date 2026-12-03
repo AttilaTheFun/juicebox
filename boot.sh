@@ -50,6 +50,15 @@ sleep 2
 done
 NETWORK
 fi
+# IPv6 that leads nowhere: a Nimbus container has a unique local address (fd..) and a default route its router
+# advertises, with nothing behind it, so a connection to a global IPv6 address waits until it times out where a Mac
+# without IPv6 fails at once. Programs that try a name's IPv6 address first (bazelisk: "dial tcp [2600:...]: i/o
+# timeout" after 30 s) never got to its IPv4 one. With only such addresses, global IPv6 is said to be unreachable.
+if ip -6 route show default 2>/dev/null | grep -q . && ! ip -6 -o addr show scope global 2>/dev/null | awk '{print $4}' | grep -qv '^f[cd]'; then
+	ip -6 route replace unreachable 2000::/3 metric 1 2>/dev/null || echo "boot.sh: IPv6 leads nowhere and could not be marked unreachable" >&2
+fi
+# ping without root: Linux lets a group range open ICMP datagram sockets, by default nobody
+echo "0 2147483647" > /proc/sys/net/ipv4/ping_group_range 2>/dev/null || true
 # Linux lends a user 128 inotify instances; the emulation makes one for each watched file's kqueue (a vnode event
 # source of libdispatch). A logged-in desktop gets by; with an iOS simulator's processes beside it the next watch
 # fails ("Too many open files"), which libdispatch takes for a bug in its client and stops the process: the

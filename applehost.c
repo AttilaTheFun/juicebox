@@ -92,6 +92,7 @@ static long linux_syscall(long a1, long a2, long a3, long a4, long a5, long a6, 
 #define LINUX_SA_NODEFER 0x40000000
 #define LINUX_NR_rt_sigprocmask 135
 #define UC_SIGMASK 40
+#define UC_STACK 16
 #define LINUX_PR_SET_NO_NEW_PRIVS 38
 #define LINUX_PR_SET_SECCOMP 22
 #define LINUX_SECCOMP_MODE_FILTER 2
@@ -824,6 +825,30 @@ static long necp_client_action_here(int fd, uint32_t action, uint8_t* id, size_t
 		memcpy(buffer + 96, &broadcast, 4);
 		return 0;
 	}
+	case 17: // add a flow: {agent's UUID, the flow's registration ID, u16 flags, u16 how many statistics}; the ID out
+	{
+		// (What Network.framework asks before it opens a connection's socket, URLSession's among them: without it
+		// every such connection ended "No such file or directory". There is no nexus to give a flow here, so the
+		// framework goes on to a socket of its own, as it does on a Mac for a path without one.)
+		if (slot < 0)
+			return -2;
+		if (!buffer || size < 36)
+			return -22;
+		uint16_t flow_flags;
+		memcpy(&flow_flags, buffer + 32, 2);
+		if (flow_flags & 0x02) // the flow goes by the client's own ID
+			memcpy(buffer + 16, necp_clients[slot].id, 16);
+		else
+		{
+			uint32_t n = __sync_add_and_fetch(&necp_made, 1);
+			memcpy(buffer + 16, necp_clients[slot].id, 12);
+			buffer[16] = 'F';
+			memcpy(buffer + 28, &n, 4);
+		}
+		return 0;
+	}
+	case 18: // remove a flow
+		return slot < 0 ? -2 : 0;
 	case 16: // copy a client's result that has changed: none has
 	case 15:
 		return -2; // ENOENT
@@ -3372,6 +3397,20 @@ static void sigsys(int sig, void* info, void* uc)
 	linux_syscall(0, 0, (long) ((char*) uc + UC_SIGMASK), 8, 0, 0, LINUX_NR_rt_sigprocmask);
 	// (never with SIGSYS blocked, whatever the call left: the next system call would kill the process)
 	*(unsigned long*) ((char*) uc + UC_SIGMASK) &= ~(1ul << (LINUX_SIGSYS - 1));
+	// ... and so is the alternate signal stack: Linux's sigreturn puts back the one the trap's frame recorded
+	// (uc_stack), so the stack a program set with sigaltstack was gone again the moment the call returned. Its
+	// handlers then ran on the interrupted stack. Go's runtime, which sets one for every thread and checks where its
+	// handler runs, took a preemption signal that landed in Go code for a signal on a foreign thread and waited for
+	// ever for a thread record that only cgo programs have (bazelisk, one run in four: its download "hung").
+	if ((int) mc->x[16] == 53 /* sigaltstack */)
+	{
+		struct { void* sp; int flags; unsigned long size; } now;
+		if (linux_syscall(0, (long) &now, 0, 0, 0, 0, 132 /* sigaltstack */) == 0)
+		{
+			now.flags &= ~1; // (SS_ONSTACK says where this call ran, and is no setting)
+			memcpy((char*) uc + UC_STACK, &now, sizeof(now));
+		}
+	}
 	t->in_call = NULL;
 	set_tp(t->apple_tsd);
 }
