@@ -125,7 +125,14 @@ into empty caches, takes about eight minutes (run it with `sudo -u <user> -H`). 
 Bazel and then waits for ever on its socket (Go's network poller on this kqueue); put Bazel's own binary at
 `/usr/local/bin/bazel`. codesign signs there as on a Mac, ad hoc and with an identity imported into a file
 keychain (`security create-keychain`, `unlock-keychain`, `import`, `set-key-partition-list`): the same app and
-certificate give the same CDHash on both, and an ad hoc signature the same bytes. Xcode alone is enough (no simulator
+certificate give the same CDHash on both, and an ad hoc signature the same bytes. An Apple Development identity with
+a provisioning profile signs too (2026-12-03: Visor's app, its widget and entitlements; `codesign --verify --deep
+--strict` passes with the chain up to Apple Root CA), given what a fresh Mac also wants: a p12 with a password
+(Apple's `security import` refuses an empty one), a default keychain before `security cms -D` reads the profile, and
+Apple's WWDR intermediate in the System keychain (`security add-certificates -k /Library/Keychains/System.keychain`;
+in the file keychain alone the identity is called valid and codesign still finds no chain). A secret kept in the
+lease's `/dev/shm` is not seen inside (the system's `/dev` is its own): mount a tmpfs elsewhere, seen under
+`/Volumes/SystemRoot`. Xcode alone is enough (no simulator
 runtime).
 
 **Metal itself as the GPU's host** (2026-12-02; `metalhost/`). mtlvk draws on Vulkan; for what a Mac draws, bit for
