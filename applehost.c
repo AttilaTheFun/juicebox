@@ -825,6 +825,30 @@ static long necp_client_action_here(int fd, uint32_t action, uint8_t* id, size_t
 		memcpy(buffer + 96, &broadcast, 4);
 		return 0;
 	}
+	case 17: // add a flow: {agent's UUID, the flow's registration ID, u16 flags, u16 how many statistics}; the ID out
+	{
+		// (What Network.framework asks before it opens a connection's socket, URLSession's among them: without it
+		// every such connection ended "No such file or directory". There is no nexus to give a flow here, so the
+		// framework goes on to a socket of its own, as it does on a Mac for a path without one.)
+		if (slot < 0)
+			return -2;
+		if (!buffer || size < 36)
+			return -22;
+		uint16_t flow_flags;
+		memcpy(&flow_flags, buffer + 32, 2);
+		if (flow_flags & 0x02) // the flow goes by the client's own ID
+			memcpy(buffer + 16, necp_clients[slot].id, 16);
+		else
+		{
+			uint32_t n = __sync_add_and_fetch(&necp_made, 1);
+			memcpy(buffer + 16, necp_clients[slot].id, 12);
+			buffer[16] = 'F';
+			memcpy(buffer + 28, &n, 4);
+		}
+		return 0;
+	}
+	case 18: // remove a flow
+		return slot < 0 ? -2 : 0;
 	case 16: // copy a client's result that has changed: none has
 	case 15:
 		return -2; // ENOENT
