@@ -92,6 +92,7 @@ static long linux_syscall(long a1, long a2, long a3, long a4, long a5, long a6, 
 #define LINUX_SA_NODEFER 0x40000000
 #define LINUX_NR_rt_sigprocmask 135
 #define UC_SIGMASK 40
+#define UC_STACK 16
 #define LINUX_PR_SET_NO_NEW_PRIVS 38
 #define LINUX_PR_SET_SECCOMP 22
 #define LINUX_SECCOMP_MODE_FILTER 2
@@ -3372,6 +3373,20 @@ static void sigsys(int sig, void* info, void* uc)
 	linux_syscall(0, 0, (long) ((char*) uc + UC_SIGMASK), 8, 0, 0, LINUX_NR_rt_sigprocmask);
 	// (never with SIGSYS blocked, whatever the call left: the next system call would kill the process)
 	*(unsigned long*) ((char*) uc + UC_SIGMASK) &= ~(1ul << (LINUX_SIGSYS - 1));
+	// ... and so is the alternate signal stack: Linux's sigreturn puts back the one the trap's frame recorded
+	// (uc_stack), so the stack a program set with sigaltstack was gone again the moment the call returned. Its
+	// handlers then ran on the interrupted stack. Go's runtime, which sets one for every thread and checks where its
+	// handler runs, took a preemption signal that landed in Go code for a signal on a foreign thread and waited for
+	// ever for a thread record that only cgo programs have (bazelisk, one run in four: its download "hung").
+	if ((int) mc->x[16] == 53 /* sigaltstack */)
+	{
+		struct { void* sp; int flags; unsigned long size; } now;
+		if (linux_syscall(0, (long) &now, 0, 0, 0, 0, 132 /* sigaltstack */) == 0)
+		{
+			now.flags &= ~1; // (SS_ONSTACK says where this call ran, and is no setting)
+			memcpy((char*) uc + UC_STACK, &now, sizeof(now));
+		}
+	}
 	t->in_call = NULL;
 	set_tp(t->apple_tsd);
 }
