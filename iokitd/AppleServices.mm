@@ -965,6 +965,17 @@ public:
 				const uint8_t* asked = (const uint8_t*) arguments->structureInput;
 				hostPrivateTexture(*(const uint32_t*) (asked + 4), asked + 24);
 			}
+			else if (arguments->structureInput && arguments->structureInputSize >= 40 + 39 && formatIsDepthOrStencil(described((const uint8_t*) arguments->structureInput + 40).pixelFormat))
+			{
+				// A depth or stencil texture over a buffer: the host's own. Nothing reads its bytes but the GPU, and
+				// the host keeps no such texture in a buffer's memory ("Stencil8 over a buffer is not held in place").
+				// The simulator's Metal (every texture of its device is over memory it shares with its render
+				// server) makes them for RenderBox, which fills an icon's vector shapes through a stencil: refused,
+				// every such pass ran without its stencil (9,000 a boot) and the icons were drawn without their
+				// artwork.
+				const uint8_t* asked = (const uint8_t*) arguments->structureInput;
+				hostPrivateTexture(*(const uint32_t*) (asked + 4), asked + 40);
+			}
 			else if (arguments->structureInput && arguments->structureInputSize >= 40 + 39)
 			{
 				const uint8_t* asked = (const uint8_t*) arguments->structureInput;
@@ -1749,6 +1760,7 @@ private:
 	// (Metal's pixel formats with depth: 250 Depth16Unorm, 252 Depth32Float, 255 Depth24Unorm_Stencil8, 260
 	// Depth32Float_Stencil8; with stencil: 253 Stencil8, 255, 260, 261 X32_Stencil8, 262 X24_Stencil8)
 	static bool formatHasDepth(uint32_t format) { return format == 250 || format == 252 || format == 255 || format == 260; }
+	static bool formatIsDepthOrStencil(uint32_t format) { return format == 250 || format == 252 || format == 253 || format == 255 || format == 260 || format == 261 || format == 262; }
 	static bool formatHasStencil(uint32_t format) { return format == 253 || format == 255 || format == 260 || format == 261 || format == 262; }
 
 	// (false: nothing of the pass is at the host, and neither the pass nor its draws are given to it. A pass with
