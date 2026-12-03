@@ -1749,6 +1749,15 @@ private:
 	// (Metal's pixel formats with depth: 250 Depth16Unorm, 252 Depth32Float, 255 Depth24Unorm_Stencil8, 260
 	// Depth32Float_Stencil8; with stencil: 253 Stencil8, 255, 260, 261 X32_Stencil8, 262 X24_Stencil8)
 	static bool formatHasDepth(uint32_t format) { return format == 250 || format == 252 || format == 255 || format == 260; }
+	// (bytes a pixel of Metal's formats, for sizes that are estimates: 1 for the 8-bit single channel ones, and so on)
+	static uint64_t formatBytesPerPixel(uint32_t format)
+	{
+		if (format == 1 || (format >= 10 && format <= 14) || format == 253) return 1;
+		if ((format >= 20 && format <= 25) || (format >= 30 && format <= 34) || (format >= 40 && format <= 43) || format == 250) return 2;
+		if ((format >= 103 && format <= 105) || (format >= 110 && format <= 115) || format == 260 || format == 552 || format == 553) return 8;
+		if (format >= 123 && format <= 125) return 16;
+		return 4;
+	}
 	static bool formatHasStencil(uint32_t format) { return format == 253 || format == 255 || format == 260 || format == 261 || format == 262; }
 
 	// (false: nothing of the pass is at the host, and neither the pass nor its draws are given to it. A pass with
@@ -2017,6 +2026,35 @@ private:
 				if (getenv("IOKITD_TRACE"))
 					fprintf(stderr, "iokitd: GPU compute pipeline %u's limits, into buffer %u at %llu: %s\n", *(const uint32_t*) (stream + at + 8),
 						buffer, (unsigned long long) offset, answered ? "answered" : "no such buffer");
+			}
+			if (command == 0x1d5 && size - 8 >= 52)
+			{
+				// What a texture takes in a heap (heapTextureSizeAndAlignWithDescriptor:), asked of the host: the
+				// texture's packed description, at 40 a buffer's reference and at 44 where in it the answer goes, a
+				// size and an alignment of 8 bytes each. Left unanswered both were 0, a heap sized by them was no
+				// heap ("renderbox: unable to create heap: 0", thirty times a boot from the Dock alone) and a texture
+				// asked of a heap was nil. On a Mac the numbers are the host GPU's own layout (RGBA8Unorm: 64 by 64
+				// is 16640 aligned to 2048, 1024 by 1024 is 4227072; 1 by 1 is 256 aligned to 256); here a texture
+				// of a heap is one of the host's own, so they only have to be large enough and shaped alike.
+				vkmtl::TextureDescription d = described(stream + at + 8);
+				uint32_t buffer = *(const uint32_t*) (stream + at + 8 + 40);
+				uint64_t offset = *(const uint64_t*) (stream + at + 8 + 44);
+				auto known = m_buffers.find(buffer);
+				auto memory = m_memory.find(kMemoryResources + (known != m_buffers.end() ? known->second : buffer));
+				bool answered = memory != m_memory.end() && offset + 16 <= memory->second.size;
+				uint64_t bytes = (d.width ? d.width : 1) * (d.height ? d.height : 1) * (d.depth ? d.depth : 1) * (d.arrayLength ? d.arrayLength : 1)
+					* (d.sampleCount ? d.sampleCount : 1) * formatBytesPerPixel(d.pixelFormat);
+				if (d.mipmapLevelCount > 1)
+					bytes += bytes / 3;
+				uint64_t answer[2] = { 256, 256 };
+				if (bytes > 256)
+					answer[0] = (bytes + bytes / 64 + 2047) & ~2047ull, answer[1] = 2048;
+				if (answered)
+					memcpy(memory->second.bytes + offset, answer, sizeof(answer));
+				if (getenv("IOKITD_TRACE"))
+					fprintf(stderr, "iokitd: GPU heap texture size (format %u, %llu by %llu), into buffer %u at %llu: %s (%llu, aligned to %llu)\n", d.pixelFormat,
+						(unsigned long long) d.width, (unsigned long long) d.height, buffer, (unsigned long long) offset, answered ? "answered" : "no such buffer",
+						(unsigned long long) answer[0], (unsigned long long) answer[1]);
 			}
 			// Command 0 that is not a draw's 20 bytes is a group: two words, then commands of the usual form, which
 			// are read as they come.
