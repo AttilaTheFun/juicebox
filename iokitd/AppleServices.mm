@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <time.h>
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
@@ -611,14 +612,22 @@ public:
 				}
 			}
 		}
-		if (selector == 5 && getenv("IOKITD_DUMP_SURFACES"))
+		// (IOKITD_DUMP_DISPLAY_ONLY: only the surfaces of the display's size, and at most every other second. With a
+		// simulator beside the desktop there are hundreds of surfaces and many swaps a second: writing them all
+		// stopped a lease's guest on 2026-12-03.)
+		static time_t lastDump;
+		bool displayOnly = getenv("IOKITD_DUMP_DISPLAY_ONLY") != nullptr;
+		if (selector == 5 && getenv("IOKITD_DUMP_SURFACES") && (!displayOnly || time(nullptr) - lastDump >= 2))
 		{
+			lastDump = time(nullptr);
 			// (for looking at what there is to compose: every surface's pixels as they are at this swap, one file
 			// a surface, written over at the next: <directory>/surface-<ID>-f<format>-<width>x<height>-r<bytes a row>.raw)
 			for (auto& entry : gAppleSurfaces)
 			{
 				AppleSurface* surface = entry.second;
 				if (!surface || !surface->pixels || !surface->height)
+					continue;
+				if (displayOnly && (surface->width != 1920 || surface->height != 1200))
 					continue;
 				char path[256];
 				snprintf(path, sizeof(path), "%s/surface-%u-f%u-%ux%u-r%u.raw", getenv("IOKITD_DUMP_SURFACES"), surface->id, surface->format,
