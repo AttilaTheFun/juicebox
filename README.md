@@ -25,6 +25,9 @@ How a process is put together (`applehost.c` has the long version):
 | `applehost.c`, `build-applehost.sh` | the kernel side of an Apple process |
 | `patch-kernel.py`, `install.sh` | the changes to Darling (mldr, dyld, darlingserver, the emulation) on top of the checkout agent-sim's `scripts/setup-arm64.sh` makes (`rebuild.sh` fetches agent-sim at a pinned commit for it), and their build |
 | `make-root.sh` | Apple's system volume and cache into a root directory |
+| `tools/metal/` | Metal programs that draw, read back and say what they got, for the Mac side and the simulator (its README) |
+| `tools/surface-picture.py` | a surface dumped by iokitd (`IOKITD_DUMP_SURFACES`, `IOKITD_DUMP_DISPLAY_ONLY`) as a picture: the composed desktop is the RGBA16Float one of the display's size |
+| `tools/still-wallpaper.py` | the logged-in user's wallpaper set to the still picture (the default is a video, not drawn yet): run on the lease after a first boot |
 | `tools/stacks.py` | every thread's stack of a Linux process that runs Darling's or Apple's code, with names (gdb for the registers; symbols from the Mach-O images in its memory): `python3 tools/stacks.py <linux pid>`. What a hung program waits in, when `sample` names nothing |
 | `make-user.py` | a local user written into such a root (`make-user.py <root> tester tester --admin --autologin`), logged in at boot where asked |
 | `run-init.sh`, `boot.sh` | a container on that root: a script, or Apple's launchd, as its first process |
