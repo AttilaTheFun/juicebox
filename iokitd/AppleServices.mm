@@ -953,6 +953,7 @@ public:
 					{
 						m_hostTextures[reference] = true;
 						m_formats[reference] = hostFormat(*(const uint16_t*) (asked + 24));
+						if (m_dims.count(parent)) m_dims[reference] = m_dims[parent];
 						m_viewOf[reference] = parent;
 					}
 				}
@@ -983,7 +984,7 @@ public:
 					taken = host()->call(vkmtl::kTextureNewOverBuffer, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
 					if (taken)
 						m_hostTextures[reference] = true;
-						m_formats[reference] = d.pixelFormat, m_samples[reference] = d.sampleCount ? d.sampleCount : 1;
+						m_formats[reference] = d.pixelFormat, m_samples[reference] = d.sampleCount ? d.sampleCount : 1; m_dims[reference] = { d.width, d.height };
 					auto owner = m_buffers.find(*(const uint32_t*) (asked + 20));
 					if (owner != m_buffers.end())
 						m_bufferTextures[reference] = { owner->second, *(const uint64_t*) (asked + 24), *(const uint64_t*) (asked + 32) * d.height };
@@ -1238,7 +1239,7 @@ private:
 		}
 		if (taken)
 			m_hostTextures[reference] = true;
-			m_formats[reference] = d.pixelFormat, m_samples[reference] = d.sampleCount ? d.sampleCount : 1;
+			m_formats[reference] = d.pixelFormat, m_samples[reference] = d.sampleCount ? d.sampleCount : 1; m_dims[reference] = { d.width, d.height };
 		noteNot(reference, taken, "of the program's memory, refused", d.pixelFormat, d.width, d.height);
 		if (getenv("IOKITD_TRACE"))
 			fprintf(stderr, "iokitd: GPU texture %u at the host: %s\n", reference, taken ? "made" : "refused");
@@ -1314,7 +1315,7 @@ private:
 		bool taken = to->call(vkmtl::kTextureNew, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
 		if (taken)
 			m_hostTextures[reference] = true;
-			m_formats[reference] = d.pixelFormat, m_samples[reference] = d.sampleCount ? d.sampleCount : 1;
+			m_formats[reference] = d.pixelFormat, m_samples[reference] = d.sampleCount ? d.sampleCount : 1; m_dims[reference] = { d.width, d.height };
 		noteNot(reference, taken, "the host's own, refused", d.pixelFormat, d.width, d.height);
 		if (getenv("IOKITD_TRACE"))
 			fprintf(stderr, "iokitd: GPU texture %u, the host's own (type %u, format %u, usage 0x%llx, %llu by %llu) at the host: %s\n", reference, d.textureType,
@@ -1352,6 +1353,69 @@ private:
 		{
 			m_hostDrawn[reference] = true;
 			m_hostDrawnNow.insert(reference);
+		}
+	}
+
+	// IOKITD_DUMP_PASSES=<directory>: after each command buffer, what its render passes drew, as the host has it: a
+	// line in the trace for each color target (how much of it is not black, its mean color), and for targets at
+	// least IOKITD_DUMP_PASSES_MIN wide (default 1000) the pixels, <ordinal>-t<texture>-<W>x<H>-f<format>.raw, up
+	// to IOKITD_DUMP_PASSES_LIMIT files (default 300). For finding the pass that should have drawn something and
+	// did not (the simulator's wallpaper): tools/surface-picture.py makes pictures of the BGRA and RGBA16Float ones.
+	void dumpPasses()
+	{
+		std::vector<uint32_t> targets;
+		targets.swap(m_passTargets);
+		const char* directory = getenv("IOKITD_DUMP_PASSES");
+		if (!directory || !host())
+			return;
+		static unsigned ordinal, written;
+		uint64_t least = getenv("IOKITD_DUMP_PASSES_MIN") ? strtoull(getenv("IOKITD_DUMP_PASSES_MIN"), nullptr, 0) : 1000;
+		unsigned limit = getenv("IOKITD_DUMP_PASSES_LIMIT") ? (unsigned) strtoul(getenv("IOKITD_DUMP_PASSES_LIMIT"), nullptr, 0) : 300;
+		std::set<uint32_t> seen;
+		for (uint32_t reference : targets)
+		{
+			auto dims = m_dims.find(reference);
+			if (!seen.insert(reference).second || dims == m_dims.end() || (m_samples.count(reference) && m_samples[reference] > 1))
+				continue;
+			uint64_t width = dims->second.first, height = dims->second.second, each = formatBytesPerPixel(m_formats[reference]);
+			if (!width || !height || width * height * each > (256u << 20))
+				continue;
+			uint64_t perRow = width * each, length = perRow * height;
+			vkmtl::Writer get;
+			uint64_t region[6] = { 0, 0, 0, width, height, 1 };
+			get.u64(m_hostBase | kHostTexture | reference).put(region, sizeof(region)).u32(0).u32(0).u64(perRow).u64(length).u64(length);
+			std::vector<uint8_t> answer;
+			if (!host()->call(vkmtl::kTextureGetBytes, get.bytes, &answer) || answer.size() < 16 + length || *(const int32_t*) answer.data() != 0)
+				continue;
+			const uint8_t* pixels = answer.data() + 16;
+			// (a sample of it: every 61st pixel)
+			uint64_t lit = 0, counted = 0, sums[4] = { 0, 0, 0, 0 };
+			for (uint64_t at = 0; at + each <= length; at += each * 61, counted++)
+			{
+				bool any = false;
+				for (uint64_t k = 0; k < each && k < 3 * (each / 4 ? each / 4 : 1); k++)
+					any = any || pixels[at + k];
+				lit += any;
+				for (int c = 0; c < 4 && each == 4; c++)
+					sums[c] += pixels[at + c];
+			}
+			unsigned number = ++ordinal;
+			fprintf(stderr, "iokitd: GPU pass target %u: texture %u, %llu by %llu, format %u: %.1f%% not black, mean %.1f %.1f %.1f %.1f\n", number, reference,
+				(unsigned long long) width, (unsigned long long) height, m_formats[reference], counted ? 100.0 * lit / counted : 0.0,
+				counted ? (double) sums[0] / counted : 0.0, counted ? (double) sums[1] / counted : 0.0, counted ? (double) sums[2] / counted : 0.0,
+				counted ? (double) sums[3] / counted : 0.0);
+			if (width < least || written >= limit)
+				continue;
+			char path[512];
+			snprintf(path, sizeof(path), "%s/%06u-t%u-%llux%llu-f%u-r%llu.raw", directory, number, reference, (unsigned long long) width, (unsigned long long) height,
+				m_formats[reference], (unsigned long long) perRow);
+			int fd = open(path, O_CREAT | O_TRUNC | O_WRONLY, 0644);
+			if (fd >= 0)
+			{
+				write(fd, pixels, length);
+				close(fd);
+				written++;
+			}
 		}
 	}
 
@@ -1749,7 +1813,7 @@ private:
 		bool taken = to->call(vkmtl::kTextureNewOverBuffer, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
 		if (taken)
 			m_hostTextures[reference] = true;
-			m_formats[reference] = d.pixelFormat, m_samples[reference] = d.sampleCount ? d.sampleCount : 1;
+			m_formats[reference] = d.pixelFormat, m_samples[reference] = d.sampleCount ? d.sampleCount : 1; m_dims[reference] = { d.width, d.height };
 		if (!taken && surface->planeCount == 2 && surface->pixels && (surface->planes[0].bytesPerElement == 1 || surface->planes[0].bytesPerElement == 2))
 		{
 			// A decoded picture or a video frame: luma in one plane, the two chromas side by side in a second,
@@ -1839,6 +1903,12 @@ private:
 			}
 			pass.color[i].texture = m_hostBase | kHostTexture | reference;
 			hostDrawnInto(reference);
+			if (getenv("IOKITD_DUMP_PASSES"))
+			{
+				// (what can be read of it afterwards: the texture, or the one a multisampled texture is resolved into)
+				uint32_t resolved = *(const uint32_t*) (attachment + 4);
+				m_passTargets.push_back(resolved && m_hostTextures.count(resolved) ? resolved : reference);
+			}
 			pass.color[i].loadAction = actions & 0xffff;
 			pass.color[i].storeAction = actions >> 16;
 			// (After the texture: the texture a multisampled one is resolved into, then the level and the slice drawn
@@ -2546,6 +2616,7 @@ private:
 			return;
 		uint32_t status = to->waitDone(commandBuffer);
 		hostDownloadDrawn();
+		dumpPasses();
 		if (getenv("IOKITD_TRACE"))
 			fprintf(stderr, "iokitd: GPU command buffer done at the host: status %u\n", status);
 	}
@@ -2696,6 +2767,8 @@ private:
 	std::map<uint32_t, uint32_t> m_viewOf; // a texture that is a view -> the texture it is a view of
 	std::map<uint32_t, uint32_t> m_formats; // a texture at the host -> its pixel format there
 	std::map<uint32_t, uint32_t> m_samples; // ... and how many samples a pixel of it has
+	std::map<uint32_t, std::pair<uint64_t, uint64_t>> m_dims; // ... and its width and height
+	std::vector<uint32_t> m_passTargets; // (IOKITD_DUMP_PASSES) what the passes of the command buffer being run draw into
 	std::map<uint32_t, std::string> m_whyNot; // (for the trace) a texture that is not at the host: what became of it
 	std::map<uint32_t, ComputeLimits> m_computeLimits; // a compute pipeline at the host: what it can do
 	struct Upload { uint32_t resource; uint64_t width, height, depth, bytes, stride; };
