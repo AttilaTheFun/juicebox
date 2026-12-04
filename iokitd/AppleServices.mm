@@ -179,6 +179,9 @@ struct AppleSurface
 };
 
 static std::map<uint32_t, AppleSurface*> gAppleSurfaces;
+// How many times the GPU has drawn into each surface, through any connection's texture over it: a texture of another
+// connection over the same surface takes the surface's bytes again when this has moved on (hostUpload).
+static std::map<uint32_t, uint64_t> gSurfaceDrawn;
 
 static int appleSurfaceFile(uint64_t size, void** mapped)
 {
@@ -1262,6 +1265,8 @@ private:
 		m_hostTextures.erase(reference);
 		m_hostUploads.erase(reference);
 		m_hostPlanar.erase(reference);
+		m_surfaceOf.erase(reference);
+		m_surfaceSeen.erase(reference);
 		m_viewOf.erase(reference);
 		m_hostDrawn.erase(reference);
 	}
@@ -1354,6 +1359,10 @@ private:
 			m_hostDrawn[reference] = true;
 			m_hostDrawnNow.insert(reference);
 		}
+		// (a surface drawn into: this texture is what it holds now; every other texture over it is behind)
+		auto over = m_surfaceOf.find(reference);
+		if (over != m_surfaceOf.end())
+			m_surfaceSeen[reference] = ++gSurfaceDrawn[over->second];
 	}
 
 	// IOKITD_DUMP_PASSES=<directory>: after each command buffer, what its render passes drew, as the host has it: a
@@ -1466,6 +1475,38 @@ private:
 			if (view == m_viewOf.end())
 				break;
 			reference = view->second;
+		}
+		// A texture over a surface that the GPU has drawn into since, through another texture: the one an app's
+		// Metal layer draws its frame into is the app's, the one the compositor samples that frame from is the
+		// compositor's own, over the same surface. On a Mac both are the surface's memory. Here each is a picture
+		// of the host's, which the host writes back to the surface's memory when it is drawn into, and never reads
+		// again: the compositor went on sampling what its texture held when it was made, nothing. The simulator's
+		// wallpaper, which an extension draws with Metal, was black for it. The surface's bytes are given again.
+		auto over = m_surfaceOf.find(reference);
+		if (over != m_surfaceOf.end())
+		{
+			uint64_t drawn = gSurfaceDrawn.count(over->second) ? gSurfaceDrawn[over->second] : 0;
+			auto seen = m_surfaceSeen.find(reference);
+			auto found = gAppleSurfaces.find(over->second);
+			if (seen != m_surfaceSeen.end() && seen->second != drawn && drawn != 0 && found != gAppleSurfaces.end() && found->second->pixels
+				&& found->second->planeCount < 2 && host())
+			{
+				const AppleSurface* surface = found->second;
+				uint64_t perRow = surface->bytesPerRow, length = perRow * surface->height;
+				if (length && length <= surface->fdSize[0])
+				{
+					vkmtl::Writer replace;
+					uint64_t region[6] = { 0, 0, 0, surface->width, surface->height, 1 };
+					replace.u64(m_hostBase | kHostTexture | reference).put(region, sizeof(region)).u32(0).u32(0).u64(perRow).u64(length).u64(length);
+					replace.put(surface->pixels, length);
+					host()->send(vkmtl::kTextureReplace, replace.bytes);
+					if (getenv("IOKITD_TRACE"))
+						fprintf(stderr, "iokitd: GPU texture %u is given surface %u's bytes again (drawn into %llu times)\n", reference, over->second, (unsigned long long) drawn);
+				}
+			}
+			if (seen != m_surfaceSeen.end())
+				seen->second = drawn;
+			return;
 		}
 		auto planar = m_hostPlanar.find(reference);
 		if (planar != m_hostPlanar.end())
@@ -1812,8 +1853,13 @@ private:
 		std::vector<uint8_t> answer;
 		bool taken = to->call(vkmtl::kTextureNewOverBuffer, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
 		if (taken)
+		{
 			m_hostTextures[reference] = true;
-			m_formats[reference] = d.pixelFormat, m_samples[reference] = d.sampleCount ? d.sampleCount : 1; m_dims[reference] = { d.width, d.height };
+			// (not yet in step with the surface: whatever it holds is given at the texture's first use)
+			m_surfaceOf[reference] = surfaceID;
+			m_surfaceSeen[reference] = ~0ull;
+		}
+		m_formats[reference] = d.pixelFormat, m_samples[reference] = d.sampleCount ? d.sampleCount : 1; m_dims[reference] = { d.width, d.height };
 		if (!taken && surface->planeCount == 2 && surface->pixels && (surface->planes[0].bytesPerElement == 1 || surface->planes[0].bytesPerElement == 2))
 		{
 			// A decoded picture or a video frame: luma in one plane, the two chromas side by side in a second,
@@ -2768,6 +2814,8 @@ private:
 	std::map<uint32_t, uint32_t> m_formats; // a texture at the host -> its pixel format there
 	std::map<uint32_t, uint32_t> m_samples; // ... and how many samples a pixel of it has
 	std::map<uint32_t, std::pair<uint64_t, uint64_t>> m_dims; // ... and its width and height
+	std::map<uint32_t, uint32_t> m_surfaceOf; // a texture over a surface -> the surface
+	std::map<uint32_t, uint64_t> m_surfaceSeen; // ... -> how often the surface had been drawn into when the texture last held its bytes
 	std::vector<uint32_t> m_passTargets; // (IOKITD_DUMP_PASSES) what the passes of the command buffer being run draw into
 	std::map<uint32_t, std::string> m_whyNot; // (for the trace) a texture that is not at the host: what became of it
 	std::map<uint32_t, ComputeLimits> m_computeLimits; // a compute pipeline at the host: what it can do
