@@ -607,6 +607,65 @@ if "	IOSurfaceRoot::registerSelf(registry);\n" in s:
 # ... and every method called on a connection (IOConnectCallMethod), whatever the service
 p = d + "/src/IOUserClientApple.mm"
 s = open(p).read()
+if "an answer out of line" not in s:
+    # (An answer out of line: IOConnectCallMethod asks for any structure of more than 4096 bytes at an address of
+    # its own, which a kernel fills. iokitd left such an answer unwritten and said nothing came back: a surface's
+    # values, which the IOSurface framework always asks for with room for 16K, never arrived. The method gets a
+    # buffer here, and what it wrote goes into the caller's memory, through /proc: the caller is a process of this
+    # system like iokitd.)
+    old = """	args.structureOutput = inband_output;
+	args.structureOutputSize = *inband_outputCnt;
+"""
+    assert s.count(old) == 1
+    s = s.replace(old, old + """	void* outOfLine = NULL; // an answer out of line
+	if (ool_output && ool_output_size && *ool_output_size > sizeof(io_struct_inband_t) && *ool_output_size <= (64u << 20)
+		&& (outOfLine = calloc(1, *ool_output_size)))
+	{
+		args.structureOutput = outOfLine;
+		args.structureOutputSize = (uint32_t) *ool_output_size;
+	}
+""")
+    old = """	*scalar_outputCnt = args.scalarOutputCount;
+	*inband_outputCnt = args.structureOutputSize;
+	*ool_output_size  = args.structureOutputDescriptorSize;
+"""
+    assert s.count(old) == 1
+    s = s.replace(old, """	*scalar_outputCnt = args.scalarOutputCount;
+	*inband_outputCnt = args.structureOutputSize;
+	*ool_output_size  = args.structureOutputDescriptorSize;
+	if (outOfLine)
+	{
+		uint32_t written = ret == kIOReturnSuccess ? args.structureOutputSize : 0;
+		*inband_outputCnt = 0;
+		*ool_output_size = 0;
+		if (written)
+		{
+			char path[64];
+			snprintf(path, sizeof(path), "/proc/%d/mem", (int) g_iokitCurrentCallerPID);
+			int memory = open(path, O_WRONLY);
+			ssize_t put = memory >= 0 ? pwrite(memory, outOfLine, written, (off_t) ool_output) : -1;
+			if (memory >= 0)
+				close(memory);
+			if (put == (ssize_t) written)
+				*ool_output_size = written;
+			else
+			{
+				if (getenv("IOKITD_TRACE"))
+					fprintf(stderr, "iokitd: an answer of %u bytes out of line did not reach process %d at 0x%llx\\n", written, (int) g_iokitCurrentCallerPID,
+						(unsigned long long) ool_output);
+				ret = kIOReturnVMError;
+			}
+		}
+		free(outOfLine);
+	}
+""")
+    for header in ("#include <fcntl.h>\n", "#include <unistd.h>\n"):
+        if header not in s:
+            s = header + s
+    if '#include "iokitd.h"' not in s:
+        s = '#include "iokitd.h"\n' + s
+    open(p, "w").write(s)
+    s = open(p).read()
 if "IOKITD_TRACE" not in s:
     old = """	return connect_method(connection, MACH_PORT_NULL, NULL, 0, selector,
 	    scalar_input, scalar_inputCnt, inband_input, inband_inputCnt, ool_input, ool_input_size,
