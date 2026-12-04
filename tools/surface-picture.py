@@ -1,5 +1,6 @@
 # A surface dump of iokitd (surface-<id>-f<format>-<w>x<h>-r<row>.raw) as a picture: RGBA16Float (values taken as
 # display-encoded, clipped to 0..1) or BGRA8.   surface-picture.py <raw> <picture> [width] [JPEG quality]
+import sys, re, numpy as np
 from PIL import Image
 src, dst = sys.argv[1], sys.argv[2]
 m = re.search(r"-(\d+)x(\d+)-r(\d+)\.raw$", src); w, h, row = map(int, m.groups())
