@@ -491,7 +491,7 @@ public:
 			if (error)
 				CFRelease(error);
 			if (!sent)
-				return kIOReturnBadArgument;
+				return selector == 11 ? kIOReturnSuccess : kIOReturnBadArgument; // (11's bytes were not all read as these: taken, as before)
 			if (!target->values)
 				target->values = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 			CFArrayRef array = CFGetTypeID(sent) == CFArrayGetTypeID() ? (CFArrayRef) sent : nullptr;
