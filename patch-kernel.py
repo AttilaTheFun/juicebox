@@ -283,6 +283,49 @@ if used in s and ext in s and avail in s:
     s = s.replace("	if (vol & ATTR_VOL_QUOTA_SIZE)\n", ext.replace(" // x86Sim: packed as XNU does, right after the mount flags", "") + "	if (vol & ATTR_VOL_QUOTA_SIZE)\n", 1)
     open(p, "w").write(s)
 
+# ... and of a file's extended common attributes (FSOPT_ATTR_CMN_EXTENDED) four were never returned: the path
+# relative to the volume, the recursive generation count, the attribution tag and how many files share its content
+# (APFS answers all of them: a path, 0, 0 and 1 for a file that is no clone), and the volume listed none of the
+# extended ones as its own. CoreFoundation asks a file for its clone ID only when the volume lists it, and gives no
+# NSURLFileContentIdentifierKey otherwise. The
+# simulator's SpringBoard names a wallpaper snapshot's picture cache by that number: without it the cache was
+# never rebuilt for a new snapshot, the snapshot was never shown, and the home screen kept the poster's live
+# layers, whose floating layer adds to the background where its alpha is zero (the wallpaper's upper part came
+# out twice as bright as a Mac's).
+p = src + "/../include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c"
+s = open(p).read()
+if "a file that is no clone has one reference" not in s:
+    old = """		| ATTR_CMNEXT_REALFSID | ATTR_CMNEXT_PRIVATESIZE | ATTR_CMNEXT_EXT_FLAGS | ATTR_CMNEXT_CLONEID;
+	if (!fullpath[0])
+		cmnext &= ~ATTR_CMNEXT_NOFIRMLINKPATH;
+"""
+    assert s.count(old) == 1
+    s = s.replace(old, """		| ATTR_CMNEXT_REALFSID | ATTR_CMNEXT_PRIVATESIZE | ATTR_CMNEXT_EXT_FLAGS | ATTR_CMNEXT_CLONEID
+		| ATTR_CMNEXT_RELPATH | ATTR_CMNEXT_RECURSIVE_GENCOUNT | ATTR_CMNEXT_ATTRIBUTION_TAG | ATTR_CMNEXT_CLONE_REFCNT;
+	if (!fullpath[0])
+		cmnext &= ~(ATTR_CMNEXT_NOFIRMLINKPATH | ATTR_CMNEXT_RELPATH);
+""")
+    old = """	if (cmnext & ATTR_CMNEXT_RELPATH)
+		getattr_put_ref(&p, "");
+"""
+    assert s.count(old) == 1
+    s = s.replace(old, """	if (cmnext & ATTR_CMNEXT_RELPATH)
+		getattr_put_ref(&p, fullpath);
+""")
+    old = """	if (cmnext & ATTR_CMNEXT_CLONE_REFCNT)
+		getattr_put_u32(&p, 0);
+"""
+    assert s.count(old) == 1
+    s = s.replace(old, """	if (cmnext & ATTR_CMNEXT_CLONE_REFCNT)
+		getattr_put_u32(&p, 1); // a file that is no clone has one reference
+""")
+    # ... and a volume said it has none of them (ATTR_VOL_ATTRIBUTES: the fork word of the valid and native sets,
+    # 0x1ffc on APFS, was 0), which is where CoreFoundation looks before it asks a file for any
+    old = "			ATTR_VOL_VALIDMASK, ATTR_DIR_VALIDMASK, ATTR_FILE_VALIDMASK & ~ATTR_FILE_DATAEXTENTS, 0,\n"
+    assert s.count(old) == 1
+    s = s.replace(old, "			ATTR_VOL_VALIDMASK, ATTR_DIR_VALIDMASK, ATTR_FILE_VALIDMASK & ~ATTR_FILE_DATAEXTENTS, ATTR_CMNEXT_VALIDMASK,\n")
+    open(p, "w").write(s)
+
 # A program started suspended (POSIX_SPAWN_START_SUSPENDED) is a stopped process on XNU, which SIGCONT sets going:
 # LaunchServices starts every application that way and has launchservicesd send the SIGCONT once the application is
 # on record. The emulation suspended the task instead, which only task_resume undoes, and the application never ran.
