@@ -184,9 +184,9 @@ table measured on a Mac; nothing here does yet, and
 the later passes' differences (blending and dither arithmetic on halves) are not looked at.
 
 **Known faults** (2026-12-01). HEIF pictures decode (`sips` on a `.heic`, in a booted system: the decoder is an XPC service) but for a
-band at the bottom of a large one. In the simulator: home-screen icons are the generic placeholder (the grid; the Mac's
-own icon service draws real icons since command buffers submitted several at once are run),
-the wallpaper is black, the Maps widget is empty (glass, blurs and the Calendar widget draw). No input (touches, keys),
+band at the bottom of a large one. In the simulator: the wallpaper is black (home-screen icons and the Maps widget draw since 2026-12-04: an IOSurface's
+memory reaches the simulator's processes as the surface's own pages, not a snapshot of them; glass, blurs and the
+Calendar widget draw). No input (touches, keys),
 no app install tried, no audio, tvOS and watchOS not tried. On the Mac side: see the state below (the default
 wallpaper, Dock icons, shadows). FSEvents streams register and deliver nothing. `sudo` works; real passwords at a
 login window do not (the user is logged in automatically).
