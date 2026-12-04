@@ -690,14 +690,21 @@ L=$(find "$D/build/src/startup" -maxdepth 1 -name darling -type f | head -1)
 [ -n "$L" ] && put "$L" /usr/local/bin/darling && chmod 4755 /usr/local/bin/darling
 I=$(find "$D/build/src/external/iokitd" -maxdepth 1 -name iokitd -type f | head -1)
 [ -n "$I" ] && put "$I" /usr/local/libexec/darling/usr/sbin/iokitd
-# mtlvk, the GPU's host (x86Sim's, in the image as it comes): our changes to it (patches/mtlvk-*.patch), once.
+# mtlvk, the GPU's host (x86Sim's, in the image as it comes): our changes to it (patches/mtlvk-*.patch), each once
+# (one that is already there comes off cleanly in reverse, and is left).
 # Without the imageblock size's command it answers "unknown command 23" and fails every command buffer that runs a
-# blur or a glass kernel: an app icon rendered by actool then has its artwork and none of its shading.
+# blur or a glass kernel: an app icon rendered by actool then has its artwork and none of its shading. Without the
+# readable VRAM target no app's Metal layer is composited in the simulator (its wallpaper among them).
 X=${X86SIM:-$HOME/x86sim}
-if [ -d "$X/linux/mtlvk/src" ] && ! grep -q C_CS_IMAGEBLOCK "$X/linux/mtlvk/src/proto.rs"; then
+if [ -d "$X/linux/mtlvk/src" ]; then
+	patched=
 	for p in "$HERE"/patches/mtlvk-*.patch; do
+		git -C "$X" apply --reverse --check "$p" 2>/dev/null && continue
 		git -C "$X" apply "$p" || { echo "install.sh: $(basename "$p") does not apply to x86Sim's mtlvk" >&2; exit 1; }
+		patched=1
 	done
-	(cd "$X/linux/mtlvk" && PATH="$HOME/.cargo/bin:$PATH" cargo build --release) || { echo "install.sh: mtlvk did not build" >&2; exit 1; }
+	if [ -n "$patched" ] || [ ! -x "$X/linux/mtlvk/target/release/mtlvk" ]; then
+		(cd "$X/linux/mtlvk" && PATH="$HOME/.cargo/bin:$PATH" cargo build --release) || { echo "install.sh: mtlvk did not build" >&2; exit 1; }
+	fi
 fi
 ls -la /usr/local/libexec/darling/usr/lib/dyld /usr/local/libexec/darling/usr/libexec/darling/mldr
