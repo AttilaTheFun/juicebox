@@ -934,6 +934,39 @@ static void own_buffers_sync(uint32_t connection, int only)
 		linux_syscall(mem, 0, 0, 0, 0, 0, 57 /* close */);
 }
 
+// ... and the other way, once a submission's commands are done: what the GPU wrote into such a buffer (a copy from a
+// texture, a compute kernel's output) is in iokitd's memory, and the program reads its own pages. Whatever differs
+// there from what was last seen is the GPU's, and goes to the program's pages. CoreSimulator's render server makes
+// every buffer of a simulated device over memory it shares with the device's process: a texture copied to a buffer
+// there read zeros, and the simulator's icon service, which draws an icon and copies it out to look at, found "a
+// fully transparent image" and showed its placeholder.
+static void own_buffers_back(uint32_t connection)
+{
+	enum { kPage = 0x4000 };
+	long mem = -1;
+	for (int i = 0; i < (int) (sizeof(own_buffers) / sizeof(own_buffers[0])); i++)
+	{
+		if (!own_buffers[i].length || own_buffers[i].connection != connection || !own_buffers[i].seen)
+			continue;
+		uint8_t* seen = (uint8_t*) own_buffers[i].seen;
+		const uint8_t* host = (const uint8_t*) own_buffers[i].to;
+		for (uint64_t at = 0; at < own_buffers[i].length; at += kPage)
+		{
+			uint64_t m = own_buffers[i].length - at < kPage ? own_buffers[i].length - at : kPage;
+			if (memcmp(host + at, seen + at, m) == 0)
+				continue;
+			if (mem < 0)
+				mem = linux_syscall(-100, (long) "/proc/self/mem", 2 /* read and write */, 0, 0, 0, 56 /* openat */);
+			// (through the kernel, as the reads are: the program may have unmapped the pages)
+			if (mem < 0 || linux_syscall(mem, (long) (host + at), (long) m, (long) (own_buffers[i].from + at), 0, 0, 68 /* pwrite64 */) != (long) m)
+				break;
+			memcpy(seen + at, host + at, m);
+		}
+	}
+	if (mem >= 0)
+		linux_syscall(mem, 0, 0, 0, 0, 0, 57 /* close */);
+}
+
 static void own_buffer_made(uint32_t connection, uint64_t from, uint64_t to, uint64_t length)
 {
 	int slot = -1;
@@ -1047,6 +1080,8 @@ static long user_client_trap(long* a)
 		surface_open((uint32_t) a[2], -1); // (IOSurfaceClientRelease: the client is gone)
 	if (verbose)
 		LOG("applehost[%d]: user client trap %u on 0x%x (%lx, %lx, %lx, %lx) = 0x%lx\n", trace_pid, index, connection, a[2], a[3], a[4], a[5], result);
+	if (index == 0)
+		own_buffers_back(connection);
 	return result;
 }
 
@@ -1261,7 +1296,14 @@ static long mach_msg2(long* a)
 	uint64_t mapped_size = 0;
 	if (request && id == 4811 && send_size >= 100 && verbose)
 		memcpy(&mapped_size, (const uint32_t*) data + 14, 8);
+	// (command buffers submitted several at once come as a method, 29, not as the trap: the buffers over the
+	// program's memory are brought in step around it the same, see own_buffers)
+	bool submits = method_selector == 29;
+	if (submits)
+		own_buffers_sync(remote, -1);
 	long ret = mach(MACH_TRAP_mach_msg_overwrite, args);
+	if (submits)
+		own_buffers_back(remote);
 	if (request && ret == 0 && id == 4811 && mapped_size && verbose)
 	{
 		// (tracing: memory of an object mapped here, another program's shared with this one as a rule: where,
