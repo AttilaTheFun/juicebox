@@ -163,6 +163,7 @@ static bool audit_read(const char* name, uint8_t* info);
 static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_t room);
 static uint32_t big32(const uint8_t* p);
 static void program_uuid(int pid, uint8_t* uuid);
+static uint32_t program_platform(int pid);
 static uint64_t program_offset(int pid);
 extern unsigned char* CC_SHA1(const void* data, uint32_t length, unsigned char* digest);
 extern unsigned char* CC_SHA256(const void* data, uint32_t length, unsigned char* digest);
@@ -2799,8 +2800,11 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			ret = 0; // dyld tells the kernel where its image list is (for debuggers and crash reports): nothing keeps it here
 		else if (args[0] == 2 && args[2] == 30 && args[4] && args[5] >= 4)
 		{
-			// PROC_PIDPLATFORMINFO: the platform a process was built for. macOS (1), as everything here.
-			*(uint32_t*) args[4] = 1;
+			// PROC_PIDPLATFORMINFO: the platform a process was built for, from its program. (It said macOS for every
+			// process: the simulator's container manager, which asks it of whoever calls, then kept the simulator's
+			// containers the way a Mac's are kept, by bundle identifier instead of by UUID, and its installer could
+			// install no app: "container_regenerate_uuid: INVALID_CONTAINER_OBJECT".)
+			*(uint32_t*) args[4] = program_platform((int) args[1]);
 			ret = 4;
 		}
 		else if (args[0] == 2 && args[2] == 19 && args[4] && args[5] >= 8)
@@ -4247,6 +4251,49 @@ static void program_uuid(int pid, uint8_t* uuid)
 	}
 	__atomic_clear(&held, __ATOMIC_RELEASE);
 	close(fd);
+}
+
+// The platform a program was built for, as its build version says (LC_BUILD_VERSION; the older LC_VERSION_MIN
+// commands for what has none): 1 macOS, 2 iOS, 6 Mac Catalyst, 7 the iOS simulator and so on. macOS for a program
+// that says nothing.
+static uint32_t program_platform(int pid)
+{
+	char path[1024];
+	uint32_t platform = 1;
+	if (!program_of(pid ? pid : (int) getpid(), path, sizeof(path)))
+		return platform;
+	int fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return platform;
+	uint64_t base = slice_offset(fd);
+	struct mach_header_64 mh;
+	static uint8_t commands[0x8000];
+	static char held;
+	while (__atomic_test_and_set(&held, __ATOMIC_ACQUIRE))
+		;
+	if (pread(fd, &mh, sizeof(mh), base) == sizeof(mh) && mh.magic == MH_MAGIC_64 && mh.sizeofcmds <= sizeof(commands)
+		&& pread(fd, commands, mh.sizeofcmds, base + sizeof(mh)) == (ssize_t) mh.sizeofcmds)
+	{
+		const struct load_command* lc = (const struct load_command*) commands;
+		for (uint32_t i = 0; i < mh.ncmds && (const uint8_t*) lc + 24 <= commands + mh.sizeofcmds; i++,
+			lc = (const struct load_command*) ((const char*) lc + lc->cmdsize))
+		{
+			if (lc->cmd == 0x32 /* LC_BUILD_VERSION */)
+			{
+				memcpy(&platform, (const uint8_t*) lc + 8, 4);
+				break;
+			}
+			if (lc->cmd == 0x25 /* LC_VERSION_MIN_IPHONEOS */)
+				platform = 2;
+			else if (lc->cmd == 0x2f /* LC_VERSION_MIN_TVOS */)
+				platform = 3;
+			else if (lc->cmd == 0x30 /* LC_VERSION_MIN_WATCHOS */)
+				platform = 4;
+		}
+	}
+	__atomic_clear(&held, __ATOMIC_RELEASE);
+	close(fd);
+	return platform;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
