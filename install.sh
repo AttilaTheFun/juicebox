@@ -206,7 +206,7 @@ def edit(path, old, new, count=1):
 edit("/duct-tape/include/darlingserver/duct-tape/types.h", "	bool anon_shared; // x86Sim: MAP_SHARED|MAP_ANON memory (not a file)\n",
      "	bool anon_shared; // x86Sim: MAP_SHARED|MAP_ANON memory (not a file)\n	bool memfd_shared; // a shared mapping of a memfd\n	uint32_t linux_pid; // the process, as /proc names it\n")
 edit("/internal-include/darlingserver/process.hpp", '			bool anonShared; // x86Sim: MAP_SHARED|MAP_ANON (shmem, "/dev/zero (deleted)" in maps)\n',
-     '			bool anonShared; // x86Sim: MAP_SHARED|MAP_ANON (shmem, "/dev/zero (deleted)" in maps)\n			bool memfdShared = false; // a shared mapping of a memfd or of iokitd's shared memory\n')
+     '			bool anonShared; // x86Sim: MAP_SHARED|MAP_ANON (shmem, "/dev/zero (deleted)" in maps)\n			bool memfdShared = false; // a shared mapping of a memfd, or of shared memory of iokitd\n')
 edit("/src/process.cpp", '				info.anonShared = info.shared && q.vma_name_size > 0 && strncmp(name, "/dev/zero", 9) == 0;\n',
      '				info.anonShared = info.shared && q.vma_name_size > 0 && strncmp(name, "/dev/zero", 9) == 0;\n				info.memfdShared = info.shared && q.vma_name_size > 0 && (strncmp(name, "/memfd:", 7) == 0 || strstr(name, "/iokitd-") != nullptr);\n')
 edit("/src/process.cpp", '				info.anonShared = info.shared && pathView.rfind("/dev/zero", 0) == 0;\n',
