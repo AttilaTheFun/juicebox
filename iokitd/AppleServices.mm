@@ -506,9 +506,9 @@ public:
 			else if (count == 2)
 				CFDictionarySetValue(target->values, CFArrayGetValueAtIndex(array, 1), CFArrayGetValueAtIndex(array, 0));
 			else if (count == 1 && CFGetTypeID(CFArrayGetValueAtIndex(array, 0)) == CFDictionaryGetTypeID())
-				[(__bridge NSDictionary*) CFArrayGetValueAtIndex(array, 0) enumerateKeysAndObjectsUsingBlock: ^(id key, id value, BOOL* stop) {
-					CFDictionarySetValue(target->values, (__bridge CFTypeRef) key, (__bridge CFTypeRef) value);
-				}];
+				CFDictionaryApplyFunction((CFDictionaryRef) CFArrayGetValueAtIndex(array, 0), [](const void* key, const void* value, void* into) {
+					CFDictionarySetValue((CFMutableDictionaryRef) into, key, value);
+				}, target->values);
 			CFRelease(sent);
 			if (target->serialized)
 				CFRelease(target->serialized);
