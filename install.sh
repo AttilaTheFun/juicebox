@@ -190,8 +190,8 @@ PY
 # null pointer to the semaphore's "up" and the server stopped, and with it every program of the container, a few
 # seconds into some boots and more often under load (a build's many short processes).
 sed -i 's/^\(\t*\)dtape_semaphore_up(_s2cPerformSempahore);/\1if (_s2cPerformSempahore) dtape_semaphore_up(_s2cPerformSempahore);/; s/if (!dtape_semaphore_down_simple(_s2cPerformSempahore)) {/if (!_s2cPerformSempahore || !dtape_semaphore_down_simple(_s2cPerformSempahore)) {/' "$D/src/external/darlingserver/src/thread.cpp"
-# darlingserver: memory that is a shared mapping of another program's memfd (iokitd's memory for an IOSurface or a
-# GPU resource, which applehost maps into the program) is shared as that file when a memory entry is made of it.
+# darlingserver: memory that is a shared mapping of iokitd's memory for an IOSurface or a GPU resource (a shared
+# memory file of its making, "iokitd-...", or a memfd) is shared as that file when a memory entry is made of it.
 # It was taken for a file's mapping and given out as a snapshot: the simulator's processes get every IOSurface as a
 # memory entry from the Mac's side, so a surface the GPU drew into stayed as it was when it was handed over, zeros.
 # The simulator's icon service draws each icon into one, found "a fully transparent image" and showed its
@@ -206,11 +206,11 @@ def edit(path, old, new, count=1):
 edit("/duct-tape/include/darlingserver/duct-tape/types.h", "	bool anon_shared; // x86Sim: MAP_SHARED|MAP_ANON memory (not a file)\n",
      "	bool anon_shared; // x86Sim: MAP_SHARED|MAP_ANON memory (not a file)\n	bool memfd_shared; // a shared mapping of a memfd\n	uint32_t linux_pid; // the process, as /proc names it\n")
 edit("/internal-include/darlingserver/process.hpp", '			bool anonShared; // x86Sim: MAP_SHARED|MAP_ANON (shmem, "/dev/zero (deleted)" in maps)\n',
-     '			bool anonShared; // x86Sim: MAP_SHARED|MAP_ANON (shmem, "/dev/zero (deleted)" in maps)\n			bool memfdShared = false; // a shared mapping of a memfd ("/memfd:..." in maps)\n')
+     '			bool anonShared; // x86Sim: MAP_SHARED|MAP_ANON (shmem, "/dev/zero (deleted)" in maps)\n			bool memfdShared = false; // a shared mapping of a memfd or of iokitd's shared memory\n')
 edit("/src/process.cpp", '				info.anonShared = info.shared && q.vma_name_size > 0 && strncmp(name, "/dev/zero", 9) == 0;\n',
-     '				info.anonShared = info.shared && q.vma_name_size > 0 && strncmp(name, "/dev/zero", 9) == 0;\n				info.memfdShared = info.shared && q.vma_name_size > 0 && strncmp(name, "/memfd:", 7) == 0;\n')
+     '				info.anonShared = info.shared && q.vma_name_size > 0 && strncmp(name, "/dev/zero", 9) == 0;\n				info.memfdShared = info.shared && q.vma_name_size > 0 && (strncmp(name, "/memfd:", 7) == 0 || strstr(name, "/iokitd-") != nullptr);\n')
 edit("/src/process.cpp", '				info.anonShared = info.shared && pathView.rfind("/dev/zero", 0) == 0;\n',
-     '				info.anonShared = info.shared && pathView.rfind("/dev/zero", 0) == 0;\n				info.memfdShared = info.shared && pathView.rfind("/memfd:", 0) == 0;\n')
+     '				info.anonShared = info.shared && pathView.rfind("/dev/zero", 0) == 0;\n				info.memfdShared = info.shared && (pathView.rfind("/memfd:", 0) == 0 || pathView.find("/iokitd-") != std::string_view::npos);\n')
 edit("/src/server.cpp", "			memory_region_info->anon_shared = info.anonShared; // x86Sim\n",
      "			memory_region_info->anon_shared = info.anonShared; // x86Sim\n			memory_region_info->memfd_shared = info.memfdShared;\n			memory_region_info->linux_pid = (uint32_t) static_cast<DarlingServer::Process*>(task_context)->id();\n")
 edit("/duct-tape/src/memory.c", "int fstat(int fd, void* buf); // x86Sim: x86_64 struct stat, only st_ino is read\n",
