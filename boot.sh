@@ -75,13 +75,10 @@ MTLVK_SOCKET=/tmp/macos-mtlvk.sock
 [ -f /tmp/macos-mtlvk.pid ] && kill "$(cat /tmp/macos-mtlvk.pid)" 2>/dev/null
 [ -n "$METAL_HOST_READY" ] || rm -f "$MTLVK_SOCKET"
 if [ -z "$METAL_HOST_READY" ] && [ -x "$MTLVK_BIN" ]; then
-	# (MTLVK_VRAM_TARGETS=0: mtlvk's "VRAM render targets" are off. With them a render target over an IOSurface is
-	# drawn in a picture of the device's own, which the textures over the same surface are meant to share; what one
-	# program's Metal layer drew then never showed in the compositor's texture over the same surface. In the
-	# simulator no app's Metal layer was composited (a test app's green layer was black; the wallpaper, which an
-	# extension draws with Metal, was black on the home screen). They exist to keep blending off the bus to a GPU's
-	# memory, and a software renderer has none.)
-	(MTLVK_VRAM_TARGETS=${MTLVK_VRAM_TARGETS:-0} setsid "$MTLVK_BIN" "$MTLVK_SOCKET" > /tmp/macos-mtlvk.log 2>&1 < /dev/null & echo $! > /tmp/macos-mtlvk.pid)
+	# (MTLVK_VRAM_TARGETS=0 turns mtlvk's "VRAM render targets" off: every render target over an IOSurface is then
+	# drawn in the surface's own pages. Slower, and some 3 GB more memory with a simulator up; for telling whether a
+	# missing picture is theirs. patches/mtlvk-vram-target-read.patch was one.)
+	(setsid "$MTLVK_BIN" "$MTLVK_SOCKET" > /tmp/macos-mtlvk.log 2>&1 < /dev/null & echo $! > /tmp/macos-mtlvk.pid)
 	for i in $(seq 1 50); do [ -S "$MTLVK_SOCKET" ] && break; sleep 0.1; done
 fi
 # (a small environment: process 1 inherits it)

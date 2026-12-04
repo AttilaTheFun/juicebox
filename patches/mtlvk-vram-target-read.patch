@@ -1,0 +1,25 @@
+mtlvk: a VRAM render target can be read by the textures that share it
+
+With VRAM render targets (the default) a render target over an IOSurface is drawn in a texture of the device's own,
+and every texture over the same surface shares that one. It was made with the usage of whichever texture came first.
+An app's drawable is a render target alone, and comes before the compositor's texture over the same surface, which
+is sampled: the compositor then read nothing from it. In the simulator no app's Metal layer was composited (a test
+app's green layer was black, tools/metal/metallayer.m; the wallpaper, which an extension draws with Metal, was black
+on the home screen; Settings' row icons). The shared texture is now readable whatever its first user asked for.
+
+diff --git a/linux/mtlvk/src/conn.rs b/linux/mtlvk/src/conn.rs
+--- a/linux/mtlvk/src/conn.rs
++++ b/linux/mtlvk/src/conn.rs
+@@ -1057,8 +1057,11 @@
+                 None => {
+                     let mut d2 = desc.clone();
+                     d2.storage_mode = StorageMode::Private;
++                    // (another texture over the same surface shares this one, and may read where this one only draws:
++                    // an app's drawable is a render target alone, and the compositor's texture over it is sampled)
++                    d2.usage = desc.usage | TextureUsage::SHADER_READ;
+                     let (w, h) = (desc.width, desc.height);
+-                    self.indexed(id, desc.pixel_format, desc.usage, |s, i| {
++                    self.indexed(id, desc.pixel_format, d2.usage, |s, i| {
+                         let v = s.device.new_texture(&d2, i).map_err(err("new_texture"))?;
+                         let layout = BufferLayout { offset, bytes_per_row: bpr, bytes_per_image: bpr * h as u64 };
+                         s.helper_blit(|e| e.copy_from_buffer(&b, layout, [w, h, 1], &v, place(0, 0, [0; 3])))?;

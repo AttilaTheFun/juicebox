@@ -32,5 +32,7 @@ sleep 60; xcrun simctl io booted screenshot metallayer.png    # blue, a red bar,
 
 Every line should say RED. What they found on 2026-12-03 and 04: sizes of heap textures unanswered (heap.m), a
 mipmapped texture and every copy to a buffer reading zeros in the simulator (readback.m), an IOSurface's memory
-reaching the simulator's processes as a snapshot (surf.m, and with it the simulator's app icons). A black middle in metallayer's screenshot was mtlvk's VRAM render targets (off since, in `boot.sh`); an install
+reaching the simulator's processes as a snapshot (surf.m, and with it the simulator's app icons). A black middle in metallayer's
+screenshot was mtlvk's VRAM render target made unreadable by the app's own usage
+(`patches/mtlvk-vram-target-read.patch`); an install
 refused with INVALID_CONTAINER_OBJECT was the platform every process was said to have.
