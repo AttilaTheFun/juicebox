@@ -1296,7 +1296,14 @@ static long mach_msg2(long* a)
 	uint64_t mapped_size = 0;
 	if (request && id == 4811 && send_size >= 100 && verbose)
 		memcpy(&mapped_size, (const uint32_t*) data + 14, 8);
+	// (command buffers submitted several at once come as a method, 29, not as the trap: the buffers over the
+	// program's memory are brought in step around it the same, see own_buffers)
+	bool submits = method_selector == 29;
+	if (submits)
+		own_buffers_sync(remote, -1);
 	long ret = mach(MACH_TRAP_mach_msg_overwrite, args);
+	if (submits)
+		own_buffers_back(remote);
 	if (request && ret == 0 && id == 4811 && mapped_size && verbose)
 	{
 		// (tracing: memory of an object mapped here, another program's shared with this one as a rule: where,
