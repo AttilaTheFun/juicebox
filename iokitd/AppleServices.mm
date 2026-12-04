@@ -1837,6 +1837,8 @@ private:
 				m_hostPlanar[reference] = surfaceID;
 			}
 		}
+		if (taken)
+			m_surfaceTextures[reference] = surfaceID;
 		noteNot(reference, taken, "over a surface, refused", d.pixelFormat, d.width, d.height);
 		if (getenv("IOKITD_TRACE"))
 			fprintf(stderr, "iokitd: GPU texture %u is surface %u (%llu by %llu, format %u, usage 0x%llx) at the host: %s\n", reference, surfaceID,
@@ -2403,6 +2405,21 @@ private:
 							for (size_t k = 0; k < of; k += 64)
 								set += memory->second.bytes[k] != 0 || memory->second.bytes[k + 1] != 0 || memory->second.bytes[k + 2] != 0 || memory->second.bytes[k + 3] != 0;
 						}
+						for (auto& entry : gAppleSurfaces)
+						{
+							// (a texture over a surface: what the surface's own memory holds, every 64th pixel)
+							AppleSurface* surface = entry.second;
+							if (!surface || !surface->pixels || !m_surfaceTextures.count(reference) || m_surfaceTextures[reference] != surface->id)
+								continue;
+							of = 0, set = 0;
+							for (uint64_t y = 0; y < surface->height; y += 8)
+								for (uint64_t x = 0; x < surface->width; x += 8, of++)
+								{
+									const uint8_t* q = (const uint8_t*) surface->pixels + y * surface->bytesPerRow + x * 4;
+									set += q[0] || q[1] || q[2];
+								}
+							fprintf(stderr, "iokitd: GPU draw from texture %u, surface %u's memory: %zu of %zu sampled pixels not black\n", reference, surface->id, set, of);
+						}
 						fprintf(stderr, "iokitd: GPU draw from texture %u%s%s: %zu of %zu sampled pixels set\n", reference, bind.texture ? "" : " (not at the host): ", bind.texture ? "" : whyNot(reference), set, of / 64);
 					}
 					commands.command(vkmtl::kRenderTexture, &bind, sizeof(bind));
@@ -2770,6 +2787,7 @@ private:
 	std::map<uint32_t, uint32_t> m_formats; // a texture at the host -> its pixel format there
 	std::map<uint32_t, uint32_t> m_samples; // ... and how many samples a pixel of it has
 	std::map<uint32_t, std::pair<uint64_t, uint64_t>> m_dims; // ... and its width and height
+	std::map<uint32_t, uint32_t> m_surfaceTextures; // a texture over a surface -> the surface (for the trace)
 	std::vector<uint32_t> m_passTargets; // (IOKITD_DUMP_PASSES) what the passes of the command buffer being run draw into
 	std::map<uint32_t, std::string> m_whyNot; // (for the trace) a texture that is not at the host: what became of it
 	std::map<uint32_t, ComputeLimits> m_computeLimits; // a compute pipeline at the host: what it can do
