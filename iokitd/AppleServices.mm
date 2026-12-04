@@ -1689,6 +1689,12 @@ private:
 				reference, vertex, fragment, pipeline.color[0].pixelFormat, pipeline.color[1].pixelFormat, pipeline.color[2].pixelFormat,
 				(uint32_t) pipeline.depthFormat, (uint32_t) pipeline.stencilFormat, (uint32_t) pipeline.rasterSampleCount, attributes.size(),
 				taken ? "made" : hostError(answer, 8).c_str());
+		// (its first color's blending, and what it does with alpha: a picture whose alpha is wrong is composited wrong)
+		if (getenv("IOKITD_TRACE"))
+			fprintf(stderr, "iokitd: GPU render pipeline %u: color 0 blending %u (rgb %u %u op %u, alpha %u %u op %u), write mask 0x%x; alpha to coverage %u, alpha to one %u\n",
+				reference, (uint32_t) pipeline.color[0].blendingEnabled, (uint32_t) pipeline.color[0].sourceRGB, (uint32_t) pipeline.color[0].destinationRGB,
+				(uint32_t) pipeline.color[0].rgbOperation, (uint32_t) pipeline.color[0].sourceAlpha, (uint32_t) pipeline.color[0].destinationAlpha,
+				(uint32_t) pipeline.color[0].alphaOperation, (uint32_t) pipeline.color[0].writeMask, (uint32_t) pipeline.alphaToCoverage, (uint32_t) pipeline.alphaToOne);
 		if (taken)
 			m_hostPipelines[reference] = true;
 	}
