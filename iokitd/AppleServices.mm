@@ -335,6 +335,34 @@ public:
 
 	IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments* arguments) override
 	{
+		// (IOKITD_TRACE_SURFACE_VALUES: what is set on surfaces and asked of them, values and attachments: the
+		// words in the bytes and the bytes' start. For finding a value one program sets and another needs.)
+		if (getenv("IOKITD_TRACE_SURFACE_VALUES") && (selector == 9 || selector == 10 || selector == 11 || selector == 27 || selector == 28 || selector == 33 || selector == 20))
+		{
+			const uint8_t* in = (const uint8_t*) arguments->structureInput;
+			std::string words, hex;
+			for (uint32_t i = 0, run = 0; in && i <= arguments->structureInputSize; i++)
+			{
+				bool letter = i < arguments->structureInputSize && in[i] >= 0x20 && in[i] < 0x7f;
+				if (letter)
+					run++;
+				else
+				{
+					if (run >= 4)
+						words += std::string((const char*) in + i - run, run) + " ";
+					run = 0;
+				}
+			}
+			for (uint32_t i = 0; in && i < arguments->structureInputSize && i < 176; i++)
+			{
+				char two[4];
+				snprintf(two, sizeof(two), "%02x", in[i]);
+				hex += two;
+			}
+			fprintf(stderr, "iokitd: surface values: selector %u, scalars %u (0x%llx 0x%llx), %u bytes in, %u out: %s[%s]\n", selector, arguments->scalarInputCount,
+				arguments->scalarInputCount > 0 ? (unsigned long long) arguments->scalarInput[0] : 0, arguments->scalarInputCount > 1 ? (unsigned long long) arguments->scalarInput[1] : 0,
+				arguments->structureInputSize, arguments->structureOutputSize, words.c_str(), hex.c_str());
+		}
 		if (selector == 13 && arguments->structureOutput && arguments->structureOutputSize >= 40)
 		{
 			struct { uint32_t addressMask, rowMask; uint64_t pageMask, maxWidth, maxHeight, more; } limits = { 0x7f, 0x7f, 0x7fff, 0x4000, 0x4000, 0x10000 };
