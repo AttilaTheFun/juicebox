@@ -20,6 +20,7 @@
 #include <set>
 #include <map>
 #include <IOKit/IOCFUnserialize.h>
+#include <IOKit/IOCFSerialize.h>
 #include <mach/mach_time.h>
 #include "MetalHost.h"
 #include "IOAsyncCompletion.h"
@@ -176,6 +177,10 @@ struct AppleSurface
 	uint32_t planeCount;
 	Plane planes[4];
 	void* shared; // the first shared region, mapped here
+	// what programs have set on it (IOSurfaceSetValue and the like), as they sent it, and the same serialized for
+	// whoever asks; in the shared region: +0x20 a seed that moves with every change, +0x28 the serialized size
+	CFMutableDictionaryRef values;
+	CFDataRef serialized;
 };
 
 static std::map<uint32_t, AppleSurface*> gAppleSurfaces;
@@ -465,13 +470,106 @@ public:
 			arguments->scalarOutput[0] = 0x41504f5200000000ull | id;
 			return kIOReturnSuccess;
 		}
+		else if ((selector == 9 || selector == 11) && arguments->structureInput && arguments->structureInputSize > 12)
+		{
+			// A value is set on a surface (9: IOSurfaceSetValue, SetValues) or taken off it (11): the surface's ID,
+			// eight bytes more, then an array in IOKit's serialization: the value and its key, or one dictionary of
+			// several; for 11 the key. A kernel keeps them for every program that has the surface: here they are
+			// kept as sent (a value IOKit cannot carry comes in a form of the framework's own, which it undoes
+			// itself). In the surface's shared region a seed (+0x20) moves with every change, to the next odd
+			// number but one, and is the call's answer: the framework fetches the values (10) only when the seed is
+			// not the one it has, and only when +0x28, their serialized size, is not zero. Without this nothing set
+			// was ever read back, by the program that set it or another: a surface's color space, its ICC profile,
+			// its content headroom, what CoreAnimation and Paperboard say of their surfaces.
+			const uint8_t* in = (const uint8_t*) arguments->structureInput;
+			auto found = gAppleSurfaces.find(*(const uint32_t*) in);
+			if (found == gAppleSurfaces.end() || !found->second->shared)
+				return kIOReturnNotFound;
+			AppleSurface* target = found->second;
+			CFStringRef error = nullptr;
+			CFTypeRef sent = IOCFUnserializeBinary((const char*) in + 12, arguments->structureInputSize - 12, kCFAllocatorDefault, 0, &error);
+			if (error)
+				CFRelease(error);
+			if (!sent)
+				return kIOReturnBadArgument;
+			if (!target->values)
+				target->values = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+			CFArrayRef array = CFGetTypeID(sent) == CFArrayGetTypeID() ? (CFArrayRef) sent : nullptr;
+			CFIndex count = array ? CFArrayGetCount(array) : 0;
+			if (selector == 11)
+			{
+				for (CFIndex i = 0; i < count; i++)
+					CFDictionaryRemoveValue(target->values, CFArrayGetValueAtIndex(array, i));
+				if (!array)
+					CFDictionaryRemoveValue(target->values, sent);
+			}
+			else if (count == 2)
+				CFDictionarySetValue(target->values, CFArrayGetValueAtIndex(array, 1), CFArrayGetValueAtIndex(array, 0));
+			else if (count == 1 && CFGetTypeID(CFArrayGetValueAtIndex(array, 0)) == CFDictionaryGetTypeID())
+				[(__bridge NSDictionary*) CFArrayGetValueAtIndex(array, 0) enumerateKeysAndObjectsUsingBlock: ^(id key, id value, BOOL* stop) {
+					CFDictionarySetValue(target->values, (__bridge CFTypeRef) key, (__bridge CFTypeRef) value);
+				}];
+			CFRelease(sent);
+			if (target->serialized)
+				CFRelease(target->serialized);
+			target->serialized = IOCFSerialize(target->values, kIOCFSerializeToBinary);
+			uint32_t* shared = (uint32_t*) target->shared;
+			shared[0x20 / 4] = (shared[0x20 / 4] | 1) + 2;
+			shared[0x28 / 4] = target->serialized ? (uint32_t) CFDataGetLength(target->serialized) : 0;
+			if (arguments->structureOutput && arguments->structureOutputSize >= 4)
+			{
+				memcpy(arguments->structureOutput, &shared[0x20 / 4], 4);
+				arguments->structureOutputSize = 4;
+			}
+			return kIOReturnSuccess;
+		}
+		else if (selector == 10 && arguments->structureInput && arguments->structureInputSize >= 4 && arguments->structureOutput)
+		{
+			// The values of a surface, all of them (IOSurfaceCopyValue fills its cache with this when the seed has
+			// moved): four bytes, the seed, four bytes, and the dictionary serialized. 0xe00002db for a buffer that
+			// is too small (the framework comes again with one sixteen times the size).
+			auto found = gAppleSurfaces.find(*(const uint32_t*) arguments->structureInput);
+			if (found == gAppleSurfaces.end() || !found->second->shared)
+				return kIOReturnNotFound;
+			AppleSurface* target = found->second;
+			size_t length = target->serialized ? (size_t) CFDataGetLength(target->serialized) : 0;
+			if (arguments->structureOutputSize < 12 + length)
+				return (IOReturn) 0xe00002db;
+			uint32_t head[3] = { 0, ((const uint32_t*) target->shared)[0x20 / 4], 0 };
+			memcpy(arguments->structureOutput, head, sizeof(head));
+			if (length)
+				memcpy((uint8_t*) arguments->structureOutput + 12, CFDataGetBytePtr(target->serialized), length);
+			arguments->structureOutputSize = (uint32_t) (12 + length);
+			return kIOReturnSuccess;
+		}
+		else if (selector == 27 && arguments->structureInput && arguments->structureInputSize >= 0xa0)
+		{
+			// A surface's bulk attachments (IOSurfaceSetBulkAttachments2; CoreAnimation and CoreVideo on every
+			// frame's surface: its color primaries, transfer function and matrix, its clean aperture, its headroom
+			// and the like): 0x84 bytes of them, then at +0x90 which fields are new and at +0x98 the surface's ID.
+			// They live in the shared region at +0x34, where every program reads them without asking. A field is a
+			// bit of the mask (as the framework compares them): where it is and how long.
+			static const struct { uint8_t offset, size; } fields[22] = { { 0, 32 }, { 0x20, 16 }, { 0x30, 8 }, { 0x38, 1 }, { 0x39, 1 }, { 0x3a, 1 },
+				{ 0x3b, 1 }, { 0x3c, 1 }, { 0x3d, 1 }, { 0x3e, 1 }, { 0x3f, 1 }, { 0x40, 24 }, { 0x58, 4 }, { 0x5c, 8 }, { 0x64, 1 }, { 0x68, 8 },
+				{ 0x70, 4 }, { 0x65, 1 }, { 0x66, 1 }, { 0x74, 12 }, { 0x80, 2 }, { 0x82, 2 } };
+			const uint8_t* in = (const uint8_t*) arguments->structureInput;
+			uint64_t mask = 0;
+			memcpy(&mask, in + 0x90, 8);
+			auto found = gAppleSurfaces.find(*(const uint32_t*) (in + 0x98));
+			if (found == gAppleSurfaces.end() || !found->second->shared)
+				return kIOReturnNotFound;
+			for (int i = 0; i < 22; i++)
+				if (mask & (1ull << i))
+					memcpy((uint8_t*) found->second->shared + 0x34 + fields[i].offset, in + fields[i].offset, fields[i].size);
+			return kIOReturnSuccess;
+		}
 		else if (selector == 1 || selector == 14 || selector == 15)
 			return kIOReturnSuccess; // release, the use count up and down: nothing is freed yet
 		else if (selector == 5 || selector == 9 || selector == 11 || selector == 20 || selector == 21 || selector == 22 || selector == 24
 			|| selector == 27 || selector == 33 || selector == 46 || selector == 47
 			|| selector == 43 || selector == 45 || selector == 57 || selector == 61)
-			// (what is set on a surface and read by nobody here: its color matrix, values and attachments, whether
-			// it may be purged, who owns it, timestamps, its origin and extents; 43 what a connection says of itself
+			// (what is set on a surface and read by nobody here: its color matrix, whether it may be purged, who
+			// owns it, timestamps, its origin and extents (values and attachments are kept: above); 43 what a connection says of itself
 			// when it is made, 45 a surface's detach mode, 57 CoreVideo's bridged keys, 61 the list of a surface's
 			// transactions, asked by the simulator's render server for every frame: none are kept, none are listed)
 			return kIOReturnSuccess;
