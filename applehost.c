@@ -2761,6 +2761,15 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			*(uint32_t*) args[4] = 1;
 			ret = 4;
 		}
+		else if (args[0] == 2 && args[2] == 19 && args[4] && args[5] >= 8)
+		{
+			// PROC_PIDARCHINFO: a process's CPU type and subtype. arm64 (the type's 64-bit flag with 12), subtype
+			// arm64e (2), as everything of Apple's here. (`simctl spawn` asks it of the simulator's launchd before
+			// it starts a program there: unanswered, nothing could be spawned into a device, its `log` among them.)
+			((uint32_t*) args[4])[0] = 0x0100000c;
+			((uint32_t*) args[4])[1] = 2;
+			ret = 8;
+		}
 		else if (args[0] == 2 && args[2] == 18 && args[4] && args[5] >= 192)
 		{
 			// PROC_PIDT_BSDINFOWITHUNIQID: proc_bsdinfo (136 bytes) and proc_uniqidentifierinfo (56), from the two
