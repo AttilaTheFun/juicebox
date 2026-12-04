@@ -67,6 +67,23 @@ for limit in max_user_instances:65536 max_user_watches:1048576; do
 	f=/proc/sys/fs/inotify/${limit%%:*}
 	[ "$(cat $f 2>/dev/null || echo 0)" -ge "${limit##*:}" ] || echo "${limit##*:}" > $f 2>/dev/null || echo "boot.sh: could not raise $f" >&2
 done
+# Screen recording is allowed for the programs a test or an agent takes screenshots with. macOS asks its privacy
+# database (TCC) and never prompts for a platform binary: with no entry, `screencapture` said "could not create image
+# from display" and replayd "The user declined TCCs for application, window, display capture". A Mac VM image has
+# such entries made for it. The database is tccd's own, made at the first boot: the entries go in from the second.
+TCC_DB="$DPREFIX/Library/Application Support/com.apple.TCC/TCC.db"
+if [ -f "$TCC_DB" ]; then
+	python3 - "$TCC_DB" <<'PY' || echo "boot.sh: screen recording was not granted" >&2
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+# (a client is a path, type 1, or a bundle identifier, type 0; 2 is allowed, reason 4 "system set")
+for client, kind in (("/usr/sbin/screencapture", 1), ("com.apple.screencapture", 0), ("/usr/libexec/sshd-keygen-wrapper", 1), ("com.apple.Terminal", 0),
+		("com.apple.dt.Xcode", 0), ("com.apple.dt.Xcode-Helper", 0), ("com.apple.dt.xctest.tool", 0)):
+	db.execute("insert or ignore into access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier_type, "
+		"indirect_object_identifier, flags) values ('kTCCServiceScreenCapture', ?, ?, 2, 4, 1, 0, 'UNUSED', 0)", (client, kind))
+db.commit()
+PY
+fi
 # The GPU's host for this boot: x86Sim's mtlvk (Metal on Vulkan; Mesa's lavapipe without a GPU), where iokitd sends
 # what Metal draws (iokitd/MetalHost.h). setup-arm64.sh builds it; without it nothing is drawn.
 MTLVK_BIN=${MTLVK:-$HOME/x86sim/linux/mtlvk/target/release/mtlvk}
