@@ -1232,8 +1232,10 @@ private:
 			vkmtl::Writer made;
 			made.u64(m_hostBase | kHostTexture | reference).put(&d, sizeof(d));
 			taken = host()->call(vkmtl::kTextureNew, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
-			// (a depth or stencil texture is never given bytes: nothing copies into one, and the program has none)
-			if (taken && !formatHasDepth(d.pixelFormat) && !formatHasStencil(d.pixelFormat))
+			// (a depth or stencil texture is never given bytes: nothing copies into one, and the program has none; nor
+			// a multisample one, whose samples no program reads or writes: asked for them after a pass that resolves,
+			// the host said "bytes are not copied to or from this texture", a dozen times a boot)
+			if (taken && !formatHasDepth(d.pixelFormat) && !formatHasStencil(d.pixelFormat) && d.sampleCount <= 1)
 				m_hostUploads[reference] = { number, d.width, d.height, d.depth, bytes, stride };
 		}
 		if (taken)
