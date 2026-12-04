@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <set>
 #include <map>
 #include <IOKit/IOCFUnserialize.h>
 #include <mach/mach_time.h>
@@ -1348,7 +1349,47 @@ private:
 			reference = view->second;
 		}
 		if (m_hostUploads.count(reference))
+		{
 			m_hostDrawn[reference] = true;
+			m_hostDrawnNow.insert(reference);
+		}
+	}
+
+	// What the host drew into a texture of its own that the program has memory for (one with mipmap levels, a 3D
+	// one: see hostTexture), brought back to that memory once the command buffer is done: its first level. A
+	// program reads such a texture there (getBytes), and read zeros: the simulator's icon service draws an icon,
+	// reads it back, finds "a fully transparent image" and puts the placeholder grid in its place.
+	void hostDownloadDrawn()
+	{
+		std::set<uint32_t> drawn;
+		drawn.swap(m_hostDrawnNow);
+		for (uint32_t reference : drawn)
+		{
+			auto upload = m_hostUploads.find(reference);
+			if (upload == m_hostUploads.end() || !host())
+				continue;
+			auto memory = m_memory.find(kMemoryResources + upload->second.resource);
+			if (memory == m_memory.end())
+				continue;
+			const Upload& u = upload->second;
+			uint64_t depth = u.depth ? u.depth : 1;
+			if (!u.width || !u.height || depth != 1)
+				continue;
+			// (without a stride of its own, the first level's rows are packed: the levels after it follow in the memory)
+			uint64_t perRow = u.stride ? u.stride : u.width * formatBytesPerPixel(m_formats[reference]), length = perRow * u.height;
+			if (!perRow || length > memory->second.size)
+				continue;
+			vkmtl::Writer get;
+			uint64_t region[6] = { 0, 0, 0, u.width, u.height, 1 };
+			get.u64(m_hostBase | kHostTexture | reference).put(region, sizeof(region)).u32(0).u32(0).u64(perRow).u64(length).u64(length);
+			std::vector<uint8_t> answer;
+			bool got = host()->call(vkmtl::kTextureGetBytes, get.bytes, &answer) && answer.size() >= 16 + length && *(const int32_t*) answer.data() == 0;
+			if (got)
+				memcpy(memory->second.bytes, answer.data() + 16, length);
+			if (getenv("IOKITD_TRACE"))
+				fprintf(stderr, "iokitd: GPU texture %u (%llu by %llu), drawn at the host: %s\n", reference, (unsigned long long) u.width,
+					(unsigned long long) u.height, got ? "brought back to the program's memory" : "not read back");
+		}
 	}
 
 	// (a texture the host holds a copy of: the program's bytes for it, as they are now)
@@ -2504,6 +2545,7 @@ private:
 		if (!to->send(vkmtl::kCommit, commit.bytes))
 			return;
 		uint32_t status = to->waitDone(commandBuffer);
+		hostDownloadDrawn();
 		if (getenv("IOKITD_TRACE"))
 			fprintf(stderr, "iokitd: GPU command buffer done at the host: status %u\n", status);
 	}
@@ -2661,6 +2703,7 @@ private:
 	std::map<uint32_t, uint32_t> m_hostPlanar; // a texture of a two-plane surface: the surface
 	int m_hostExtended = -1; // whether the host has Apple's extended-range formats: not asked yet, no, yes (hostFormat)
 	std::map<uint32_t, bool> m_hostDrawn; // a texture with uploads that the host has since drawn or copied into
+	std::set<uint32_t> m_hostDrawnNow; // ... in the command buffer being run: brought back to the program when it is done
 	struct BufferTexture { uint32_t resource; uint64_t offset, length; };
 	std::map<uint32_t, BufferTexture> m_bufferTextures; // (for the trace: where a texture over a buffer has its bytes)
 	std::map<uint32_t, bool> m_hostSamplers;
