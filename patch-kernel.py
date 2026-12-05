@@ -560,3 +560,24 @@ long __setuid_real_too(int32_t uid) {
         old = "	return __setuidgid(" + ("euid" if name == "seteuid" else "uid") + ", -1);\n"
         assert old in s
         open(p, "w").write(s.replace(old, "	return " + call + ";\n", 1))
+# fcntl(F_SETNOSIGPIPE) and F_GETNOSIGPIPE: XNU's per-descriptor form of SO_NOSIGPIPE. The emulation had the socket
+# option only and answered EINVAL here. Xcode's test harness sets it on each socket it talks to the test daemon
+# through ("Unable to disable SIGPIPE for FD 68: 22", from xcodebuild and from testmanagerd; a Mac logs neither).
+# A descriptor that is not a socket (a pipe) is answered 0 and left as it is.
+p = src + "/xnu_syscall/bsd/impl/fcntl/fcntl.c"
+s = open(p).read()
+if "F_SETNOSIGPIPE" not in s:
+    old = "		case F_GETPROTECTIONCLASS:\n		case F_SETPROTECTIONCLASS:\n"
+    assert old in s
+    s = s.replace(old, """		case 73: // F_SETNOSIGPIPE
+		{
+			long set = socket_nosigpipe_set(fd, arg != 0);
+			return set == -ENOTSOCK ? 0 : set;
+		}
+		case 74: // F_GETNOSIGPIPE
+		{
+			int on = 0;
+			return socket_nosigpipe_get(fd, &on) == 0 && on ? 1 : 0;
+		}
+""" + old, 1)
+    open(p, "w").write(s)
