@@ -476,6 +476,18 @@ public:
 						__atomic_sub_fetch(count, 1, __ATOMIC_SEQ_CST);
 				}
 			}
+			// (4 then 5: a program's last reference to a surface is released, tools/surfaces/life.m; no call of
+			// selector 1 comes. At 5 this connection lets the surface go. A program that looks it up again holds it
+			// again, and nothing is freed for half a minute: appleSurfacesSweep.)
+			if (selector == 0x10005 && arguments->scalarInputCount >= 1)
+			{
+				auto held = m_held.find((uint32_t) arguments->scalarInput[0]);
+				if (held != m_held.end())
+				{
+					letGo(held->first, held->second);
+					m_held.erase(held);
+				}
+			}
 			if (getenv("IOKITD_TRACE") && selector != 0x10000 && arguments->scalarInputCount >= 1)
 			{
 				// (how much of the surface is written by now: of 4096 words spread over it, those not zero)
