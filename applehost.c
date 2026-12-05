@@ -1751,6 +1751,11 @@ static struct own_sysctl
 	// (the sandbox's sentinel, a string of the kernel's that Security.framework reads while it makes a keychain's
 	// file; without it `security create-keychain` removes the file it has just made and says the keychain "could
 	// not be found")
+	// Developer Mode is on, as on a Mac that has Xcode: the simulator's DTServiceHub asks (DTHostInDeveloperMode) and
+	// otherwise ends at once with "DTServiceHub cannot load in current boot environment". xcodebuild starts a test's
+	// runner app waiting for a debugger and has that service set it going, so no UI test ever ran: the runner stayed
+	// stopped and xcodebuild waited.
+	{ "security.mac.amfi.developer_mode_status", { 1 }, 4 },
 	{ "security.mac.sandbox.sentinel", "sb-0000000000000000", 20 },
 	{ "hw.mempath", { 0 }, 4 },
 	{ "hw.model", "VirtualMac2,1", 14 }, // (with hw.target below: a virtual Mac. trustd's analytics throw without a model)
