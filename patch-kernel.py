@@ -679,27 +679,20 @@ static bool walk_known_directory(const char* path)
 }
 
 """ + old, 1)
-    old = """					if (!ctxt->unknown_component)
-					{
-						stat_t st;
-"""
-    assert s.count(old) == 1
-    s = s.replace(old, """					if (!ctxt->unknown_component && *end && walk_known_directory(ctxt->current_path))
-					{
-						// (a directory of the kernel side's own, seen before: nothing to look at)
-					}
-					else if (!ctxt->unknown_component)
-					{
-						stat_t st;
-""", 1)
-    old = "					else if (status == 0 && (st.st_mode & LINUX_S_IFMT) == LINUX_S_IFLNK)\n"
-    assert s.count(old) == 1
-    s = s.replace(old, """					else if (status == 0 && (st.st_mode & LINUX_S_IFMT) == 0040000 /* a directory */ && walk_known_count < 48
-						&& walk_memo_eligible(ctxt->current_path, ctxt->current_path_len) && !walk_known_directory(ctxt->current_path))
-					{
-						// (not safe against two threads at once: an entry is whole before the count says it is there)
-						memcpy(walk_known[walk_known_count], ctxt->current_path, ctxt->current_path_len + 1);
-						__atomic_store_n(&walk_known_count, walk_known_count + 1, __ATOMIC_RELEASE);
-					}
-""" + old, 1)
+    # (the walk's indentation differs between Darling's versions: taken from the file)
+    import re
+    m = re.search(r"\n(\t+)if \(!ctxt->unknown_component\)\n\1\{\n\1\tstat_t st;\n", s)
+    assert m and len(re.findall(r"\n\t+if \(!ctxt->unknown_component\)\n", s)) == 1
+    t = m.group(1)
+    s = s.replace(m.group(0), "\n" + t + "if (!ctxt->unknown_component && *end && walk_known_directory(ctxt->current_path))\n" + t + "{\n" + t
+        + "\t// (a directory of the kernel side's own, seen before: nothing to look at)\n" + t + "}\n" + t + "else if (!ctxt->unknown_component)\n"
+        + t + "{\n" + t + "\tstat_t st;\n", 1)
+    m = re.search(r"\n(\t+)else if \(status == 0 && \(st\.st_mode & LINUX_S_IFMT\) == LINUX_S_IFLNK\)\n", s)
+    assert m
+    t = m.group(1)
+    s = s.replace(m.group(0), "\n" + t + "else if (status == 0 && (st.st_mode & LINUX_S_IFMT) == 0040000 /* a directory */ && walk_known_count < 48\n" + t
+        + "\t&& walk_memo_eligible(ctxt->current_path, ctxt->current_path_len) && !walk_known_directory(ctxt->current_path))\n" + t + "{\n" + t
+        + "\t// (two threads at once: an entry is whole before the count says it is there; one may be written twice)\n" + t
+        + "\tmemcpy(walk_known[walk_known_count], ctxt->current_path, ctxt->current_path_len + 1);\n" + t
+        + "\t__atomic_store_n(&walk_known_count, walk_known_count + 1, __ATOMIC_RELEASE);\n" + t + "}" + m.group(0), 1)
     open(p, "w").write(s)
