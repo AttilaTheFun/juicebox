@@ -1292,6 +1292,12 @@ private:
 		// (the uses Metal's public ones are; and every texture one that can be drawn into: the program draws into
 		// textures it made for uses of the GPU family's own, which say so in bits the host does not know)
 		d.usage = (*(const uint32_t*) (packed + 3) & 0x1f) | 4;
+		// (... and one with usage bit 16 one a shader may write: what CoreAnimation gives the textures its imageblock
+		// kernels write slices into (usage 0x10005, no MTLTextureUsageShaderWrite: an Apple GPU stores an imageblock
+		// as it stores a render target). A host that is no such GPU writes a slice as a shader's write, into a
+		// texture made for that or not at all: the blurred backdrop under the Dock's glass stayed empty.)
+		if (*(const uint32_t*) (packed + 3) & 0x10000)
+			d.usage |= 2;
 		d.width = *(const uint32_t*) (packed + 7);
 		d.height = *(const uint32_t*) (packed + 0xb);
 		d.depth = *(const uint32_t*) (packed + 0xf);
@@ -1611,7 +1617,11 @@ private:
 			host()->send(vkmtl::kTextureReplace, replace.bytes);
 			return;
 		}
-		// (what the host drew or copied into is the host's: the program's memory for it is older)
+		// (what the host drew or copied into is the host's: the program's memory for it is older. A texture a compute
+		// kernel was given counts too, whether the kernel wrote it or only read it: one it only read and the program
+		// fills again by hand would go stale. Sending a drawn texture again whenever the program's memory for it had
+		// changed was tried for that, 2026-12-05, and put a black Dynamic Island over the simulator's Safari: memory
+		// changes that are no writes of the program's.)
 		if (m_hostDrawn.count(reference))
 			return;
 		auto upload = m_hostUploads.find(reference);
@@ -2193,6 +2203,7 @@ private:
 		vkmtl::Writer commands;
 		uint32_t count = 0;
 		bool inPass = false, inCompute = false, imageblocks = false;
+		std::vector<uint32_t> computeTextures; // the textures the compute pass has been given
 		bool boundHere[2][32] = {};
 		memset(m_lastBuffer, 0, sizeof(m_lastBuffer)); // (what is bound lasts as long as the stream of commands)
 		for (size_t at = 8; at + 8 <= length; )
@@ -2298,6 +2309,7 @@ private:
 				inPass = false;
 				inCompute = true;
 				imageblocks = false;
+				computeTextures.clear();
 				uint32_t type = *(const uint32_t*) (stream + at + 8);
 				commands.command(vkmtl::kComputeBegin, &type, 4);
 				count++;
@@ -2317,6 +2329,8 @@ private:
 				{
 					uint32_t reference = *(const uint32_t*) (a + 8 + 4 * i);
 					hostUpload(reference);
+					if (reference)
+						computeTextures.push_back(reference);
 					struct __attribute__((packed)) { uint64_t texture; uint32_t index; } bind =
 						{ reference && m_hostTextures.count(reference) ? m_hostBase | kHostTexture | reference : 0, first + i };
 					if (getenv("IOKITD_TRACE") && reference && !bind.texture)
@@ -2394,6 +2408,14 @@ private:
 				{
 					commands.command(vkmtl::kComputeDispatch, &dispatch, sizeof(dispatch));
 					count++;
+					// (What a kernel writes into a texture is the host's from then on, as what a render pass draws
+					// is. The command stream does not say which of its textures a kernel writes, so all it was
+					// given are taken for written: they are brought back to the program's memory when the command
+					// buffer is done, and not sent from it again. Without this the
+					// next pass that drew from a kernel's result sent the program's memory for it first, zeros: the
+					// blurred backdrop under the Dock's glass (variable_blur_copy_base_mip_compute) was black.)
+					for (uint32_t reference : computeTextures)
+						hostDrawnInto(reference);
 				}
 				else if (getenv("IOKITD_TRACE"))
 					fprintf(stderr, "iokitd: GPU compute dispatch left out (%s)\n", empty ? "an empty size" : "imageblocks");
