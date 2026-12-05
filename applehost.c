@@ -4667,6 +4667,24 @@ static long exec_stack(uint64_t* sp, uint64_t program, const char* path)
 		added[n] = apple_strings[n];
 		n++;
 	}
+	if (!has_key(apple, "executable_boothash"))
+	{
+		// (XNU's is 20 bytes made from the program's code directory hash and the boot session; Darling's libmalloc has
+		// used up and blanked the one mldr gave. Apple's libmalloc wants it in a hardened process and otherwise ends it
+		// at once, "BUG IN LIBMALLOC: couldn't find executable_boothash": ReportCrash never ran, and a UI test's runner
+		// waited its 300 s for "synchronizing with crash reporter". Random here, so not the same from run to run.)
+		uint8_t hash[20] = { 0 };
+		linux_syscall((long) hash, sizeof(hash), 0, 0, 0, 0, LINUX_NR_getrandom);
+		char* p = put(apple_strings[n], "executable_boothash=");
+		for (int i = 0; i < 20; i++)
+		{
+			*p++ = "0123456789abcdef"[hash[i] >> 4];
+			*p++ = "0123456789abcdef"[hash[i] & 15];
+		}
+		*p = 0;
+		added[n] = apple_strings[n];
+		n++;
+	}
 	// built aside: this code is running on the very stack the vectors go to
 	long words = 2 + (argc + 1) + (envc + 1) + (applec + n + 1);
 	if (words > (long) (sizeof(exec_vectors) / sizeof(exec_vectors[0])))
