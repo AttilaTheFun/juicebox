@@ -667,6 +667,8 @@ public:
 		else if (selector == 1 && arguments->scalarInputCount >= 1)
 		{
 			// (release: this connection lets the surface go, once)
+			if (getenv("IOKITD_TRACE"))
+				fprintf(stderr, "iokitd: surface %u is released by connection %p (selector 1)\n", (uint32_t) arguments->scalarInput[0], this);
 			auto held = m_held.find((uint32_t) arguments->scalarInput[0]);
 			if (held != m_held.end())
 			{
@@ -697,6 +699,9 @@ public:
 		}
 		appleSurfaceRecord(surface, arguments->structureOutput, arguments->structureOutputSize);
 		// (made or looked up: this connection holds it until it releases it or ends)
+		if (getenv("IOKITD_TRACE"))
+			fprintf(stderr, "iokitd: surface %u is %s by connection %p (selector %u)%s\n", surface->id, selector == 0 ? "made" : "looked up", this, selector,
+				m_held.count(surface->id) ? ", which holds it already" : "");
 		hold(surface);
 		if (selector == 0)
 			appleSurfacesSweep();
