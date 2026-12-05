@@ -1127,7 +1127,10 @@ public:
 				if (kind == 1 || kind == 13)
 					m_buffers[reference] = number;
 				else if (kind == 6 && arguments->structureInputSize >= 0x7c + 39)
+				{
 					hostSurfaceTexture(reference, *(const uint32_t*) (asked + 0x38), asked + 0x7c);
+					m_surfaceTextures[reference] = number; // (for when the resource is released)
+				}
 				if (kind == 3)
 				{
 					// (a texture of several planes: SwiftUI's renderer's, of Apple's 10-bit format with alpha in a
@@ -1577,6 +1580,17 @@ private:
 		for (auto& entry : m_textures)
 			if (entry.second == number)
 				textures.push_back(entry.first);
+		// (a texture over a surface is in a list of its own: m_textures is of those with memory of the program's)
+		for (auto entry = m_surfaceTextures.begin(); entry != m_surfaceTextures.end();)
+		{
+			if (entry->second != number)
+			{
+				++entry;
+				continue;
+			}
+			textures.push_back(entry->first);
+			entry = m_surfaceTextures.erase(entry);
+		}
 		for (auto& entry : m_buffers)
 			if (entry.second == number)
 				buffers.push_back(entry.first);
@@ -3175,6 +3189,7 @@ private:
 	std::map<uint32_t, uint32_t> m_buffers; // the plugin's reference for a buffer -> its resource
 	std::map<uint32_t, uint32_t> m_viewOf; // a texture that is a view -> the texture it is a view of
 	std::map<uint32_t, uint32_t> m_surfaceOf; // a texture over a surface -> the surface
+	std::map<uint32_t, uint32_t> m_surfaceTextures; // a texture over a surface -> its resource
 	std::map<uint32_t, uint32_t> m_formats; // a texture at the host -> its pixel format there
 	std::map<uint32_t, uint32_t> m_samples; // ... and how many samples a pixel of it has
 	std::map<uint32_t, std::pair<uint64_t, uint64_t>> m_dims; // ... and its width and height
