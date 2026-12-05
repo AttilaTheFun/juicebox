@@ -84,6 +84,12 @@ for client, kind in (("/usr/sbin/screencapture", 1), ("com.apple.screencapture",
 db.commit()
 PY
 fi
+# What the last boot left to be deleted. launchd moves /private/tmp and the like into /private/var/dirs_cleaner at
+# each boot for its dirs_cleaner to delete; nothing deletes it here, so each boot left its predecessor's temporary
+# files behind: 447 directories and 21 GB after a week of boots in one prefix, on a 120 GB disk.
+if [ -d "$DPREFIX/private/var/dirs_cleaner" ]; then
+	find "$DPREFIX/private/var/dirs_cleaner" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null
+fi
 # No "The disk you attached was not readable by this computer" alert at login. diskarbitrationd cannot probe the IOMedia
 # iokitd publishes (they have no /dev nodes, most likely why), so each volume stays "not mountable" (tools/disks/
 # list.m shows what it concluded) and it puts that alert up for the whole disk, in the middle of every screenshot.
