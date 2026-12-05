@@ -1098,25 +1098,23 @@ static long user_client_trap(long* a)
 	long drop[9] = { task_self_name, reply_port, 1 /* the receive right */, -1 };
 	mach(19 /* mach_port_mod_refs */, drop);
 	if (index == 4 && connection == surface_connection && a[2])
-		surface_open((uint32_t) a[2], -1); // (IOSurfaceClientRelease: the client is gone)
-	if ((index == 1 || index == 5) && a[2] > 0 && a[2] < 0xe000)
 	{
-		// (which kind of connection: a GPU's has the GPU's second region, type 2, mapped; a program may have more than
-		// one connection to IOSurfaceRoot, so "the surface connection" does not tell)
+		surface_open((uint32_t) a[2], -1); // (IOSurfaceClientRelease: the client is gone)
+		for (uint32_t piece = 0; piece < 3; piece++)
+			client_memory_gone(connection, (uint32_t) a[2] * 4 + piece);
+	}
+	// (a GPU connection's trap 1: a resource is released, iokitd/AppleServices.mm; its memory is type 0x1000 + its
+	// number. Only on a GPU connection, which is one that has the GPU's second region, type 2, mapped: trap 1 of a
+	// connection to IOSurfaceRoot is a surface's use count, and a program may have more than one of those, so
+	// "not the surface connection" took a surface's count for a resource and unmapped another surface's pixels.
+	// Settings then showed grey squares for its icons.)
+	if (index == 1 && a[2] > 0 && a[2] < 0xe000)
+	{
 		bool gpu = false;
 		for (unsigned i = 0; i < sizeof(client_maps) / sizeof(client_maps[0]) && !gpu; i++)
 			gpu = client_maps[i].address && client_maps[i].connection == connection && client_maps[i].type == 2;
-		// A GPU connection's trap 1: a resource is released (iokitd/AppleServices.mm); its memory is type 0x1000 + its
-		// number. (Taken on any connection but "the surface connection" at first: trap 1 of IOSurfaceRoot is a
-		// surface's use count, another surface's pixels were unmapped, and Settings showed grey squares for icons.)
-		if (gpu && index == 1)
+		if (gpu)
 			client_memory_gone(connection, 0x1000 + (uint32_t) a[2]);
-		// IOSurfaceRoot's trap 5: the last of the two a program's last reference to a surface ends with (4, then 5:
-		// tools/surfaces/life.m). Its three pieces are unmapped then, not at 4: with them gone at 4 an application's
-		// launch in the simulator never came back.
-		if (!gpu && index == 5)
-			for (uint32_t piece = 0; piece < 3; piece++)
-				client_memory_gone(connection, (uint32_t) a[2] * 4 + piece);
 	}
 	if (verbose)
 		LOG("applehost[%d]: user client trap %u on 0x%x (%lx, %lx, %lx, %lx) = 0x%lx\n", trace_pid, index, connection, a[2], a[3], a[4], a[5], result);
