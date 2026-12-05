@@ -3111,7 +3111,9 @@ void registerAppleServices(ServiceRegistry* registry)
 			@"BSD Major": @1,
 			@"BSD Minor": @(minor++),
 			@"Whole": m.whole ? @YES : @NO,
-			@"Leaf": m.scheme ? @NO : @YES,
+			// (the system volume is no leaf either: what is mounted is the snapshot below it. As a leaf with nothing
+			// mounted from it, diskarbitrationd tried to mount it at login and said the disk was not readable.)
+			@"Leaf": m.scheme || strcmp(m.name, "disk3s1") == 0 ? @NO : @YES,
 			@"Content": content,
 			@"Content Hint": m.whole ? @"" : content,
 			@"UUID": [NSString stringWithUTF8String: m.uuid],
