@@ -611,3 +611,31 @@ if "PROC_INFO_CALL_DELEGATE_TERMINATE" not in s:
 		}
 """ + old, 1)
     open(p, "w").write(s)
+
+# A workloop's servicer thread hands back changes when it parks; their errors were queued as events and a new
+# servicer started for them (XNU gives them to the thread that is returning, which still holds the workloop). The
+# usual one is ENOENT for an EV_DELETE: libdispatch deletes a source's knote in a deferred change and has closed the
+# descriptor by then, which removed the knote already. libdispatch only logs that one, and may have destroyed the
+# workloop once its last source was gone: the new servicer then ran on a freed workloop. xcodebuild ended that way,
+# "Segmentation fault: 11" in _dispatch_workloop_worker_thread just after "All tests passed", one run in ten.
+# Such an error is dropped here; other errors still go to a new servicer.
+p = src + "/xnu_syscall/bsd/impl/kqueue/kevent_qos.c"
+s = open(p).read()
+if "a knote that is gone already was to be deleted" not in s:
+    old = "	if (nerr < 0)\n		nerr = 0;\n\n	libsimple_lock_lock(&wl_lock);\n	// the servicer is never the owner (XNU kqueue_threadreq_bind)\n"
+    assert s.count(old) == 1
+    s = s.replace(old, """	if (nerr < 0)
+		nerr = 0;
+	{
+		// (a knote that is gone already was to be deleted: nothing to say)
+		int kept = 0;
+		for (int i = 0; i < nerr; i++)
+			if (!((errors[i].flags & EV_DELETE) && (errors[i].flags & EV_ERROR) && errors[i].data == ENOENT))
+				errors[kept++] = errors[i];
+		nerr = kept;
+	}
+
+	libsimple_lock_lock(&wl_lock);
+	// the servicer is never the owner (XNU kqueue_threadreq_bind)
+""", 1)
+    open(p, "w").write(s)
