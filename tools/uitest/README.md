@@ -17,6 +17,12 @@ applehost.c (`security.mac.amfi.developer_mode_status`, `program_of`, csops oper
 (`F_SETNOSIGPIPE`) and install.sh (libkqueue's never-connected socket; a process's exit status for a watcher that is
 not its parent).
 
-In the container (2026-12-05, software rendering) the whole command takes about 40 s with the simulator already
-booted and the project built, the test itself 17 s; `** TEST SUCCEEDED **`, and the two screenshots come out of the
-result bundle.
+In the container (2026-12-05, software rendering):
+- simulator booted and project built: the command takes about 40 s (26 to 40 s over six runs), the test itself 17 s;
+- from nothing (simulator shut down, nothing built): 205 s, the test 27 s, and xcodebuild shuts the simulator down
+  again before it ends;
+- `** TEST SUCCEEDED **`, exit 0, and the two screenshots come out of the result bundle.
+
+Not solved: about one run in five, xcodebuild ends with a segmentation fault just after "All tests passed" (the
+test has passed and been reported by then). To find where: run it with `APPLEHOST_VERBOSE=1`, standard error to a
+file, and look for "signal 11 at pc".
