@@ -811,8 +811,8 @@ p = root + "/libkqueue/src/linux/proc.c"
 s = open(p).read()
 if "EV_EOF | EV_ONESHOT | EV_CLEAR" not in s:
     old = "dst->flags |= EV_EOF | EV_ONESHOT;"
-    assert s.count(old) == 1
-    open(p, "w").write(s.replace(old, "dst->flags |= EV_EOF | EV_ONESHOT | EV_CLEAR; // (XNU's process knotes are EV_CLEAR: a Mac says 0x8031)", 1))
+    assert s.count(old) == 5 # (each way an exit is delivered)
+    open(p, "w").write(s.replace(old, "dst->flags |= EV_EOF | EV_ONESHOT | EV_CLEAR; // (XNU's process knotes are EV_CLEAR: a Mac says 0x8031)"))
 PY
 # libkqueue: a stream socket that was never connected (Linux: hung up, for good) no longer spins its kqueue. Its
 # hang-up is not an event on XNU and is dropped (x86Sim's change, for Network.framework, which registers before it
