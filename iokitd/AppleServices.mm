@@ -303,6 +303,8 @@ static AppleSurface* displaySurface(void)
 // Frees the surfaces nobody has held for a while. Not at the moment the last holder lets go: a surface travels from
 // one program to another as a "port" that is only a number here (selector 35), and the sender may let go before the
 // receiver has looked it up. Half a minute is far longer than that takes.
+static void (*gGPUClientsSay)(void); // (set where the GPU connection is defined)
+
 static void appleSurfacesSweep(void)
 {
 	static time_t last;
@@ -310,6 +312,24 @@ static void appleSurfacesSweep(void)
 	if (now - last < 5)
 		return;
 	last = now;
+	// What is kept, said every five seconds or so while the host has a file /tmp/iokitd-stats: the surfaces (held by
+	// a connection, held by nobody, given to the Metal host) and each GPU connection's memory.
+	if (access("/Volumes/SystemRoot/tmp/iokitd-stats", F_OK) == 0)
+	{
+		uint64_t held = 0, unheld = 0, heldBytes = 0, unheldBytes = 0, hostBytes = 0;
+		for (auto& entry : gAppleSurfaces)
+		{
+			(entry.second->holders ? held : unheld)++;
+			(entry.second->holders ? heldBytes : unheldBytes) += entry.second->size;
+			if (gAppleSurfacesAtHost.count(entry.first))
+				hostBytes += entry.second->size;
+		}
+		fprintf(stderr, "iokitd stats: surfaces held %llu (%llu MB), held by nobody %llu (%llu MB), at the Metal host %zu (%llu MB)\n",
+			(unsigned long long) held, (unsigned long long) (heldBytes >> 20), (unsigned long long) unheld, (unsigned long long) (unheldBytes >> 20),
+			gAppleSurfacesAtHost.size(), (unsigned long long) (hostBytes >> 20));
+		if (gGPUClientsSay)
+			gGPUClientsSay();
+	}
 	unsigned freed = 0;
 	for (auto entry = gAppleSurfaces.begin(); entry != gAppleSurfaces.end();)
 	{
@@ -895,12 +915,40 @@ public:
 class ParavirtGPUClient : public AppleUserClient
 {
 public:
-	ParavirtGPUClient(uint32_t type) : AppleUserClient("AppleParavirtGPU", type, 0, nullptr) {}
+	ParavirtGPUClient(uint32_t type) : AppleUserClient("AppleParavirtGPU", type, 0, nullptr)
+	{
+		all().insert(this);
+		gGPUClientsSay = sayAll;
+	}
+
+	static std::set<ParavirtGPUClient*>& all()
+	{
+		static std::set<ParavirtGPUClient*> clients;
+		return clients;
+	}
+
+	// (for the statistics: each connection's memory here and how much it has at the host)
+	static void sayAll(void)
+	{
+		uint64_t total = 0;
+		for (ParavirtGPUClient* client : all())
+		{
+			uint64_t bytes = 0;
+			for (auto& entry : client->m_memory)
+				bytes += entry.second.size;
+			total += bytes;
+			if (bytes >= (16ull << 20))
+				fprintf(stderr, "iokitd stats: GPU client %p: %zu pieces of memory, %llu MB; at the host %zu textures, %zu buffers, %zu surfaces\n", client,
+					client->m_memory.size(), (unsigned long long) (bytes >> 20), client->m_hostTextures.size(), client->m_hostBuffers.size(), client->m_hostSurfaces.size());
+		}
+		fprintf(stderr, "iokitd stats: %zu GPU clients, %llu MB of memory in all\n", all().size(), (unsigned long long) (total >> 20));
+	}
 
 	// The connection is gone, with its program: what it had at the Metal host goes too, and its memory here. Left
 	// there before, every program that had drawn anything kept its textures and buffers at the host for good.
 	~ParavirtGPUClient() override
 	{
+		all().erase(this);
 		MetalHost* to = m_hostBase ? MetalHost::shared() : nullptr;
 		auto gone = [&](uint64_t kind, const std::map<uint32_t, bool>& of) {
 			for (auto& entry : of)
