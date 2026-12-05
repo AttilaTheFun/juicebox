@@ -1103,19 +1103,9 @@ static long user_client_trap(long* a)
 		for (uint32_t piece = 0; piece < 3; piece++)
 			client_memory_gone(connection, (uint32_t) a[2] * 4 + piece);
 	}
-	// (a GPU connection's trap 1: a resource is released, iokitd/AppleServices.mm; its memory is type 0x1000 + its
-	// number. Only on a GPU connection, which is one that has the GPU's second region, type 2, mapped: trap 1 of a
-	// connection to IOSurfaceRoot is a surface's use count, and a program may have more than one of those, so
-	// "not the surface connection" took a surface's count for a resource and unmapped another surface's pixels.
-	// Settings then showed grey squares for its icons.)
-	if (index == 1 && a[2] > 0 && a[2] < 0xe000)
-	{
-		bool gpu = false;
-		for (unsigned i = 0; i < sizeof(client_maps) / sizeof(client_maps[0]) && !gpu; i++)
-			gpu = client_maps[i].address && client_maps[i].connection == connection && client_maps[i].type == 2;
-		if (gpu)
-			client_memory_gone(connection, 0x1000 + (uint32_t) a[2]);
-	}
+	// (a GPU connection's trap 1: a resource is released, iokitd/AppleServices.mm; its memory is type 0x1000 + its number)
+	if (index == 1 && connection != surface_connection && a[2] > 0 && a[2] < 0xe000)
+		client_memory_gone(connection, 0x1000 + (uint32_t) a[2]);
 	if (verbose)
 		LOG("applehost[%d]: user client trap %u on 0x%x (%lx, %lx, %lx, %lx) = 0x%lx\n", trace_pid, index, connection, a[2], a[3], a[4], a[5], result);
 	if (index == 0)
