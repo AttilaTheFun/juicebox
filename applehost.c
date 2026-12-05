@@ -2175,11 +2175,18 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 	case 126: // setreuid(real, effective)
 	case 127: // setregid(real, effective)
 	{
-		// (sudo and su use them; the emulation has only setuid/seteuid and setgid/setegid.) The effective ID is set;
-		// with both the same, both are (setuid/setgid as root set all three). A real ID alone is left as it is.
+		// (sudo, su and loginwindow use them; the emulation has setuid/seteuid and setgid/setegid.) With both the same,
+		// both are set (setuid/setgid as root set all three). A real ID that differs is set first, then the effective
+		// one alone: the emulation keeps a real user ID apart from the effective one (patch-kernel.py), though no
+		// real group ID.
 		uint32_t real = (uint32_t) args[0], effective = (uint32_t) args[1];
 		ret = 0;
-		if (effective != (uint32_t) -1)
+		if (real != (uint32_t) -1 && real != effective)
+		{
+			long one[9] = { real };
+			ret = bsd(nr == 126 ? 23 /* setuid */ : 181 /* setgid */, one);
+		}
+		if (ret == 0 && effective != (uint32_t) -1)
 		{
 			long one[9] = { effective };
 			ret = bsd(real == effective ? (nr == 126 ? 23 /* setuid */ : 181 /* setgid */)

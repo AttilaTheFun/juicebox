@@ -507,3 +507,56 @@ if old in s:
     open(p, "w").write(s)
 else:
     assert "__NR_write, 2, buffer, __simple_strlen(buffer));\n}\n\n__attribute__ ((visibility (\"default\")))\nvoid __simple_kprintf(" in s, "simple.c: __simple_printf is not as expected"
+
+# A real user ID beside the effective one. The emulation and its server keep one ID for a process, so getuid() and
+# geteuid() always agreed. loginwindow becomes the user at login with the effective ID alone (a Mac's log: "After:
+# uid=0, euid=501") and CoreFoundation, seeing the two differ, asks for that user's preferences agent by ID
+# (xpc_connection_set_target_uid). With both 501 it asked its own launchd domain, which has none (launchd: "failed
+# lookup: name = com.apple.cfprefsd.agent ... error = 151: A complete hack"), read no preference of the user's, and
+# so never gave WindowServer the account's appearance: a Dark account logged in Light.
+# The real ID is the process's own knowledge: fork() carries it, exec() does not, and other processes (proc_info,
+# sysctl, audit tokens) still see one ID.
+p = src + "/xnu_syscall/bsd/impl/unistd/getuid.c"
+s = open(p).read()
+if "real_uid_kept" not in s:
+    old = "static int32_t stored_gid = -1;\n"
+    assert old in s
+    s = s.replace(old, old + """// the real user ID, while it is not the effective one (which is the one the server has)
+static int real_uid_kept;
+static int32_t real_uid;
+""", 1)
+    old = "long sys_getuid(void)\n{\n	int32_t uid;\n"
+    assert old in s
+    s = s.replace(old, """long __seteuid_keeping_real(int32_t euid) {
+	int32_t now = -1;
+	__getuidgid(&now, NULL);
+	int32_t real = real_uid_kept ? real_uid : now;
+	long ret = __setuidgid(euid, -1);
+	if (ret == 0) {
+		real_uid = real;
+		real_uid_kept = real != euid;
+	}
+	return ret;
+};
+
+long __setuid_real_too(int32_t uid) {
+	long ret = __setuidgid(uid, -1);
+	if (ret == 0) {
+		real_uid_kept = 0;
+	}
+	return ret;
+};
+
+""" + old + "	if (real_uid_kept)\n		return (uint32_t) real_uid;\n", 1)
+    open(p, "w").write(s)
+    p = src + "/../include/xnu_syscall/bsd/impl/unistd/getuid.h"
+    s = open(p).read()
+    old = "long __setuidgid(int32_t uid, int32_t gid);\n"
+    assert old in s
+    open(p, "w").write(s.replace(old, old + "long __seteuid_keeping_real(int32_t euid);\nlong __setuid_real_too(int32_t uid);\n", 1))
+    for name, call in (("seteuid", "__seteuid_keeping_real(euid)"), ("setuid", "__setuid_real_too(uid)")):
+        p = src + "/xnu_syscall/bsd/impl/unistd/" + name + ".c"
+        s = open(p).read()
+        old = "	return __setuidgid(" + ("euid" if name == "seteuid" else "uid") + ", -1);\n"
+        assert old in s
+        open(p, "w").write(s.replace(old, "	return " + call + ";\n", 1))
