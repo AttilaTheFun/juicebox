@@ -600,7 +600,26 @@ static uint32_t surface_of_port(uint32_t port)
 // GPU's shared regions and queues; iokitd/AppleServices.mm, clientMemoryWord): 0x415056 in its top 24 bits,
 // then 16 bits of which memory and 24 of an offset into it. The memory is mapped here once for a connection and the
 // word becomes the address.
-static struct { uint32_t connection, type; uint64_t address; } client_maps[512];
+static struct { uint32_t connection, type; uint64_t address, size; } client_maps[512];
+
+// The memory is let go: a surface's three pieces when the program's last reference to it is released, a GPU
+// resource's when it is. A kernel unmaps what it mapped; left mapped here, a program that lives long kept every
+// surface and texture it had ever had (the video encoder of a UI test's screen recording, some 50 MB a test run),
+// and the 512 entries here ran out.
+static void client_memory_gone(uint32_t connection, uint32_t type)
+{
+	for (unsigned i = 0; i < sizeof(client_maps) / sizeof(client_maps[0]); i++)
+		if (client_maps[i].address && client_maps[i].connection == connection && client_maps[i].type == type)
+		{
+			if (client_maps[i].size)
+				linux_syscall((long) client_maps[i].address, (long) client_maps[i].size, 0, 0, 0, 0, 215 /* munmap */);
+			if (verbose)
+				LOG("applehost[%d]: connection 0x%x, memory %u is let go: 0x%llx + 0x%llx\n", trace_pid, connection, type,
+					(unsigned long long) client_maps[i].address, (unsigned long long) client_maps[i].size);
+			client_maps[i].address = 0;
+			client_maps[i].size = 0;
+		}
+}
 
 static uint64_t client_memory_address(uint32_t connection, uint32_t reply_port, uint32_t type)
 {
@@ -619,6 +638,7 @@ static uint64_t client_memory_address(uint32_t connection, uint32_t reply_port, 
 			client_maps[i].connection = connection;
 			client_maps[i].type = type;
 			client_maps[i].address = address;
+			client_maps[i].size = size;
 			break;
 		}
 	return address;
@@ -1078,7 +1098,14 @@ static long user_client_trap(long* a)
 	long drop[9] = { task_self_name, reply_port, 1 /* the receive right */, -1 };
 	mach(19 /* mach_port_mod_refs */, drop);
 	if (index == 4 && connection == surface_connection && a[2])
+	{
 		surface_open((uint32_t) a[2], -1); // (IOSurfaceClientRelease: the client is gone)
+		for (uint32_t piece = 0; piece < 3; piece++)
+			client_memory_gone(connection, (uint32_t) a[2] * 4 + piece);
+	}
+	// (a GPU connection's trap 1: a resource is released, iokitd/AppleServices.mm; its memory is type 0x1000 + its number)
+	if (index == 1 && connection != surface_connection && a[2] > 0 && a[2] < 0xe000)
+		client_memory_gone(connection, 0x1000 + (uint32_t) a[2]);
 	if (verbose)
 		LOG("applehost[%d]: user client trap %u on 0x%x (%lx, %lx, %lx, %lx) = 0x%lx\n", trace_pid, index, connection, a[2], a[3], a[4], a[5], result);
 	if (index == 0)
