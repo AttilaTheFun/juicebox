@@ -1339,6 +1339,12 @@ public:
 				if (getenv("IOKITD_TRACE"))
 					fprintf(stderr, "iokitd: GPU client %p: queue %u notifies on notification queue %u\n", this, (uint32_t) in[0], (uint32_t) in[1]);
 			break;
+		case kTrapBase + 1:
+			// A resource is released (its number): what Metal's plugin calls when the program lets a buffer or a
+			// texture go (tools/metal/release.m: at each release, and at no other time).
+			arguments->structureOutputSize = 0;
+			releaseResource((uint32_t) in[0]);
+			break;
 		case kTrapBase + 0:
 		{
 			// Command buffers are submitted to a queue (its number, the length of what the third argument points to,
@@ -1543,6 +1549,74 @@ private:
 	// surface's memory to copy a drawing back into, say) is then another texture's: the host forgets the old one
 	// before a new one takes the reference. (Method 258, which names a texture, is not its end: the texture is
 	// drawn into afterwards.)
+	// A released resource: its texture or buffer goes at the host, its memory here, and a surface no texture of this
+	// connection is over any more is no longer the host's buffer. Nothing was done before, so whatever a program that
+	// lives long had ever made stayed, here and at the host: the simulator's render server and the video encoder of a
+	// UI test's screen recording grew by some 165 MB with every test run.
+	void releaseResource(uint32_t number)
+	{
+		MetalHost* to = m_hostBase ? MetalHost::shared() : nullptr;
+		std::vector<uint32_t> textures, buffers, surfaces;
+		for (auto& entry : m_textures)
+			if (entry.second == number)
+				textures.push_back(entry.first);
+		for (auto& entry : m_buffers)
+			if (entry.second == number)
+				buffers.push_back(entry.first);
+		for (uint32_t reference : textures)
+		{
+			auto over = m_surfaceOf.find(reference);
+			if (over != m_surfaceOf.end())
+			{
+				surfaces.push_back(over->second);
+				m_surfaceOf.erase(over);
+			}
+			hostForgetTexture(reference);
+			m_textures.erase(reference);
+			m_formats.erase(reference);
+			m_samples.erase(reference);
+			m_dims.erase(reference);
+		}
+		for (uint32_t reference : buffers)
+			m_buffers.erase(reference);
+		if (m_hostBuffers.count(number))
+		{
+			vkmtl::Writer gone;
+			gone.u64(m_hostBase | kHostBuffer | number);
+			if (to)
+				to->send(vkmtl::kObjectDelete, gone.bytes);
+			m_hostBuffers.erase(number);
+		}
+		for (uint32_t surfaceID : surfaces)
+		{
+			bool used = false;
+			for (auto& entry : m_surfaceOf)
+				used = used || entry.second == surfaceID;
+			if (used || !m_hostSurfaces.count(surfaceID))
+				continue;
+			vkmtl::Writer gone;
+			gone.u64(m_hostBase | kHostSurface | surfaceID);
+			if (to)
+				to->send(vkmtl::kObjectDelete, gone.bytes);
+			m_hostSurfaces.erase(surfaceID);
+			auto held = gAppleSurfacesAtHost.find(surfaceID);
+			if (held != gAppleSurfacesAtHost.end() && !--held->second)
+				gAppleSurfacesAtHost.erase(held);
+		}
+		auto memory = m_memory.find(kMemoryResources + number);
+		if (memory != m_memory.end())
+		{
+			if (memory->second.bytes)
+				munmap(memory->second.bytes, memory->second.size);
+			if (memory->second.fd >= 0)
+				close(memory->second.fd);
+			m_memory.erase(memory);
+		}
+		m_resourceInfo.erase(number);
+		if (getenv("IOKITD_TRACE"))
+			fprintf(stderr, "iokitd: GPU client %p: resource %u is released (%zu textures, %zu buffers of it)\n", this, number, textures.size(), buffers.size());
+	}
+
 	void hostForgetTexture(uint32_t reference)
 	{
 		MetalHost* to = host();
@@ -2119,6 +2193,7 @@ private:
 		if (taken)
 			m_hostTextures[reference] = true;
 			m_formats[reference] = d.pixelFormat, m_samples[reference] = d.sampleCount ? d.sampleCount : 1; m_dims[reference] = { d.width, d.height };
+		m_surfaceOf[reference] = surfaceID;
 		if (!taken && surface->planeCount == 2 && surface->pixels && (surface->planes[0].bytesPerElement == 1 || surface->planes[0].bytesPerElement == 2))
 		{
 			// A decoded picture or a video frame: luma in one plane, the two chromas side by side in a second,
@@ -3082,6 +3157,7 @@ private:
 	std::map<uint32_t, bool> m_hostBuffers, m_hostTextures, m_hostFunctions, m_hostPipelines, m_hostSurfaces;
 	std::map<uint32_t, uint32_t> m_buffers; // the plugin's reference for a buffer -> its resource
 	std::map<uint32_t, uint32_t> m_viewOf; // a texture that is a view -> the texture it is a view of
+	std::map<uint32_t, uint32_t> m_surfaceOf; // a texture over a surface -> the surface
 	std::map<uint32_t, uint32_t> m_formats; // a texture at the host -> its pixel format there
 	std::map<uint32_t, uint32_t> m_samples; // ... and how many samples a pixel of it has
 	std::map<uint32_t, std::pair<uint64_t, uint64_t>> m_dims; // ... and its width and height
