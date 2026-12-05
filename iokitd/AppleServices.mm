@@ -417,9 +417,13 @@ public:
 
 	std::map<uint32_t, uint32_t> m_held; // a surface -> how many times this connection holds it
 
+	// (once for a connection, however often it looks the surface up: the framework keeps one client of a surface in
+	// a program and releases it once. Counted each time, a surface looked up twice was held for good.)
 	void hold(AppleSurface* surface)
 	{
-		m_held[surface->id]++;
+		if (m_held.count(surface->id))
+			return;
+		m_held[surface->id] = 1;
 		surface->holders++;
 		surface->unheldSince = 0;
 	}
