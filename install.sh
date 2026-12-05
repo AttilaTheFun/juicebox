@@ -735,6 +735,85 @@ if "vn_syscall(" not in s:
     s = s.replace("__linux_syscall(VN_NR_inotify_rm_watch, d->ifd, wd)", "vn_syscall(VN_NR_inotify_rm_watch, d->ifd, wd, 0)")
     open(p, "w").write(s)
 PY
+# A process's exit status reaches whoever asked for it with its exit (EVFILT_PROC, NOTE_EXIT | NOTE_EXITSTATUS), the
+# parent or not: on a Mac such a watcher's event carries the wait status (0xf for one ended by SIGTERM), here it
+# carried neither the note nor a status ("TODO: get exit status"). CoreSimulator watches what it launches in a
+# simulator that way; without the status xcodebuild never had its "death notice" for the application a UI test
+# launched, waited 20 s ("Timed out waiting for some execution trackers to finish"), and did not end.
+# darlingserver is not the parent either: it reads the status Linux keeps for the parent to collect (the last number
+# of /proc/<pid>/stat, there while the process is a zombie), so one collected before the server looks says 0.
+python3 - "$D/src/external" <<'PY'
+import sys
+root = sys.argv[1]
+p = root + "/darlingserver/src/process.cpp"
+s = open(p).read()
+if "linuxExitStatus" not in s:
+    old = "void DarlingServer::Process::notifyDead() {\n"
+    assert s.count(old) == 1
+    s = s.replace(old, """// The wait status of a process that has ended and has not been collected yet, as Darwin numbers signals; 0 when it
+// cannot be read (collected already).
+static int linuxExitStatus(pid_t pid) {
+	char path[64];
+	char line[1024];
+	snprintf(path, sizeof(path), "/proc/%d/stat", (int) pid);
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) {
+		return 0;
+	}
+	ssize_t length = read(fd, line, sizeof(line) - 1);
+	close(fd);
+	if (length <= 0) {
+		return 0;
+	}
+	line[length] = 0;
+	// (the last field, exit_code: the fields before it follow the name in parentheses, which may hold anything)
+	const char* last = strrchr(line, ' ');
+	if (!last || !strrchr(line, ')') || last < strrchr(line, ')')) {
+		return 0;
+	}
+	int status = atoi(last + 1);
+	int signal = status & 0x7f;
+	if (signal != 0 && signal != 0x7f) {
+		// Linux's numbers to Darwin's, where they differ
+		static const struct { int linux_number, darwin; } differ[] = { { 7, 10 }, { 10, 30 }, { 12, 31 }, { 16, 0 }, { 17, 20 }, { 18, 19 },
+			{ 19, 17 }, { 20, 18 }, { 23, 16 }, { 29, 23 }, { 30, 0 }, { 31, 12 } };
+		for (const auto& d: differ) {
+			if (d.linux_number == signal) {
+				status = (status & ~0x7f) | d.darwin;
+				break;
+			}
+		}
+	}
+	return status;
+}
+
+""" + old, 1)
+    old = "	// TODO: get exit status\n	_notifyListeningKqchannels(NOTE_EXIT, 0);\n"
+    assert s.count(old) == 1
+    s = s.replace(old, "	// (with its status, for the listeners that asked for one: Kqchan::Process leaves it out for the others)\n	_notifyListeningKqchannels(NOTE_EXIT | NOTE_EXITSTATUS, linuxExitStatus(_pid));\n", 1)
+    if "#include <cstdlib>\n" not in s:
+        assert s.count("#include <fcntl.h>\n") == 1
+        s = s.replace("#include <fcntl.h>\n", "#include <fcntl.h>\n#include <cstdlib>\n", 1)
+    open(p, "w").write(s)
+p = root + "/darlingserver/src/kqchan.cpp"
+s = open(p).read()
+if "only for a listener that asked for the status" not in s:
+    old = "			reply->data = event.data;\n			reply->fflags = event.events & savedFlags;\n"
+    assert s.count(old) == 1
+    s = s.replace(old, """			reply->data = event.data;
+			reply->fflags = event.events & savedFlags;
+			if ((event.events & NOTE_EXIT) && !(savedFlags & NOTE_EXITSTATUS)) {
+				reply->data = 0; // (an exit's data is its status, only for a listener that asked for the status)
+			}
+""", 1)
+    open(p, "w").write(s)
+p = root + "/libkqueue/src/linux/proc.c"
+s = open(p).read()
+if "EV_EOF | EV_ONESHOT | EV_CLEAR" not in s:
+    old = "dst->flags |= EV_EOF | EV_ONESHOT;"
+    assert s.count(old) == 1
+    open(p, "w").write(s.replace(old, "dst->flags |= EV_EOF | EV_ONESHOT | EV_CLEAR; // (XNU's process knotes are EV_CLEAR: a Mac says 0x8031)", 1))
+PY
 # libkqueue: a stream socket that was never connected (Linux: hung up, for good) no longer spins its kqueue. Its
 # hang-up is not an event on XNU and is dropped (x86Sim's change, for Network.framework, which registers before it
 # connects); the knote was then armed again each time, and arming reports the hang-up again: the thread that waits
