@@ -84,6 +84,14 @@ for client, kind in (("/usr/sbin/screencapture", 1), ("com.apple.screencapture",
 db.commit()
 PY
 fi
+# The selected Xcode, as `xcode-select -s` leaves it on a Mac: /private/var/select/developer_dir. A test built with
+# Swift Testing finds Testing.framework through it (an rpath of its binary), whatever DEVELOPER_DIR says: Visor's
+# proof test ended at launch with "Library not loaded: @rpath/Testing.framework" until the link was there.
+if [ -d "$ROOT/Applications/Xcode.app/Contents/Developer" ] && [ -d "$DPREFIX/private/var" ] && [ ! -e "$DPREFIX/private/var/select/developer_dir" ]; then
+	mkdir -p "$DPREFIX/private/var/select"
+	[ -e "$DPREFIX/private/var/select/sh" ] || ln -s /bin/bash "$DPREFIX/private/var/select/sh"
+	ln -sfn /Applications/Xcode.app/Contents/Developer "$DPREFIX/private/var/select/developer_dir"
+fi
 # What the last boot left to be deleted. launchd moves /private/tmp and the like into /private/var/dirs_cleaner at
 # each boot for its dirs_cleaner to delete; nothing deletes it here, so each boot left its predecessor's temporary
 # files behind: 447 directories and 21 GB after a week of boots in one prefix, on a 120 GB disk.
