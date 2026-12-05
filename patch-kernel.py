@@ -639,3 +639,67 @@ if "a knote that is gone already was to be deleted" not in s:
 	// the servicer is never the owner (XNU kqueue_threadreq_bind)
 """, 1)
     open(p, "w").write(s)
+
+# The path walk remembers the directories of the kernel side's own files. Every process starts by loading the
+# emulation's libraries from /Volumes/SystemRoot/usr/local/libexec/darling/usr/lib/system, some 35 of them, and its
+# dyld takes each one's real path a component at a time; each of those looks is a walk that lstat()s every
+# directory from the prefix's /Volumes down again. Starting /usr/bin/true made 14,500 Linux system calls, 4,100 of
+# them these lstat()s (620 of <prefix>/Volumes alone), and took 14 ms where a Mac takes 1: the whole gap in a build's
+# time. A directory there that has been seen to be a plain directory is not looked at again by the same process.
+# Only those: <prefix>/Volumes, <prefix>/Volumes/SystemRoot, and the real root's /usr, /usr/local, /usr/local/libexec
+# and what is under /usr/local/libexec/darling, which nothing changes while a system runs.
+p = src + "/linux_premigration/vchroot_userspace.c"
+s = open(p).read()
+if "walk_known_directory" not in s:
+    old = "static int vchroot_run(const char* input_path, struct context* ctxt)\n{\n"
+    assert s.count(old) == 1
+    s = s.replace(old, """static char walk_known[48][112];
+static int walk_known_count;
+
+static bool walk_memo_eligible(const char* path, int length)
+{
+	static const char kOwn[] = "/usr/local/libexec/darling";
+	if (length >= (int) sizeof(walk_known[0]))
+		return false;
+	if (strncmp(path, kOwn, sizeof(kOwn) - 1) == 0 && (path[sizeof(kOwn) - 1] == '/' || path[sizeof(kOwn) - 1] == 0))
+		return true;
+	if (strcmp(path, "/usr") == 0 || strcmp(path, "/usr/local") == 0 || strcmp(path, "/usr/local/libexec") == 0)
+		return true;
+	if (prefix_path_len > 0 && strncmp(path, prefix_path, prefix_path_len) == 0)
+		return strcmp(path + prefix_path_len, "/Volumes") == 0 || strcmp(path + prefix_path_len, "/Volumes/SystemRoot") == 0;
+	return false;
+}
+
+static bool walk_known_directory(const char* path)
+{
+	for (int i = 0; i < walk_known_count; i++)
+		if (strcmp(walk_known[i], path) == 0)
+			return true;
+	return false;
+}
+
+""" + old, 1)
+    old = """					if (!ctxt->unknown_component)
+					{
+						stat_t st;
+"""
+    assert s.count(old) == 1
+    s = s.replace(old, """					if (!ctxt->unknown_component && *end && walk_known_directory(ctxt->current_path))
+					{
+						// (a directory of the kernel side's own, seen before: nothing to look at)
+					}
+					else if (!ctxt->unknown_component)
+					{
+						stat_t st;
+""", 1)
+    old = "					else if (status == 0 && (st.st_mode & LINUX_S_IFMT) == LINUX_S_IFLNK)\n"
+    assert s.count(old) == 1
+    s = s.replace(old, """					else if (status == 0 && (st.st_mode & LINUX_S_IFMT) == LINUX_S_IFDIR && walk_known_count < 48
+						&& walk_memo_eligible(ctxt->current_path, ctxt->current_path_len) && !walk_known_directory(ctxt->current_path))
+					{
+						// (not safe against two threads at once: an entry is whole before the count says it is there)
+						memcpy(walk_known[walk_known_count], ctxt->current_path, ctxt->current_path_len + 1);
+						__atomic_store_n(&walk_known_count, walk_known_count + 1, __ATOMIC_RELEASE);
+					}
+""" + old, 1)
+    open(p, "w").write(s)
