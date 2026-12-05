@@ -181,9 +181,18 @@ struct AppleSurface
 	// whoever asks; in the shared region: +0x20 a seed that moves with every change, +0x28 the serialized size
 	CFMutableDictionaryRef values;
 	CFDataRef serialized;
+	// Who holds it: how many times connections have made it or looked it up and not released it since (a
+	// connection that ends releases what it held), and since when nobody has. A surface nobody has held for a
+	// while is freed (appleSurfacesSweep): never, before, and a UI test run left some 165 MB behind in iokitd and as
+	// much at the Metal host, run after run, until the sixteenth had no memory left to run in.
+	uint32_t holders;
+	time_t unheldSince;
+	bool kept; // (the display's own: never freed)
 };
 
 static std::map<uint32_t, AppleSurface*> gAppleSurfaces;
+// (surfaces a live GPU connection has given the Metal host as a buffer: not freed under it)
+static std::map<uint32_t, uint32_t> gAppleSurfacesAtHost;
 
 static int appleSurfaceFile(uint64_t size, void** mapped)
 {
@@ -284,8 +293,49 @@ static AppleSurface* gDisplaySurface;
 static AppleSurface* displaySurface(void)
 {
 	if (!gDisplaySurface)
+	{
 		gDisplaySurface = appleSurfaceCreate(1920, 1200, 4, 'BGRA', 0, 0);
+		gDisplaySurface->kept = true;
+	}
 	return gDisplaySurface;
+}
+
+// Frees the surfaces nobody has held for a while. Not at the moment the last holder lets go: a surface travels from
+// one program to another as a "port" that is only a number here (selector 35), and the sender may let go before the
+// receiver has looked it up. Half a minute is far longer than that takes.
+static void appleSurfacesSweep(void)
+{
+	static time_t last;
+	time_t now = time(nullptr);
+	if (now - last < 5)
+		return;
+	last = now;
+	unsigned freed = 0;
+	for (auto entry = gAppleSurfaces.begin(); entry != gAppleSurfaces.end();)
+	{
+		AppleSurface* surface = entry->second;
+		if (surface->kept || surface->holders || !surface->unheldSince || now - surface->unheldSince < 30 || gAppleSurfacesAtHost.count(surface->id))
+		{
+			++entry;
+			continue;
+		}
+		if (surface->pixels)
+			munmap(surface->pixels, surface->size);
+		if (surface->shared)
+			munmap(surface->shared, 0x4000);
+		for (int i = 0; i < 3; i++)
+			if (surface->fd[i] >= 0)
+				close(surface->fd[i]);
+		if (surface->values)
+			CFRelease(surface->values);
+		if (surface->serialized)
+			CFRelease(surface->serialized);
+		delete surface;
+		entry = gAppleSurfaces.erase(entry);
+		freed++;
+	}
+	if (freed && getenv("IOKITD_TRACE"))
+		fprintf(stderr, "iokitd: %u surfaces nobody held are freed; %zu are left\n", freed, gAppleSurfaces.size());
 }
 
 // Memory the kernel would map into the program that asks (the GPU's shared pages and queues): a file here, named in
@@ -337,6 +387,33 @@ class AppleSurfaceClient : public AppleUserClient
 {
 public:
 	AppleSurfaceClient(uint32_t type) : AppleUserClient("IOSurfaceRoot", type, 0, nullptr) {}
+
+	// (the connection is gone, with its program or closed: what it held is let go)
+	~AppleSurfaceClient() override
+	{
+		for (auto& held : m_held)
+			letGo(held.first, held.second);
+	}
+
+	std::map<uint32_t, uint32_t> m_held; // a surface -> how many times this connection holds it
+
+	void hold(AppleSurface* surface)
+	{
+		m_held[surface->id]++;
+		surface->holders++;
+		surface->unheldSince = 0;
+	}
+
+	static void letGo(uint32_t id, uint32_t times)
+	{
+		auto found = gAppleSurfaces.find(id);
+		if (found == gAppleSurfaces.end())
+			return;
+		AppleSurface* surface = found->second;
+		surface->holders -= times < surface->holders ? times : surface->holders;
+		if (!surface->holders)
+			surface->unheldSince = time(nullptr);
+	}
 
 	IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments* arguments) override
 	{
@@ -563,8 +640,20 @@ public:
 					memcpy((uint8_t*) found->second->shared + 0x34 + fields[i].offset, in + fields[i].offset, fields[i].size);
 			return kIOReturnSuccess;
 		}
+		else if (selector == 1 && arguments->scalarInputCount >= 1)
+		{
+			// (release: this connection lets the surface go, once)
+			auto held = m_held.find((uint32_t) arguments->scalarInput[0]);
+			if (held != m_held.end())
+			{
+				letGo(held->first, 1);
+				if (!--held->second)
+					m_held.erase(held);
+			}
+			return kIOReturnSuccess;
+		}
 		else if (selector == 1 || selector == 14 || selector == 15)
-			return kIOReturnSuccess; // release, the use count up and down: nothing is freed yet
+			return kIOReturnSuccess; // (14 and 15, the use count up and down: the traps above do that)
 		else if (selector == 5 || selector == 9 || selector == 11 || selector == 20 || selector == 21 || selector == 22 || selector == 24
 			|| selector == 27 || selector == 33 || selector == 46 || selector == 47
 			|| selector == 43 || selector == 45 || selector == 57 || selector == 61)
@@ -576,8 +665,17 @@ public:
 		if (!surface)
 			return kIOReturnUnsupported;
 		if (!arguments->structureOutput || arguments->structureOutputSize < 128)
+		{
+			// (made and not taken: nobody's)
+			if (selector == 0 && !surface->holders)
+				surface->unheldSince = time(nullptr);
 			return kIOReturnBadArgument;
+		}
 		appleSurfaceRecord(surface, arguments->structureOutput, arguments->structureOutputSize);
+		// (made or looked up: this connection holds it until it releases it or ends)
+		hold(surface);
+		if (selector == 0)
+			appleSurfacesSweep();
 		return kIOReturnSuccess;
 	}
 
@@ -798,6 +896,44 @@ class ParavirtGPUClient : public AppleUserClient
 {
 public:
 	ParavirtGPUClient(uint32_t type) : AppleUserClient("AppleParavirtGPU", type, 0, nullptr) {}
+
+	// The connection is gone, with its program: what it had at the Metal host goes too, and its memory here. Left
+	// there before, every program that had drawn anything kept its textures and buffers at the host for good.
+	~ParavirtGPUClient() override
+	{
+		MetalHost* to = m_hostBase ? MetalHost::shared() : nullptr;
+		auto gone = [&](uint64_t kind, const std::map<uint32_t, bool>& of) {
+			for (auto& entry : of)
+			{
+				vkmtl::Writer object;
+				object.u64(m_hostBase | kind | entry.first);
+				if (to)
+					to->send(vkmtl::kObjectDelete, object.bytes);
+			}
+		};
+		// (textures before the buffers and surfaces they may be over)
+		gone(kHostTexture, m_hostTextures);
+		gone(kHostPipeline, m_hostPipelines);
+		gone(kHostFunction, m_hostFunctions);
+		gone(kHostBuffer, m_hostBuffers);
+		gone(kHostSurface, m_hostSurfaces);
+		for (auto& entry : m_hostSurfaces)
+		{
+			auto held = gAppleSurfacesAtHost.find(entry.first);
+			if (held != gAppleSurfacesAtHost.end() && !--held->second)
+				gAppleSurfacesAtHost.erase(held);
+		}
+		for (auto& entry : m_memory)
+		{
+			if (entry.second.bytes)
+				munmap(entry.second.bytes, entry.second.size);
+			if (entry.second.fd >= 0)
+				close(entry.second.fd);
+		}
+		if (getenv("IOKITD_TRACE"))
+			fprintf(stderr, "iokitd: GPU client %p is gone: %zu textures, %zu buffers, %zu surfaces at the host let go, %zu pieces of memory\n", this,
+				m_hostTextures.size(), m_hostBuffers.size(), m_hostSurfaces.size(), m_memory.size());
+	}
 
 	// (client memory types: the two regions; then a notification queue, a piece of memory for command lists, a
 	// further block of resources' slots, a resource's own memory, each by its number)
@@ -1919,6 +2055,7 @@ private:
 				return;
 			}
 			m_hostSurfaces[surfaceID] = true;
+			gAppleSurfacesAtHost[surfaceID]++;
 		}
 		hostForgetTexture(reference);
 		vkmtl::TextureDescription d = described(packed);
