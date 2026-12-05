@@ -2964,6 +2964,28 @@ extern "C" kern_return_t is_io_connect_get_service(mach_port_t connection, mach_
 }
 
 // IOServiceWaitQuiet: nothing here is still matching
+// A class's superclass (IOObjectCopySuperclassForClass). iokitd keeps no class tree: every class here is an
+// IOService (a user client an IOUserClient first), then IORegistryEntry, then OSObject, which has none. Unanswered,
+// the caller got nil and IOAccelerator's memory accounting (IOAccelMemoryInfo, classIsIOAF2: "walk up until
+// OSObject") walked up from nil for ever: systemstats, which asks it for the GPU's totals, held a whole core from
+// boot on, and so did whoever else asked.
+extern "C" kern_return_t is_io_object_get_superclass(mach_port_t master_port, io_name_t obj_name, io_name_t class_name)
+{
+	obj_name[sizeof(io_name_t) - 1] = 0;
+	size_t length = strlen(obj_name);
+	const char* super = "IOService";
+	if (strcmp(obj_name, "OSObject") == 0 || length == 0)
+		return kIOReturnNotFound;
+	if (strcmp(obj_name, "IORegistryEntry") == 0)
+		super = "OSObject";
+	else if (strcmp(obj_name, "IOService") == 0)
+		super = "IORegistryEntry";
+	else if (strcmp(obj_name, "IOUserClient") != 0 && length > 10 && strcmp(obj_name + length - 10, "UserClient") == 0)
+		super = "IOUserClient";
+	strlcpy(class_name, super, sizeof(io_name_t));
+	return kIOReturnSuccess;
+}
+
 extern "C" kern_return_t is_io_service_wait_quiet(mach_port_t service, mach_timespec_t wait_time)
 {
 	return KERN_SUCCESS;
