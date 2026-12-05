@@ -694,7 +694,7 @@ static bool walk_known_directory(const char* path)
 """, 1)
     old = "					else if (status == 0 && (st.st_mode & LINUX_S_IFMT) == LINUX_S_IFLNK)\n"
     assert s.count(old) == 1
-    s = s.replace(old, """					else if (status == 0 && (st.st_mode & LINUX_S_IFMT) == LINUX_S_IFDIR && walk_known_count < 48
+    s = s.replace(old, """					else if (status == 0 && (st.st_mode & LINUX_S_IFMT) == 0040000 /* a directory */ && walk_known_count < 48
 						&& walk_memo_eligible(ctxt->current_path, ctxt->current_path_len) && !walk_known_directory(ctxt->current_path))
 					{
 						// (not safe against two threads at once: an entry is whole before the count says it is there)
