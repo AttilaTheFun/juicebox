@@ -735,6 +735,75 @@ if "vn_syscall(" not in s:
     s = s.replace("__linux_syscall(VN_NR_inotify_rm_watch, d->ifd, wd)", "vn_syscall(VN_NR_inotify_rm_watch, d->ifd, wd, 0)")
     open(p, "w").write(s)
 PY
+# libkqueue: a stream socket that was never connected (Linux: hung up, for good) no longer spins its kqueue. Its
+# hang-up is not an event on XNU and is dropped (x86Sim's change, for Network.framework, which registers before it
+# connects); the knote was then armed again each time, and arming reports the hang-up again: the thread that waits
+# on the kqueue never slept. The iOS simulator's testmanagerd has such a socket from launchd (its
+# remote-automation socket, bound and not listening) and held a core as soon as it started. The knote is now armed
+# once, edge-triggered and not one-shot, and left so until the socket has a real event or the program updates it.
+python3 - "$D/src/external/libkqueue/src" <<'PY'
+import sys
+src = sys.argv[1]
+p = src + "/common/private.h"
+s = open(p).read()
+if "KNFL_HANGUP_PARKED" not in s:
+    old = "#define KNFL_KNOTE_DELETED   (0x10)  /* The knote object is no longer valid */\n"
+    assert old in s
+    open(p, "w").write(s.replace(old, old + "#define KNFL_HANGUP_PARKED   (0x20)  /* A never-connected socket's hang-up was dropped: armed edge-triggered */\n", 1))
+for name in ("read", "write"):
+    p = src + "/linux/" + name + ".c"
+    s = open(p).read()
+    if "KNFL_HANGUP_PARKED" in s:
+        continue
+    old = """            if (src->data.events & EPOLLONESHOT) {
+                struct epoll_event rearm;
+                memset(&rearm, 0, sizeof(rearm));
+                rearm.events = src->data.events | EPOLLET;
+                rearm.data.ptr = src;
+                (void) epoll_ctl(src->kn_epollfd, EPOLL_CTL_MOD, src->kdata.kn_dupfd, &rearm);
+            }
+            return (0);
+        }
+    }
+#endif
+    kevent_int_to_64(&src->kev, dst);
+"""
+    assert s.count(old) == 1, name
+    s = s.replace(old, """            /* (once: arming reports the hang-up again, and a socket that stays unconnected would be armed for ever.
+             * Not one-shot, so the next report needs no arming, and edge-triggered, so there is none until the
+             * socket changes) */
+            if (!(src->kn_flags & KNFL_HANGUP_PARKED)) {
+                struct epoll_event rearm;
+                memset(&rearm, 0, sizeof(rearm));
+                rearm.events = (src->data.events & ~EPOLLONESHOT) | EPOLLET;
+                rearm.data.ptr = src;
+                (void) epoll_ctl(src->kn_epollfd, EPOLL_CTL_MOD, src->kdata.kn_dupfd, &rearm);
+                src->kn_flags |= KNFL_HANGUP_PARKED;
+            }
+            return (0);
+        }
+    }
+    if (src->kn_flags & KNFL_HANGUP_PARKED) {
+        /* a real event: the knote's own arming again (one with EV_DISPATCH or EV_ONESHOT is disabled or deleted
+         * after this delivery, and armed with its own events when enabled) */
+        src->kn_flags &= ~KNFL_HANGUP_PARKED;
+        if (!(src->data.events & EPOLLONESHOT)) {
+            struct epoll_event own;
+            memset(&own, 0, sizeof(own));
+            own.events = src->data.events;
+            own.data.ptr = src;
+            (void) epoll_ctl(src->kn_epollfd, EPOLL_CTL_MOD, src->kdata.kn_dupfd, &own);
+        }
+    }
+#endif
+    kevent_int_to_64(&src->kev, dst);
+""", 1)
+    # an update or an enable arms the knote with its own events
+    for function in ("_knote_modify(struct filter", "_knote_enable(struct filter"):
+        at = s.index("    struct epoll_event ev;\n", s.index(function))
+        s = s[:at] + "    struct epoll_event ev;\n\n    kn->kn_flags &= ~KNFL_HANGUP_PARKED; /* armed with its own events below */\n" + s[at + len("    struct epoll_event ev;\n"):]
+    open(p, "w").write(s)
+PY
 cd "$D/build" && ninja system_loader system_kernel mldr darlingserver darling iokitd 2>&1 | grep -E "error|FAILED|warning: unused" | head -15
 # installed by rename: running processes keep the files they mapped
 put() { cp "$1" "$2.new" && mv "$2.new" "$2"; }
