@@ -152,6 +152,9 @@ final class Host {
     var pipelineNow: UInt64 = 0
     var told: Set<String> = []
     var dumped = 0
+    // (METALHOST_DUMP_MIN=<width>: the narrowest texture METALHOST_DUMP writes; 64 unless said, which keeps the many small
+    // glyph and mask textures of a desktop out. An icon's 32 by 32 passes need 32.)
+    let dumpMinimum = ProcessInfo.processInfo.environment["METALHOST_DUMP_MIN"].flatMap { Int($0) } ?? 64
     let dumpReads = ProcessInfo.processInfo.environment["METALHOST_DUMP_READS"] != nil // (with METALHOST_DUMP: also what is only read)
     var shaderWrites: [UInt64: Set<String>] = [:] // a pipeline -> the texture slots its shaders write ("ft3", "t1")
     var boundTextures: [String: UInt64] = [:]  // the encoder's textures now, by slot
@@ -816,7 +819,7 @@ final class Host {
         // (<command buffer>-<texture>-<width>x<height>-f<format>.raw), for looking at a drawing pass by pass
         if let directory = ProcessInfo.processInfo.environment["METALHOST_DUMP"], commands.error == nil, hexing || ProcessInfo.processInfo.environment["METALHOST_HEX"] == nil {
             for id in drawn.sorted() {
-                guard let t = texture(id), t.textureType == .type2D, t.sampleCount == 1, t.storageMode != .private, t.width >= 64, t.width <= 1280 else { continue }
+                guard let t = texture(id), t.textureType == .type2D, t.sampleCount == 1, t.storageMode != .private, t.width >= dumpMinimum, t.width <= 1280 else { continue }
                 let size: Int
                 switch t.pixelFormat.rawValue {
                 case 1, 10: size = 1
