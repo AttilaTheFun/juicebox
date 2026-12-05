@@ -4133,7 +4133,7 @@ static bool program_of(int pid, char* path, size_t room)
 		// needs before a UI test's runner is set going). The process's path, as proc_pidpath gives it.
 		char whole[1024] = "";
 		long b[9] = { 2 /* PROC_INFO_CALL_PIDINFO */, pid, 11 /* PROC_PIDPATHINFO */, 0, (long) whole, sizeof(whole) };
-		if (bsd(336 /* proc_info */, b) > 0 && whole[0] == '/')
+		if (bsd(336 /* proc_info */, b) >= 0 && whole[0] == '/') // (0 when it is found)
 		{
 			whole[sizeof(whole) - 1] = 0;
 			strncpy(path, whole, room - 1);
