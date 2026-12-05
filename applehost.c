@@ -1751,6 +1751,11 @@ static struct own_sysctl
 	// (the sandbox's sentinel, a string of the kernel's that Security.framework reads while it makes a keychain's
 	// file; without it `security create-keychain` removes the file it has just made and says the keychain "could
 	// not be found")
+	// Developer Mode is on, as on a Mac that has Xcode: the simulator's DTServiceHub asks (DTHostInDeveloperMode) and
+	// otherwise ends at once with "DTServiceHub cannot load in current boot environment". xcodebuild starts a test's
+	// runner app waiting for a debugger and has that service set it going, so no UI test ever ran: the runner stayed
+	// stopped and xcodebuild waited.
+	{ "security.mac.amfi.developer_mode_status", { 1 }, 4 },
 	{ "security.mac.sandbox.sentinel", "sb-0000000000000000", 20 },
 	{ "hw.mempath", { 0 }, 4 },
 	{ "hw.model", "VirtualMac2,1", 14 }, // (with hw.target below: a virtual Mac. trustd's analytics throw without a model)
@@ -2488,9 +2493,13 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		// grants it, which the kernel keeps from when it loaded the program. The emulation has none, and servers that
 		// ask about their callers turn them away (WindowServer, loginwindow's session: SecTaskCopyValueForEntitlement).
 		// Read here from the signature in the program's file.
-		if (args[1] == 7 || args[1] == 16)
+		// (Operation 10 is the whole signature: Security checks a caller against a requirement with it, and with the
+		// code directory's hash below. The emulation gave the signature of another part of the file than the one the
+		// hash here is of (arm64 and arm64e, in Xcode's DTServiceHub), "cdhash mismatch", and an XPC service with
+		// _AllowedClients turned its own client away. One too large for the buffer is left to the emulation.)
+		if (args[1] == 7 || args[1] == 16 || args[1] == 10)
 		{
-			static uint8_t blob[0x40000];
+			static uint8_t blob[0x400000];
 			static char taken;
 			char path[1024] = "";
 			long length = 0;
@@ -2498,7 +2507,9 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				;
 			const uint32_t* token = nr == 170 ? (const uint32_t*) args[4] : NULL;
 			if (program_of(args[0] ? (int) args[0] : token && token[5] ? (int) token[5] : (int) getpid(), path, sizeof(path)))
-				length = signature_blob(path, args[1] == 7 ? 0xfade7171u : 0xfade7172u, blob, sizeof(blob));
+				length = signature_blob(path, args[1] == 7 ? 0xfade7171u : args[1] == 16 ? 0xfade7172u : 0xfade0cc0u, blob, sizeof(blob));
+			if ((size_t) length > sizeof(blob))
+				length = 0;
 			if (verbose)
 				LOG("applehost[%d]: csops %ld of process %ld (%s): %ld bytes of entitlements\n", trace_pid, args[1], args[0], path, length);
 			if (length > 0 && args[2])
@@ -4156,6 +4167,22 @@ static bool program_of(int pid, char* path, size_t room)
 	arguments[sizeof(arguments) - 1] = 0;
 	strncpy(path, arguments + 4, room - 1);
 	path[room - 1] = 0;
+	if (path[0] != '/')
+	{
+		// The emulation's "executable path" there is what the program was started as, and launchd starts its
+		// xpcproxy as "xpcproxy": no file to read a signature from, so xpcproxy had no entitlements, and
+		// xpcroleaccountd turned it away ("refusing incoming connection - process doesn't have xpcproxy
+		// entitlements"): no XPC service with a _RoleAccount started (Xcode's dtarbiter, which its DTServiceHub
+		// needs before a UI test's runner is set going). The process's path, as proc_pidpath gives it.
+		char whole[1024] = "";
+		long b[9] = { 2 /* PROC_INFO_CALL_PIDINFO */, pid, 11 /* PROC_PIDPATHINFO */, 0, (long) whole, sizeof(whole) };
+		if (bsd(336 /* proc_info */, b) >= 0 && whole[0] == '/') // (0 when it is found)
+		{
+			whole[sizeof(whole) - 1] = 0;
+			strncpy(path, whole, room - 1);
+			path[room - 1] = 0;
+		}
+	}
 	return path[0] == '/';
 }
 
@@ -4199,6 +4226,14 @@ static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_
 			uint8_t super[12 + 8 * 32];
 			if (pread(fd, super, sizeof(super), base + offset) < 12 || big32(super) != 0xfade0cc0)
 				break;
+			if (magic == 0xfade0cc0)
+			{
+				// (the whole of it)
+				found = big32(super + 4);
+				if ((size_t) found <= room && pread(fd, out, found, base + offset) != found)
+					found = 0;
+				break;
+			}
 			uint32_t blobs = big32(super + 8);
 			for (uint32_t k = 0; k < blobs && k < 32; k++)
 			{
