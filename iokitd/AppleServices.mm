@@ -1341,7 +1341,7 @@ private:
 			// a multisample one, whose samples no program reads or writes: asked for them after a pass that resolves,
 			// the host said "bytes are not copied to or from this texture", a dozen times a boot)
 			if (taken && !formatHasDepth(d.pixelFormat) && !formatHasStencil(d.pixelFormat) && d.sampleCount <= 1)
-				m_hostUploads[reference] = { number, d.width, d.height, d.depth, bytes, stride, 0 };
+				m_hostUploads[reference] = { number, d.width, d.height, d.depth, bytes, stride };
 		}
 		if (taken)
 			m_hostTextures[reference] = true;
@@ -1529,20 +1529,6 @@ private:
 	// one: see hostTexture), brought back to that memory once the command buffer is done: its first level. A
 	// program reads such a texture there (getBytes), and read zeros: the simulator's icon service draws an icon,
 	// reads it back, finds "a fully transparent image" and puts the placeholder grid in its place.
-	// A sum over every 61st 64-bit word of the first `length` bytes: whether a program has written its memory for a
-	// texture since the host's picture was put there
-	static uint64_t memoryStamp(const uint8_t* bytes, uint64_t length)
-	{
-		uint64_t sum = 0xcbf29ce484222325ull;
-		for (uint64_t at = 0; at + 8 <= length; at += 61 * 8)
-		{
-			uint64_t word;
-			memcpy(&word, bytes + at, 8);
-			sum = (sum ^ word) * 0x100000001b3ull;
-		}
-		return sum ? sum : 1;
-	}
-
 	void hostDownloadDrawn()
 	{
 		std::set<uint32_t> drawn;
@@ -1555,7 +1541,7 @@ private:
 			auto memory = m_memory.find(kMemoryResources + upload->second.resource);
 			if (memory == m_memory.end())
 				continue;
-			Upload& u = upload->second;
+			const Upload& u = upload->second;
 			uint64_t depth = u.depth ? u.depth : 1;
 			if (!u.width || !u.height || depth != 1)
 				continue;
@@ -1569,10 +1555,7 @@ private:
 			std::vector<uint8_t> answer;
 			bool got = host()->call(vkmtl::kTextureGetBytes, get.bytes, &answer) && answer.size() >= 16 + length && *(const int32_t*) answer.data() == 0;
 			if (got)
-			{
 				memcpy(memory->second.bytes, answer.data() + 16, length);
-				u.stamp = memoryStamp(memory->second.bytes, length);
-			}
 			if (getenv("IOKITD_TRACE"))
 				fprintf(stderr, "iokitd: GPU texture %u (%llu by %llu), drawn at the host: %s\n", reference, (unsigned long long) u.width,
 					(unsigned long long) u.height, got ? "brought back to the program's memory" : "not read back");
@@ -1634,24 +1617,19 @@ private:
 			host()->send(vkmtl::kTextureReplace, replace.bytes);
 			return;
 		}
-		// (what the host drew or copied into is the host's: the program's memory for it is older. Unless the program
-		// has written that memory since the host's picture was brought back to it: then the program's is the newer.
-		// A texture a compute kernel was given counts as drawn into, whether the kernel read it or wrote it, so one
-		// it only read and the program fills again must still be taken.)
+		// (what the host drew or copied into is the host's: the program's memory for it is older. A texture a compute
+		// kernel was given counts too, whether the kernel wrote it or only read it: one it only read and the program
+		// fills again by hand would go stale. Sending a drawn texture again whenever the program's memory for it had
+		// changed was tried for that, 2026-12-05, and put a black Dynamic Island over the simulator's Safari: memory
+		// changes that are no writes of the program's.)
+		if (m_hostDrawn.count(reference))
+			return;
 		auto upload = m_hostUploads.find(reference);
 		if (upload == m_hostUploads.end())
 			return;
 		auto memory = m_memory.find(kMemoryResources + upload->second.resource);
 		if (memory == m_memory.end())
 			return;
-		if (m_hostDrawn.count(reference))
-		{
-			const Upload& drawn = upload->second;
-			uint64_t rows = (drawn.stride ? drawn.stride : drawn.width * formatBytesPerPixel(m_formats[reference])) * drawn.height;
-			if (!drawn.stamp || !rows || rows > memory->second.size || memoryStamp(memory->second.bytes, rows) == drawn.stamp)
-				return;
-			m_hostDrawn.erase(reference);
-		}
 		const Upload& u = upload->second;
 		uint64_t length = u.bytes < memory->second.size ? u.bytes : memory->second.size;
 		uint64_t region[6] = { 0, 0, 0, u.width, u.height, u.depth ? u.depth : 1 };
@@ -2433,7 +2411,7 @@ private:
 					// (What a kernel writes into a texture is the host's from then on, as what a render pass draws
 					// is. The command stream does not say which of its textures a kernel writes, so all it was
 					// given are taken for written: they are brought back to the program's memory when the command
-					// buffer is done, and not sent from it again unless the program writes it. Without this the
+					// buffer is done, and not sent from it again. Without this the
 					// next pass that drew from a kernel's result sent the program's memory for it first, zeros: the
 					// blurred backdrop under the Dock's glass (variable_blur_copy_base_mip_compute) was black.)
 					for (uint32_t reference : computeTextures)
@@ -2921,9 +2899,7 @@ private:
 	std::vector<uint32_t> m_passTargets; // (IOKITD_DUMP_PASSES) what the passes of the command buffer being run draw into
 	std::map<uint32_t, std::string> m_whyNot; // (for the trace) a texture that is not at the host: what became of it
 	std::map<uint32_t, ComputeLimits> m_computeLimits; // a compute pipeline at the host: what it can do
-	// (stamp: what the program's memory for the texture held when the host's picture was last brought back to it, as a
-	// sum over a sample of it: 0 before that)
-	struct Upload { uint32_t resource; uint64_t width, height, depth, bytes, stride; uint64_t stamp; };
+	struct Upload { uint32_t resource; uint64_t width, height, depth, bytes, stride; };
 	std::map<uint32_t, Upload> m_hostUploads;
 	std::map<uint32_t, uint32_t> m_hostPlanar; // a texture of a two-plane surface: the surface
 	int m_hostExtended = -1; // whether the host has Apple's extended-range formats: not asked yet, no, yes (hostFormat)
