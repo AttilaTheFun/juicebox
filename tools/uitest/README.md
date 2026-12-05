@@ -13,8 +13,10 @@ xcrun xcresulttool export attachments --path out.xcresult --output-path shots
 
 While a test runs, `out.xcresult/Staging/**/Session-*.log` says what xcodebuild and the runner are doing (after it,
 `xcrun xcresulttool export diagnostics`). What stood in the way in the container, in order, is in the comments of
-applehost.c (`security.mac.amfi.developer_mode_status`, `program_of`, csops operation 10), patch-kernel.py
-(`F_SETNOSIGPIPE`) and install.sh (libkqueue's never-connected socket).
+applehost.c (`security.mac.amfi.developer_mode_status`, `program_of`, csops operation 10, `executable_boothash`), patch-kernel.py
+(`F_SETNOSIGPIPE`) and install.sh (libkqueue's never-connected socket; a process's exit status for a watcher that is
+not its parent).
 
-Still open: after the test's last step the runner waits its full 300 s for "synchronizing with crash reporter", so
-a nine-second test takes five and a half minutes.
+In the container (2026-12-05, software rendering) the whole command takes about 40 s with the simulator already
+booted and the project built, the test itself 17 s; `** TEST SUCCEEDED **`, and the two screenshots come out of the
+result bundle.
