@@ -2340,6 +2340,28 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				if (!out || kept < room)
 					kept++;
 			}
+		// ... and the container's other volumes, which iokitd publishes as disks (the Preboot volume, disk3s2, and the
+		// Data volume, disk3s5): mounted where a Mac has them. With no entry for them diskarbitrationd took them for
+		// disks to mount when the user logged in, could not read them (there is no device behind them) and put up
+		// "The disk you attached was not readable by this computer" at every login.
+		for (int extra = 0; extra < 2 && count > 0; extra++)
+		{
+			static const char* const where[2] = { "/System/Volumes/Preboot", "/System/Volumes/Data" };
+			static const char* const from[2] = { "/dev/disk3s2", "/dev/disk3s5" };
+			if (out && kept < room && kept > 0)
+			{
+				char* fs = out + kept * ENTRY;
+				memcpy(fs, out, ENTRY); // (as the root's, the first entry: its sizes and type)
+				memset(fs + 88, 0, 1024);
+				strcpy(fs + 88, where[extra]);
+				memset(fs + 1112, 0, 1024);
+				strcpy(fs + 1112, from[extra]);
+				((int32_t*) (fs + 48))[0] += 1 + extra; // f_fsid: a device of its own
+				*(uint32_t*) (fs + 64) = 0x1000 | 0x800000 | 0x100000; // local, journaled, not browsed (no root, no snapshot)
+			}
+			if (!out || kept < room)
+				kept++;
+		}
 		ret = count < 0 ? count : kept;
 		munmap(all, MOST * ENTRY);
 		break;
@@ -2354,17 +2376,20 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		long room = nr == 347 ? args[1] : 2168;
 		// (the Preboot volume, which CarbonCore asks about by name and takes for a volume of its own: with the
 		// root's device ID it stops the program, "volume for device id already exists". A volume here too, in name.)
+		// (... and the Data volume by its own name, as getfsstat lists it: the same device ID there and here)
 		bool preboot = nr == 345 && args[0] && strncmp((const char*) args[0], "/System/Volumes/Preboot", 23) == 0;
+		bool data = nr == 345 && args[0] && (strcmp((const char*) args[0], "/System/Volumes/Data") == 0 || strcmp((const char*) args[0], "/System/Volumes/Data/") == 0);
 		ret = bsd(nr, args);
-		if (preboot && ret == 0 && entries)
+		if ((preboot || data) && ret == 0 && entries)
 		{
 			memset(entries + 88, 0, 1024);
-			strcpy(entries + 88, "/System/Volumes/Preboot");
+			strcpy(entries + 88, preboot ? "/System/Volumes/Preboot" : "/System/Volumes/Data");
 			memset(entries + 1112, 0, 1024);
-			strcpy(entries + 1112, "/dev/disk3s2");
+			strcpy(entries + 1112, preboot ? "/dev/disk3s2" : "/dev/disk3s5");
 			memset(entries + 72, 0, 16);
 			strcpy(entries + 72, "apfs");
-			((int32_t*) (entries + 48))[0] += 1; // f_fsid: the device, another one
+			((int32_t*) (entries + 48))[0] += preboot ? 1 : 2; // f_fsid: the device, another one
+			*(uint32_t*) (entries + 64) = 0x1000 | 0x800000 | 0x100000;
 			break;
 		}
 		long count = nr == 347 ? (ret > 0 ? ret : 0) : (ret == 0 ? 1 : 0);
