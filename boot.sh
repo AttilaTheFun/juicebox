@@ -84,6 +84,22 @@ for client, kind in (("/usr/sbin/screencapture", 1), ("com.apple.screencapture",
 db.commit()
 PY
 fi
+# No "The disk you attached was not readable by this computer" alert at login. diskarbitrationd cannot probe the IOMedia
+# iokitd publishes (they have no /dev nodes, most likely why), so each volume stays "not mountable" (tools/disks/
+# list.m shows what it concluded) and it puts that alert up for the whole disk, in the middle of every screenshot.
+# Its own preference turns the alert off; listing the volumes in the mount table (applehost.c) did not. (As with the
+# entries above, from the second boot: the first one makes the prefix.)
+[ -d "$DPREFIX/Library" ] && python3 - "$DPREFIX/Library/Preferences/SystemConfiguration/com.apple.DiskArbitration.diskarbitrationd.plist" <<'PY'
+import os, plistlib, sys
+path = sys.argv[1]
+try:
+	with open(path, "rb") as f: settings = plistlib.load(f)
+except OSError: settings = {}
+if not settings.get("DADisableUnreadableNotification"):
+	settings["DADisableUnreadableNotification"] = True
+	os.makedirs(os.path.dirname(path), exist_ok=True)
+	with open(path, "wb") as f: plistlib.dump(settings, f)
+PY
 # The GPU's host for this boot: x86Sim's mtlvk (Metal on Vulkan; Mesa's lavapipe without a GPU), where iokitd sends
 # what Metal draws (iokitd/MetalHost.h). setup-arm64.sh builds it; without it nothing is drawn.
 MTLVK_BIN=${MTLVK:-$HOME/x86sim/linux/mtlvk/target/release/mtlvk}
