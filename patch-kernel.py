@@ -581,3 +581,33 @@ if "F_SETNOSIGPIPE" not in s:
 		}
 """ + old, 1)
     open(p, "w").write(s)
+
+# proc_info's signal and terminate calls that name a process by its audit token, and the "delegate" ones made for
+# another process (libproc: proc_signal_with_audittoken, proc_terminate_with_audittoken, proc_signal_delegate,
+# proc_terminate_delegate). launchd ends a job that another process asked it to boot out with the last of them, and
+# CoreSimulator shuts a simulator down by having launchd boot out the job that is the simulator's launchd_sim: the
+# emulation said ENOTSUP ("could not terminate service: 45: Operation not supported", then "Service did not exit 9
+# seconds after SIGKILL"), `simctl shutdown` never returned, and an xcodebuild that had booted the simulator itself
+# never ended. They do what proc_terminate (7) and kill do, for the process the token names; who asked is not kept.
+p = src + "/xnu_syscall/bsd/impl/misc/proc_info.c"
+s = open(p).read()
+if "PROC_INFO_CALL_DELEGATE_TERMINATE" not in s:
+    old = "		case 9: // PROC_INFO_CALL_PIDRUSAGE: proc_pid_rusage (x86Sim Align 1)\n"
+    assert s.count(old) == 1
+    s = s.replace(old, """		case 0x11: // PROC_INFO_CALL_SIGNAL_AUDITTOKEN (the signal is `flavor`; the buffer is the token)
+		case 0x12: // PROC_INFO_CALL_TERMINATE_AUDITTOKEN
+		case 0x13: // PROC_INFO_CALL_DELEGATE_SIGNAL (the buffer is two tokens: who asked, then the process)
+		case 0x14: // PROC_INFO_CALL_DELEGATE_TERMINATE
+		{
+			bool delegate = callnum >= 0x13;
+			if (buffer == NULL || bufsize < (delegate ? 64 : 32))
+				return -EINVAL;
+			int target = (int) ((const uint32_t*) buffer)[(delegate ? 8 : 0) + 5]; // (a token's sixth word is the pid)
+			if (target <= 0 || target == (int) sys_getpid())
+				return -EPERM;
+			if (callnum == 0x11 || callnum == 0x13)
+				return sys_kill(target, (int) flavor, 1);
+			return sys_proc_info(7 /* PROC_INFO_CALL_TERMINATE */, target, 0, 0, NULL, 0);
+		}
+""" + old, 1)
+    open(p, "w").write(s)

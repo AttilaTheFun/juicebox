@@ -3072,6 +3072,18 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		ret = bsd(nr, args);
 		break;
 	}
+	case 520: // terminate_with_reason(pid, reason namespace, reason code, payload, payload size, reason string, flags)
+	{
+		// How launchd ends a job it boots out, and CoreSimulator shuts a simulator down by having launchd boot out the
+		// job that is the simulator's launchd_sim. The emulation has no such call (ENOTSUP): "could not terminate
+		// service: 45: Operation not supported", then "Service did not exit 9 seconds after SIGKILL", the device stayed
+		// "Shutting Down" with every process of it, and an xcodebuild that had booted the simulator never ended.
+		// XNU sends SIGKILL with the reason attached, or the signal the reason names (namespace OS_REASON_SIGNAL, 2).
+		// The reason itself, which a crash report would show, is dropped.
+		long as_kill[9] = { args[0], args[1] == 2 && args[2] > 0 && args[2] < 32 ? args[2] : 9, 1 };
+		ret = bsd(37 /* kill */, as_kill);
+		break;
+	}
 	case 37: // kill(pid, signal, posix)
 		// (who ends the system: a SIGTERM or SIGKILL for process 1, for the caller's whole group or for everyone, said
 		// in the last words. launchd takes a SIGTERM for "System shutdown initiated by kernel" and shuts down.)
