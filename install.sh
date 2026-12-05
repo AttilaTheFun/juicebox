@@ -554,8 +554,8 @@ PY
 cp "$HERE/iokitd/AppleServices.mm" "$HERE/iokitd/MetalHost.h" "$D/src/external/iokitd/src/"
 # (the routines iokitd does not have say so where its trace goes, not on a stdout nobody reads)
 sed -i 's/printf("STUB called: %s\\n", __FUNCTION__)/fprintf(stderr, "iokitd: stub %s\\n", __FUNCTION__)/' "$D/src/external/iokitd/src/stubs.c" "$D/src/external/iokitd/src/stubs-powermanagement.c"
-# (IOConnectSetNotificationPort, IOConnectGetService and IOServiceWaitQuiet are iokitd's)
-sed -i -E 's/^kern_return_t is_(io_connect_set_notification_port_64|io_connect_get_service|io_service_wait_quiet)$/kern_return_t unused_is_\1/' "$D/src/external/iokitd/src/stubs.c"
+# (IOConnectSetNotificationPort, IOConnectGetService, IOServiceWaitQuiet and a class's superclass are iokitd's)
+sed -i -E 's/^kern_return_t is_(io_connect_set_notification_port_64|io_connect_get_service|io_service_wait_quiet|io_object_get_superclass)$/kern_return_t unused_is_\1/' "$D/src/external/iokitd/src/stubs.c"
 python3 - "$D/src/external/iokitd" <<'PY'
 import sys
 d = sys.argv[1]
