@@ -4535,12 +4535,36 @@ static bool map_image(const char* path, uint32_t filetype, uint64_t base, uint64
 			if (seg->vmsize == 0 || (seg->initprot == 0 && seg->filesize == 0)) // __PAGEZERO: nothing to map
 				continue;
 			uint64_t size = (seg->vmsize + 0x3fff) & ~0x3fffULL;
-			// writable while it is filled and patched; its own protection afterwards
-			char* at = mmap((void*) (base + seg->vmaddr), size, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0);
-			if (at != (char*) (base + seg->vmaddr))
-				goto fail;
-			if (seg->filesize && pread(fd, at, seg->filesize, slice + seg->fileoff) != (ssize_t) seg->filesize)
-				goto fail;
+			// writable while it is patched; its own protection afterwards.
+			// The file's pages themselves, privately, as a kernel maps a program: what is never written stays the
+			// file's (the page cache's, shared by every process that runs the program) and is only brought in when
+			// it is touched. It was read whole into memory of the process's own at every start: 58% of the time of
+			// one `clang -c` went to reading clang's 100-odd MB and setting its pages up, and a build is thousands of
+			// those. What the segment has beyond its bytes in the file is zero, as a kernel leaves it.
+			char* at = MAP_FAILED;
+			uint64_t file_pages = (seg->filesize + 0xfff) & ~0xfffULL;
+			if (seg->filesize && (slice + seg->fileoff) % 0x1000 == 0 && file_pages <= size)
+			{
+				at = mmap((void*) (base + seg->vmaddr), file_pages, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE, fd, slice + seg->fileoff);
+				if (at == (char*) (base + seg->vmaddr))
+				{
+					if (file_pages < size && mmap(at + file_pages, size - file_pages, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0) != at + file_pages)
+						goto fail;
+					if (seg->filesize < file_pages && seg->vmsize > seg->filesize)
+						memset(at + seg->filesize, 0, file_pages - seg->filesize); // (the rest of the last page is the file's next bytes)
+				}
+				else
+					at = MAP_FAILED;
+			}
+			if (at == MAP_FAILED)
+			{
+				// (a file whose segment does not start on a page: read, as before)
+				at = mmap((void*) (base + seg->vmaddr), size, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0);
+				if (at != (char*) (base + seg->vmaddr))
+					goto fail;
+				if (seg->filesize && pread(fd, at, seg->filesize, slice + seg->fileoff) != (ssize_t) seg->filesize)
+					goto fail;
+			}
 			if (seg->fileoff == 0 && seg->filesize)
 				*header = base + seg->vmaddr;
 		}
