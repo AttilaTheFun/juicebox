@@ -1,8 +1,11 @@
-// How much of a thread's stack a system call takes, below the caller: the emulation runs on the calling thread's
-// stack (under the trap's signal frame, or under the direct call's 832 bytes). A thread with a stack of its own,
-// filled with a pattern, makes one call; the deepest byte that changed is the answer. Run in the container, with
-// and without /private/var/db/applehost-no-direct: xcrun clang -O1 -o depth depth.c && ./depth
-// (On a Mac the kernel has its own stack: the numbers there are the stubs' few bytes.)
+// How much of a thread's stack a system call takes, below the caller. On a Mac the kernel has a stack of its own,
+// and the numbers are the stubs' few bytes (47 to 95). In the container the emulation ran on the calling thread's
+// stack, under the trap's signal frame or the direct call's 832 bytes: 10 KB for a getppid and 29 to 38 KB for a
+// call with a path, more than the 16 KB a thread may have (small-stack.c). With a stack of its own for the
+// emulation (applehost.c, serve_call) what is left is the frame the call arrives in: under 1 KB direct, the signal's
+// frame trapped. A thread fills its stack below itself with a pattern, makes one call, and the deepest byte that
+// changed is the answer. Run with and without /private/var/db/applehost-no-direct:
+// xcrun clang -O1 -o depth depth.c && ./depth
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdint.h>

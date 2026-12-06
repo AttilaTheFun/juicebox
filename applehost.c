@@ -140,6 +140,7 @@ struct thread_entry
 	uint32_t port;        // its Mach port's name
 	uint64_t wq_self, wq_stack; // a workqueue thread: its pthread_t and stack, as it was first started with
 	const void* in_call; // the call it is in (its saved registers), for the dump of waiting threads
+	uint64_t host_stack; // where the emulation's own stack for this thread starts (it grows down); 0: none
 };
 
 static void patch_image_text(const struct mach_header_64* mh, uint64_t slide);
@@ -1525,6 +1526,10 @@ static void thread_adopt_hook(void* thread, int how)
 	t->apple_tsd = (uint64_t) zero_tsd;
 	t->wq_self = t->wq_stack = 0;
 	t->kernel_tsd = kernel_identity(self);
+	// (from mldr's darling_thread_entry, on the Linux thread's own stack: what is below here is free once that
+	// function has gone to the thread's Apple stack, and stays so. See serve_call.)
+	if (base)
+		t->host_stack = ((uint64_t) __builtin_frame_address(0) - 0x1000) & ~15ull;
 }
 
 static struct thread_entry* adopt(uint64_t self, uint64_t apple_tsd)
@@ -3132,6 +3137,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			child->native_tp = t->native_tp;
 			child->apple_tsd = t->apple_tsd;
 			child->kernel_tsd = t->kernel_tsd;
+			child->host_stack = t->host_stack;
 			mc->x[1] = 1;
 		}
 		else if (ret > 0)
@@ -3245,10 +3251,8 @@ static void backtrace_of_call(long nr, const struct linux_mcontext* mc);
 
 // A system call of Apple's code, its registers in `mc`: from the trap (sigsys, with the signal's context) or from a
 // stub's own call (direct_call: uc is NULL, and there is no signal frame whose mask and stack would be put back).
-static void serve(struct linux_mcontext* mc, void* uc)
+__attribute__((used, noinline)) static void serve(struct linux_mcontext* mc, void* uc, long tid, struct thread_entry* t)
 {
-	long tid = linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid);
-	struct thread_entry* t = thread_entry(tid, false);
 	if (!t)
 	{
 		// A process forked inside the emulation (posix_spawn's child, between its fork and its exec) has one thread,
@@ -3267,6 +3271,7 @@ static void serve(struct linux_mcontext* mc, void* uc)
 					child->native_tp = threads[i].native_tp;
 					child->apple_tsd = threads[i].apple_tsd;
 					child->kernel_tsd = threads[i].kernel_tsd;
+					child->host_stack = threads[i].host_stack;
 					t = child;
 					static int said;
 					if (__atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) < 4)
@@ -3527,9 +3532,42 @@ static void serve(struct linux_mcontext* mc, void* uc)
 	set_tp(t->apple_tsd);
 }
 
+// The emulation runs on a stack of its own, not on the caller's. A call was served on the stack of the thread that
+// made it, below the trap's signal frame or the direct call's: 10 KB for a getppid, 29 to 38 KB for anything with a
+// path (tools/calls/depth.c), where macOS lets a thread have 16 KB and the kernel uses none of it. A thread with a
+// small stack that opened a file wrote past its end. Each thread has a stack that is idle while Apple's code runs:
+// the Linux thread's own (512 KB, mldr's pthread_create), which mldr leaves for the thread's Apple stack as it
+// starts, and which goes when the thread goes; thread_adopt_hook notes where it is. The first thread, which mldr
+// starts on its Apple stack, gets one mapped for it. (Without one, a thread applehost has not met: as before.)
+// A call made while the thread is already on that stack (a signal's handler that ran over a call in progress, and
+// makes calls of its own) goes on below where it is.
+#define HOST_STACK_SIZE 0x80000ull
+
+__attribute__((naked, noinline)) static void serve_on(struct linux_mcontext* mc, void* uc, long tid, struct thread_entry* t, uint64_t stack)
+{
+	__asm__("stp x29, x30, [sp, #-16]!\n"
+		"mov x29, sp\n"
+		"mov sp, x4\n"
+		"bl _serve\n"
+		"mov sp, x29\n"
+		"ldp x29, x30, [sp], #16\n"
+		"ret\n");
+}
+
+static void serve_call(struct linux_mcontext* mc, void* uc)
+{
+	long tid = linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid);
+	struct thread_entry* t = thread_entry(tid, false);
+	const uint64_t stack = t ? t->host_stack : 0, here = (uint64_t) __builtin_frame_address(0);
+	if (stack && !(here <= stack && here > stack - HOST_STACK_SIZE))
+		serve_on(mc, uc, tid, t, stack);
+	else
+		serve(mc, uc, tid, t);
+}
+
 static void sigsys(int sig, void* info, void* uc)
 {
-	serve(MCONTEXT(uc), uc);
+	serve_call(MCONTEXT(uc), uc);
 }
 
 // The calls a stub of Apple's libsystem_kernel makes without the trap (dscbake.c: its svc is a branch to code that
@@ -3559,7 +3597,7 @@ __attribute__((used)) static long direct_call(struct linux_mcontext* mc)
 	const uint64_t nr = mc->x[16];
 	if (!direct_on || nr >= 576 || !(direct_calls[nr >> 6] >> (nr & 63) & 1))
 		return 1;
-	serve(mc, NULL);
+	serve_call(mc, NULL);
 	return 0;
 }
 
@@ -5030,6 +5068,15 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	t->native_tp = get_tp();
 	t->apple_tsd = (uint64_t) zero_tsd;
 	t->kernel_tsd = (uint64_t*) (self + darling_tsd_offset);
+	{
+		// the first thread's stack for the emulation (see serve_call), above a page that stops a run past its end
+		char* stack = mmap((void*) 0x4e0000000000ull, HOST_STACK_SIZE + 0x4000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+		if (stack != MAP_FAILED)
+		{
+			mprotect(stack, 0x4000, PROT_NONE);
+			t->host_stack = (uint64_t) stack + HOST_STACK_SIZE + 0x4000;
+		}
+	}
 	*kernel->thread_adopt = thread_adopt_hook;
 	*kernel->signal_enter = signal_enter;
 	*kernel->signal_exit = signal_exit;
