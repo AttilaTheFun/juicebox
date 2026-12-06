@@ -25,11 +25,20 @@ How a process is put together (`applehost.c` has the long version):
   `direct.bin` and runs as it did; bake it again to get it (`dscbake <root>/System/Volumes/Preboot/Cryptexes/OS/
   System/Library/dyld <root>/System/Library/dyld/baked`, keeping the `dyld` file that is there).
   `/private/var/db/applehost-no-direct` turns it off for the processes started while it exists.
+- **applehost is one image.** It was a program of Darling's: every start of every program of Apple's began with
+  Darling's dyld loading it and the 45 libraries of Darling's libSystem (their fixups, their initializers, their
+  calls of the server), half the time of a start. Now Darling's emulation is linked into it (the objects of
+  libsystem_kernel and libkqueue as Darling's build made them) with `applehost-libc.c` for the eighty-odd plain
+  functions the two took from the rest of libSystem, and mldr loads it as it is: 3,850 Linux calls a start where
+  there were 5,750, and 22% less time (both builds by turns in one boot). `APPLEHOST_DYNAMIC=1 build-applehost.sh`
+  builds the old one, to compare. What Darling's dyld and libSystem did for the emulation at a start is in
+  `applehost-libc.c`'s last part, with why each piece is there.
 - **dyld uses the cache's loaders for the system's programs.** The cache holds, for each of the system's programs,
   what dyld would work out at its start (which libraries, what to bind), under the hash of the program's code
   directory. applehost gives each program its own hash (`executable_cdhash`, where the loader's was random), so
   dyld takes them, as on a Mac. `DYLD_PRINT_LOADERS=1 /bin/ls` says which it used;
   `/private/var/db/applehost-no-cdhash` gives the random one back, to compare.
+  (These switch files are looked for once a process, in one listing of `/private/var/db`.)
 
 | File | What |
 |---|---|

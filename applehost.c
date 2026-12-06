@@ -165,6 +165,7 @@ static uint32_t surface_connection;
 #define ROOT_MOUNT_FLAGS (0x4000u /* MNT_ROOTFS */ | 0x1000u /* MNT_LOCAL */)
 static bool audit_read(const char* name, uint8_t* info);
 static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_t room);
+static bool switch_file(const char* name);
 static bool code_directory_hash(const char* path, uint8_t hash[32]);
 static uint32_t big32(const uint8_t* p);
 static void program_uuid(int pid, uint8_t* uuid);
@@ -4703,7 +4704,7 @@ static bool map_cache(void)
 				LOG("applehost: cannot map the page before the stubs' code at 0x%llx\n", code);
 				return false;
 			}
-			direct_on = !verbose && access("/private/var/db/applehost-no-direct", F_OK) != 0;
+			direct_on = !verbose && !switch_file("no-direct");
 			for (unsigned i = 0; direct_on && i < sizeof(kDirectCalls) / sizeof(kDirectCalls[0]); i++)
 				direct_calls[kDirectCalls[i] >> 6] |= 1ull << (kDirectCalls[i] & 63);
 			page[0x4000 / 8 - 1] = direct_on ? (uint64_t) direct_call : 0;
@@ -4899,6 +4900,31 @@ static char* put_hex(char* p, uint64_t v)
 	return p;
 }
 
+// The switches a root can hold for the processes started in it: files /private/var/db/applehost-<name> (no-direct,
+// no-cdhash, verbose, faults, ...). Which of them exist is read once a process, in one listing of that directory:
+// asked for one by one, each that is not there (all of them, as a rule) was a search of the directory for its name
+// in another case, at every start of every program.
+static bool switch_file(const char* name)
+{
+	static char names[16][24];
+	static int count = -1;
+	if (count < 0)
+	{
+		int found = 0;
+		DIR* directory = opendir("/private/var/db");
+		for (struct dirent* entry; directory && (entry = readdir(directory)); )
+			if (strncmp(entry->d_name, "applehost-", 10) == 0 && strlen(entry->d_name + 10) < sizeof(names[0]) && found < 16)
+				strcpy(names[found++], entry->d_name + 10);
+		if (directory)
+			closedir(directory);
+		count = found;
+	}
+	for (int i = 0; i < count; i++)
+		if (strcmp(names[i], name) == 0)
+			return true;
+	return false;
+}
+
 static bool has_key(const char** apple, const char* key)
 {
 	size_t n = strlen(key);
@@ -5003,7 +5029,7 @@ static long exec_stack(uint64_t* sp, uint64_t program, const char* path)
 		if (strncmp(apple[i], "executable_cdhash=", 18) != 0 || strlen(apple[i]) != 18 + 40)
 			continue;
 		// (a file /private/var/db/applehost-no-cdhash leaves mldr's: to measure with and without)
-		if (access("/private/var/db/applehost-no-cdhash", F_OK) != 0 && code_directory_hash(path, hash))
+		if (!switch_file("no-cdhash") && code_directory_hash(path, hash))
 		{
 			char* p = (char*) apple[i] + 18;
 			for (int k = 0; k < 20; k++)
@@ -5099,7 +5125,7 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 		}
 	// (the root can ask too, for the processes launchd starts: it gives them an environment of their own and closes
 	// their descriptors. Their trace goes to a file of the host.)
-	bool by_root = !verbose && access("/private/var/db/applehost-verbose", F_OK) == 0;
+	bool by_root = !verbose && switch_file("verbose");
 	if (by_root)
 		verbose = trace_terse = log_shared = true;
 	if (by_root)
@@ -5303,7 +5329,7 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	if (!say_faults)
 	{
 		char word[64] = "";
-		int fd = open("/private/var/db/applehost-faults", O_RDONLY);
+		int fd = switch_file("faults") ? open("/private/var/db/applehost-faults", O_RDONLY) : -1;
 		if (fd >= 0)
 		{
 			long n = read(fd, word, sizeof(word) - 1);
