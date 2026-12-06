@@ -754,7 +754,9 @@ static const char* walk_ahead(const char* input, struct context* ctxt)
 	if (count < 2)
 		return input;
 	const char* const root = ctxt->current_root;
-	const int root_len = ctxt->current_root_len, path_len = ctxt->current_path_len;
+	// (what the walk has so far is only there for a path that goes on from it)
+	const bool relative = *input != '/';
+	const int root_len = ctxt->current_root_len, path_len = relative ? ctxt->current_path_len : 0;
 	const bool follow = ctxt->follow;
 	ctxt->follow = true; // (a link as a directory on the way is the walk's to resolve)
 	// (the starts that end at ends[low] and before are there, those from ends[high] on are not; the whole path, which
@@ -764,8 +766,11 @@ static const char* walk_ahead(const char* input, struct context* ctxt)
 	{
 		ctxt->current_root = root;
 		ctxt->current_root_len = root_len;
-		ctxt->current_path_len = path_len;
-		ctxt->current_path[path_len] = 0;
+		if (relative)
+		{
+			ctxt->current_path_len = path_len;
+			ctxt->current_path[path_len] = 0;
+		}
 		memcpy(part, input, ends[middle]);
 		part[ends[middle]] = 0;
 		if (walk_whole(part, ctxt))
@@ -780,8 +785,11 @@ static const char* walk_ahead(const char* input, struct context* ctxt)
 	{
 		ctxt->current_root = root;
 		ctxt->current_root_len = root_len;
-		ctxt->current_path_len = path_len;
-		ctxt->current_path[path_len] = 0;
+		if (relative)
+		{
+			ctxt->current_path_len = path_len;
+			ctxt->current_path[path_len] = 0;
+		}
 		memcpy(part, input, ends[low]);
 		part[ends[low]] = 0;
 		if (!walk_whole(part, ctxt))
@@ -792,8 +800,11 @@ static const char* walk_ahead(const char* input, struct context* ctxt)
 	{
 		ctxt->current_root = root;
 		ctxt->current_root_len = root_len;
-		ctxt->current_path_len = path_len;
-		ctxt->current_path[path_len] = 0;
+		if (relative)
+		{
+			ctxt->current_path_len = path_len;
+			ctxt->current_path[path_len] = 0;
+		}
 		return input;
 	}
 	at = input + ends[low];
