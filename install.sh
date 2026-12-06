@@ -234,6 +234,51 @@ s = s.replace(old, """	if (getenv("DARLING_LOWER_PATH") != NULL)
 """ + old, 1)
 open(p, "w").write(s)
 PY
+# darlingserver: which Linux thread a new thread is, asked of Linux. A thread's first message names it by its ID in the
+# container's PID namespace; darlingserver, which lives outside it, looked for the thread by reading
+# /proc/<pid>/task and each unregistered thread's status file for a matching NSpid. A listing of that directory is
+# not a snapshot: Linux keeps its place in it by counting, so a thread that ends while it is read makes it skip one
+# that is there. With threads ending and starting at once (tools/threads/churn.c) the new thread was the one skipped,
+# about one run in eight; the other way of finding it wants a single unknown thread or a stack hint, and its first
+# message (thread_self_trap, from applehost's adoption of the thread, before mldr's check-in) has neither. The
+# message was then dropped "from non-existent thread", "the caller gets no reply": the new thread waited for ever for
+# an answer and the thread that made it spun in __darling_thread_create (powerd, on one boot; churn, now and then).
+# Linux translates the ID itself (NS_GET_PID_FROM_PIDNS on the process's PID namespace, Linux 6.11): one call, no
+# listing, and less to do for every thread made. The listing stays for kernels without it, and is read again a few
+# times when it does not have the thread.
+grep -q NS_GET_PID_FROM_PIDNS "$D/src/external/darlingserver/src/thread.cpp" || python3 - "$D/src/external/darlingserver/src/thread.cpp" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = """	_tid = -1;
+
+	auto& scanRegistry = threadRegistry();
+	for (const auto& entry: std::filesystem::directory_iterator("/proc/" + std::to_string(process->id()) + "/task")) {"""
+assert s.count(old) == 1
+s = s.replace(old, """	_tid = -1;
+
+	{
+		// NS_GET_PID_FROM_PIDNS: the ID, in this process's namespace, of the thread that has `nsid` in the namespace
+		// the descriptor names. Taken only for a thread of this very process.
+		const std::string base = "/proc/" + std::to_string(process->id());
+		int pidNamespace = open((base + "/ns/pid").c_str(), O_RDONLY | O_CLOEXEC);
+		if (pidNamespace >= 0) {
+			int here = ioctl(pidNamespace, _IOR(0xb7, 0x6, int), (int) nsid);
+			close(pidNamespace);
+			if (here > 0 && access((base + "/task/" + std::to_string(here)).c_str(), F_OK) == 0) {
+				_tid = here;
+			}
+		}
+	}
+
+	auto& scanRegistry = threadRegistry();
+	for (int attempt = 0; _tid == -1 && attempt < 4; ++attempt)
+	for (const auto& entry: std::filesystem::directory_iterator("/proc/" + std::to_string(process->id()) + "/task")) {""", 1)
+for header in ("#include <sys/ioctl.h>", "#include <fcntl.h>", "#include <unistd.h>"):
+    if header not in s:
+        s = header + "\n" + s
+open(p, "w").write(s)
+PY
 # darlingserver: a new prefix over another root (DARLING_LOWER_PATH) is not given a copy of every directory of
 # Darling's own tree. Those directories lay in the writable layer over whatever Apple's root has at the same path,
 # and where that is a link (/System/Library/PrivateFrameworks/MobileDevice.framework and two more are links into
