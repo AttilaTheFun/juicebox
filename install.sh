@@ -279,6 +279,36 @@ for header in ("#include <sys/ioctl.h>", "#include <fcntl.h>", "#include <unistd
         s = header + "\n" + s
 open(p, "w").write(s)
 PY
+# darlingserver: a call it cannot place is answered, not dropped. When the process or the thread a message names
+# cannot be found, callFromMessage logged "from non-existent thread ... dropped, the caller gets no reply" and went
+# on; a caller that was there waited in recvmsg for ever (a new thread's first call, before the lookup was made
+# sure: powerd on one boot, tools/threads/churn.c one run in eight). What is still seen of it is a thread that sent
+# a call as its process ended (the process a zombie by the time the message is read): nobody waits there. Either way
+# the sender is now sent the call's number and ESRCH, which the client's stub takes for a failed call (it reads the
+# short answer, says "BAD RECEIVE MESSAGE" and returns an error) instead of waiting; to a sender that is gone the
+# answer goes nowhere.
+grep -q "answered ESRCH" "$D/src/external/darlingserver/src/call.cpp" || python3 - "$D/src/external/darlingserver/src/call.cpp" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = """			// ignore this call
+			// TODO: instead of ignoring it, we should return a generic reply indicating `-ESRCH` or something like that.
+			return nullptr;"""
+assert s.count(old) == 2
+s = s.replace(old, """			// answered ESRCH: the call's number and the error, which a caller that is still there takes for a failed
+			// call instead of waiting for ever
+			{
+				Message refusal(sizeof(dserver_rpc_replyhdr_t), 0);
+				refusal.setAddress(requestMessage.address());
+				auto refused = reinterpret_cast<dserver_rpc_replyhdr_t*>(refusal.data().data());
+				refused->number = header->number;
+				refused->code = -ESRCH;
+				Server::sharedInstance().sendMessage(std::move(refusal));
+			}
+			return nullptr;""")
+s = s.replace("; dropped, the caller gets no reply", "; answered ESRCH")
+open(p, "w").write(s)
+PY
 # darlingserver: a new prefix over another root (DARLING_LOWER_PATH) is not given a copy of every directory of
 # Darling's own tree. Those directories lay in the writable layer over whatever Apple's root has at the same path,
 # and where that is a link (/System/Library/PrivateFrameworks/MobileDevice.framework and two more are links into
