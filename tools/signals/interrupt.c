@@ -6,6 +6,7 @@
 //   - the handler itself makes system calls (write, getpid, stat), inside the interrupted one.
 // Exit status 0 when all is as on a Mac.
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
