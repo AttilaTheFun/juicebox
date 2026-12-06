@@ -5,6 +5,7 @@
 // (On a Mac the kernel has its own stack: the numbers there are the stubs' few bytes.)
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -35,11 +36,11 @@ __attribute__((noinline)) static void call(void)
 
 static void* measure(void* result)
 {
-	enum { kLook = 256 * 1024 };
-	volatile unsigned char here;
-	unsigned char* top = (unsigned char*) &here - 512; // (below this function's own frame)
-	unsigned char* bottom = top - kLook;
-	memset(bottom, 0xA5, kLook);
+	// (the stack from its low end, as libpthread says where it is, up to a little below this function's frame)
+	unsigned char* bottom = (unsigned char*) pthread_get_stackaddr_np(pthread_self()) - pthread_get_stacksize_np(pthread_self()) + 0x10000;
+	unsigned char* top = bottom + (((uintptr_t) __builtin_frame_address(0) - (uintptr_t) bottom - 1024) & ~(uintptr_t) 15);
+	for (volatile unsigned char* at = bottom; at < top; at++)
+		*at = 0xA5;
 	call();
 	unsigned char* lowest = bottom;
 	while (lowest < top && *lowest == 0xA5)
