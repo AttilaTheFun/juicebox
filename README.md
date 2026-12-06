@@ -18,6 +18,13 @@ How a process is put together (`applehost.c` has the long version):
   answers as XNU does.
 - **The cache is baked once** (`dscbake`, 4 s): its pointers fixed up ahead of time, its reads of the thread
   register redirected, so every process maps the same files.
+- **Most system calls skip the trap.** The bake also turns the `svc` of libsystem_kernel's stubs into a branch to
+  shared code (`direct.bin`, mapped below the cache) that calls applehost's handler as a function: 0.36 us for a
+  `getppid` where the trap takes 0.8 and a Mac 0.09. Plain calls only (files, memory, identity: `kDirectCalls` in
+  applehost.c); the rest, and every `svc` elsewhere, is a trap as before. A root baked before this has no
+  `direct.bin` and runs as it did; bake it again to get it (`dscbake <root>/System/Volumes/Preboot/Cryptexes/OS/
+  System/Library/dyld <root>/System/Library/dyld/baked`, keeping the `dyld` file that is there).
+  `/private/var/db/applehost-no-direct` turns it off for the processes started while it exists.
 
 | File | What |
 |---|---|

@@ -13,6 +13,18 @@
 // Each such read becomes a read of TPIDR_EL0, which the loader points at the Darwin thread's TSD while Apple's code
 // runs. Apple's own reads of TPIDR_EL0 (the CPU number, in its low bits) become "CPU 0".
 //
+// System calls without a trap. Apple's code asks the kernel with `svc #0x80`, which under Linux's seccomp is a signal
+// (SIGSYS) that applehost's handler answers: the signal's frame, the handler, a sigreturn, 0.8 us for a getppid that
+// takes a Mac 0.09. The calls of libsystem_kernel's own stubs, which is nearly all of them, have one shape:
+//     mov x16, #number ; svc #0x80 ; b.lo ...
+// Each such svc becomes a branch to an island of its own (two instructions: its index, and a branch to the code
+// they share), in a file of its own that is mapped just below the cache, direct.bin: the shared code saves the
+// registers as a signal's frame has them (applehost.c, struct linux_mcontext), calls applehost's handler through a
+// pointer in the page before it, and goes back to the stub with the answer in x0, x1 and the carry flag, as the
+// kernel leaves them. When the handler is not there (the pointer is 0) or says the call is not one it takes this
+// way, the code makes the svc itself with every register as it was, and the trap serves it as before. x17 is the
+// one register that does not come back as it was: the stubs do not use it.
+//
 // Written beside the files: map.txt, a line per mapping (file, file offset, address, size, initial and maximum
 // protection, flags), and the cache's header facts the loader needs.
 #define _GNU_SOURCE
@@ -182,6 +194,60 @@ struct mapped
 	uint64_t address, size;
 	uint8_t* bytes;
 };
+// The code the islands share (see above). x17: the site's index. The frame: struct linux_mcontext (fault address,
+// x0-x30, sp, pc, pstate: 280 bytes), then q0-q31 at 288, fpsr and fpcr at 800.
+__asm__(
+"	.text\n"
+"	.balign 16\n"
+"	.globl direct_code, direct_code_end, direct_table_address\n"
+".macro direct_registers op\n"
+"	\\op x2, x3, [sp, #24]\n	\\op x4, x5, [sp, #40]\n	\\op x6, x7, [sp, #56]\n	\\op x8, x9, [sp, #72]\n"
+"	\\op x10, x11, [sp, #88]\n	\\op x12, x13, [sp, #104]\n	\\op x14, x15, [sp, #120]\n"
+"	\\op x18, x19, [sp, #152]\n	\\op x20, x21, [sp, #168]\n	\\op x22, x23, [sp, #184]\n	\\op x24, x25, [sp, #200]\n"
+"	\\op x26, x27, [sp, #216]\n	\\op x28, x29, [sp, #232]\n"
+"	\\op q0, q1, [sp, #288]\n	\\op q2, q3, [sp, #320]\n	\\op q4, q5, [sp, #352]\n	\\op q6, q7, [sp, #384]\n"
+"	\\op q8, q9, [sp, #416]\n	\\op q10, q11, [sp, #448]\n	\\op q12, q13, [sp, #480]\n	\\op q14, q15, [sp, #512]\n"
+"	\\op q16, q17, [sp, #544]\n	\\op q18, q19, [sp, #576]\n	\\op q20, q21, [sp, #608]\n	\\op q22, q23, [sp, #640]\n"
+"	\\op q24, q25, [sp, #672]\n	\\op q26, q27, [sp, #704]\n	\\op q28, q29, [sp, #736]\n	\\op q30, q31, [sp, #768]\n"
+".endm\n"
+".macro direct_back\n"
+"	ldr x9, [sp, #800]\n	ldr x10, [sp, #808]\n	msr fpsr, x9\n	msr fpcr, x10\n"
+"	ldr x9, [sp, #272]\n	msr nzcv, x9\n"
+"	ldr x17, [sp, #264]\n"
+"	direct_registers ldp\n"
+"	ldp x0, x1, [sp, #8]\n	ldr x16, [sp, #136]\n	ldr x30, [sp, #248]\n"
+"	add sp, sp, #832\n"
+".endm\n"
+"direct_code:\n"
+"	sub sp, sp, #832\n"
+"	stp x0, x1, [sp, #8]\n	stp x16, x17, [sp, #136]\n	str x30, [sp, #248]\n"
+"	direct_registers stp\n"
+"	str xzr, [sp]\n"
+"	add x9, sp, #832\n	str x9, [sp, #256]\n"
+"	ldr x9, direct_table_address\n	ldr x9, [x9, x17, lsl #3]\n	str x9, [sp, #264]\n"
+"	mrs x9, nzcv\n	str x9, [sp, #272]\n"
+"	mrs x9, fpsr\n	mrs x10, fpcr\n	str x9, [sp, #800]\n	str x10, [sp, #808]\n"
+"	adr x9, direct_code\n	ldur x16, [x9, #-8]\n"
+"	cbz x16, 1f\n"
+"	mov x0, sp\n	blr x16\n"
+"	cbnz x0, 1f\n"
+"	direct_back\n"
+"	br x17\n"
+"1:	direct_back\n"
+"	svc #0x80\n"
+"	br x17\n"
+"	.balign 8\n"
+"direct_table_address:\n"
+"	.quad 0\n"
+"direct_code_end:\n"
+);
+extern const uint8_t direct_code[], direct_code_end[], direct_table_address[];
+
+// the svc of each stub to be redirected: where it is in the files, and its address
+static struct { uint32_t* word; uint64_t address; } direct_sites[8192];
+static int n_direct;
+static uint64_t direct_limit; // sites below this address are within a branch of the islands
+
 static struct mapped mapped[1024];
 static int n_mapped;
 
@@ -194,7 +260,7 @@ static uint8_t* at(uint64_t address, uint64_t size)
 }
 
 // the system registers code reads, in one section of instructions
-static void fix_code(uint32_t* words, uint64_t count)
+static void fix_code(uint32_t* words, uint64_t count, uint64_t address)
 {
 	for (uint64_t i = 0; i < count; i++)
 	{
@@ -210,7 +276,16 @@ static void fix_code(uint32_t* words, uint64_t count)
 			n_cpu++;
 		}
 		else if (w == 0xd4001001) // svc #0x80
+		{
 			n_svc++;
+			// mov x16, #number (or w16) before it, b.lo after it: a stub of libsystem_kernel's
+			if (i > 0 && i + 1 < count && ((words[i - 1] & 0xffe0001f) == 0xd2800010 || (words[i - 1] & 0xffe0001f) == 0x52800010)
+				&& (words[i + 1] & 0xff00001f) == 0x54000003 && address + i * 4 < direct_limit && n_direct < 8192)
+			{
+				direct_sites[n_direct].word = &words[i];
+				direct_sites[n_direct++].address = address + i * 4;
+			}
+		}
 	}
 }
 
@@ -250,7 +325,7 @@ static void fix_image(uint64_t address)
 					fprintf(stderr, "dscbake: image 0x%llx: section %.16s is not mapped\n", (unsigned long long) address, (const char*) sect);
 					exit(1);
 				}
-				fix_code((uint32_t*) bytes, sz / 4);
+				fix_code((uint32_t*) bytes, sz / 4, addr);
 				n_sections++;
 			}
 		}
@@ -334,6 +409,7 @@ int main(int argc, char** argv)
 		snprintf(name, sizeof(name), "%s%.32s", main_name, subs[i].fileSuffix);
 		subs_bytes[i] = bake_file(argv[1], argv[2], name, &subs_size[i]);
 	}
+	direct_limit = h->sharedRegionStart + (100ull << 20); // (a branch reaches 128 MB)
 	const uint64_t* images = (const uint64_t*) (file + h->imagesOffset); // dyld_cache_image_info: 32 bytes, the address first
 	int dyld_listed = 0;
 	for (uint32_t i = 0; i < h->imagesCount; i++)
@@ -343,14 +419,42 @@ int main(int argc, char** argv)
 	}
 	if (h->dyldInCacheMH && !dyld_listed)
 		fix_image(h->dyldInCacheMH);
+	// direct.bin: the shared code, an island for each site, the sites' return addresses; mapped below the cache
+	if (n_direct)
+	{
+		const uint64_t code_size = (uint64_t) (direct_code_end - direct_code);
+		const uint64_t table_offset = (code_size + n_direct * 8ull + 15) & ~15ull;
+		const uint64_t region_size = (table_offset + n_direct * 8ull + 0x3fff) & ~0x3fffull;
+		const uint64_t region = h->sharedRegionStart - region_size;
+		uint8_t* bytes = calloc(1, region_size);
+		memcpy(bytes, direct_code, code_size);
+		const uint64_t table = region + table_offset;
+		memcpy(bytes + (direct_table_address - direct_code), &table, 8);
+		for (int i = 0; i < n_direct; i++)
+		{
+			const uint64_t island = region + code_size + i * 8ull, back = direct_sites[i].address + 4;
+			const uint32_t code[2] = { 0x52800011u | ((uint32_t) i << 5) /* mov w17, #i */,
+				0x14000000u | (uint32_t) (((region - (island + 4)) >> 2) & 0x3ffffff) /* b direct_code */ };
+			memcpy(bytes + code_size + i * 8ull, code, 8);
+			memcpy(bytes + table_offset + i * 8ull, &back, 8);
+			*direct_sites[i].word = 0x14000000u | (uint32_t) (((island - direct_sites[i].address) >> 2) & 0x3ffffff); // b island
+		}
+		snprintf(path, sizeof(path), "%s/direct.bin", argv[2]);
+		FILE* out = fopen(path, "w");
+		if (!out || fwrite(bytes, 1, region_size, out) != region_size || fclose(out) != 0)
+			die("cannot write", path);
+		// (the page before it is applehost's: the handler's address is its last word)
+		fprintf(map_out, "direct 0x%llx\nmap direct.bin 0x0 0x%llx 0x%llx 5 5 0x0\n", (unsigned long long) region, (unsigned long long) region,
+				(unsigned long long) region_size);
+	}
 	for (uint32_t i = 0; i < h->subCacheArrayCount; i++)
 		if (msync(subs_bytes[i], subs_size[i], MS_SYNC) != 0)
 			die("cannot write", "a subcache");
 	if (msync(file, size, MS_SYNC) != 0)
 		die("cannot write", main_name);
 	fclose(map_out);
-	printf("%u files, %u images (%llu sections of code): %llu pointers (%llu of them signed on a Mac), %llu TSD reads, %llu CPU number reads, %llu svc\n",
+	printf("%u files, %u images (%llu sections of code): %llu pointers (%llu of them signed on a Mac), %llu TSD reads, %llu CPU number reads, %llu svc (%d of them stubs' calls, made direct)\n",
 			h->subCacheArrayCount + 1, h->imagesCount, (unsigned long long) n_sections, (unsigned long long) n_pointers, (unsigned long long) n_auth,
-			(unsigned long long) n_tsd, (unsigned long long) n_cpu, (unsigned long long) n_svc);
+			(unsigned long long) n_tsd, (unsigned long long) n_cpu, (unsigned long long) n_svc, n_direct);
 	return 0;
 }
