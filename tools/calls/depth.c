@@ -11,17 +11,14 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-enum { kStack = 1 << 20 };
-static unsigned char* stack;
+// (The thread fills its own stack below itself. A thread on a stack the program hands it, pthread_attr_setstack,
+// would do with less code, and ends with a bus error in the container, trapped or direct: a bug of its own.)
 static int which;
-static unsigned char* at_call;
 
-static void* call(void* unused)
+__attribute__((noinline)) static void call(void)
 {
 	struct stat st;
 	char c;
-	volatile unsigned char mark;
-	at_call = (unsigned char*) &mark;
 	switch (which)
 	{
 	case 0: getppid(); break;
@@ -34,6 +31,20 @@ static void* call(void* unused)
 	case 7: read(-1, &c, 1); break;
 	case 8: access("/var/db/.AppleSetupDone", F_OK); break; // (a link on the way)
 	}
+}
+
+static void* measure(void* result)
+{
+	enum { kLook = 256 * 1024 };
+	volatile unsigned char here;
+	unsigned char* top = (unsigned char*) &here - 512; // (below this function's own frame)
+	unsigned char* bottom = top - kLook;
+	memset(bottom, 0xA5, kLook);
+	call();
+	unsigned char* lowest = bottom;
+	while (lowest < top && *lowest == 0xA5)
+		lowest++;
+	*(long*) result = (long) (top - lowest);
 	return NULL;
 }
 
@@ -41,20 +52,16 @@ int main(void)
 {
 	static const char* names[] = { "getppid", "stat, a file", "stat, a deep path", "stat, a missing file", "stat, dots and a missing directory",
 		"open and close", "create, close, unlink", "read of no file", "access through a link" };
-	stack = mmap(0, kStack, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
 	for (which = 0; which < 9; which++)
 	{
-		memset(stack, 0xA5, kStack);
+		long used = 0;
 		pthread_attr_t attr;
 		pthread_attr_init(&attr);
-		pthread_attr_setstack(&attr, stack, kStack);
+		pthread_attr_setstacksize(&attr, 1 << 20);
 		pthread_t thread;
-		pthread_create(&thread, &attr, call, NULL);
+		pthread_create(&thread, &attr, measure, &used);
 		pthread_join(thread, NULL);
-		size_t lowest = 0;
-		while (lowest < kStack && stack[lowest] == 0xA5)
-			lowest++;
-		printf("%-36s %6ld bytes below the caller\n", names[which], (long) (at_call - (stack + lowest)));
+		printf("%-36s %6ld bytes below the caller\n", names[which], used);
 	}
 	return 0;
 }
