@@ -1656,6 +1656,43 @@ struct jump applehost_adopt_thread(uint64_t self, uint64_t* arguments)
 	return (struct jump) { apple_thread_start, t->apple_tsd };
 }
 
+#ifdef APPLEHOST_ONE_IMAGE
+// A thread of the kernel side's own, for the emulation: it starts the thread that hands a workqueue's events on
+// (kevent_qos.c, wq_start_manager) with the pthread_create of "the libSystem", which was Darling's. Here it is this:
+// a thread made by the emulation's bsdthread_create like any other, whose structure is a block of the kernel side's
+// (its TSD, as kernel_identity lays it out) with its stack above it. It comes in by applehost_thread_entry, which
+// sends a thread whose structure is on the kernel side to darling_thread_start: once Darling's libpthread's entry,
+// now helper_thread. Never joined, and its memory is not given back: the emulation starts one a process.
+#define HELPER_STACK 0x40000
+
+static void helper_thread(uint64_t self, uint64_t port, void* (*function)(void*), void* argument)
+{
+	kernel_identity(self, self);
+	function(argument);
+	for (;;)
+	{
+		struct { long seconds, nanoseconds; } hour = { 3600, 0 };
+		linux_syscall((long) &hour, 0, 0, 0, 0, 0, 101 /* nanosleep */);
+	}
+}
+
+int applehost_pthread_create(void** thread, const void* attributes, void* (*function)(void*), void* argument)
+{
+	long block = linux_syscall(0x4d0000000000l, KERNEL_TSD_SIZE + HELPER_STACK, 3, 0x22 /* MAP_PRIVATE | MAP_ANONYMOUS */, -1, 0, LINUX_NR_mmap);
+	if (block < 0 && block > -4096)
+		return 35; // EAGAIN
+	darling_thread_start = (uint64_t) helper_thread;
+	long args[9] = { (long) function, (long) argument, block + KERNEL_TSD_SIZE + HELPER_STACK, block,
+		0x01000000 /* PTHREAD_START_CUSTOM */ | 0x04000000 /* PTHREAD_START_DETACHED */ };
+	long made = bsd(360 /* bsdthread_create */, args);
+	if (made < 0 && made > -4096)
+		return (int) -made;
+	if (thread)
+		*thread = (void*) block;
+	return 0;
+}
+#endif
+
 struct kevent_qos
 {
 	uint64_t ident;

@@ -1145,6 +1145,14 @@ struct libkernel_functions
 
 static void not_canceled(int error) {}
 
+// (what the emulation looks up by name in "the libSystem": the thread starter for its own threads, applehost.c)
+extern int applehost_pthread_create(void** thread, const void* attributes, void* (*function)(void*), void* argument);
+
+static void* find(void* handle, const char* name)
+{
+	return strcmp(name, "pthread_create") == 0 ? (void*) applehost_pthread_create : NULL;
+}
+
 // (the emulation's own memcmp, strlen and the rest go through a table that libplatform filled in)
 static const struct
 {
@@ -1168,7 +1176,7 @@ static const struct
 } strings = { 1, bzero, memchr, memcmp, memmove, memccpy, memset, strchr, strcmp, strcpy, strlcat, strlcpy, strlen, strncmp, strncpy, strnlen, strstr };
 extern void __libkernel_platform_init(const void* strings);
 
-static const struct libkernel_functions functions = { .version = 2, .malloc = malloc, .free = free, .realloc = realloc,
+static const struct libkernel_functions functions = { .version = 2, .dlsym = find, .malloc = malloc, .free = free, .realloc = realloc,
 	.pthread_exit_if_canceled = not_canceled };
 
 extern void __libkernel_init(const struct libkernel_functions* functions, const char** envp, const char** apple, const void* vars);
