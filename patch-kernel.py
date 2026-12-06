@@ -751,8 +751,8 @@ static const char* walk_ahead(const char* input, struct context* ctxt)
 		while (*at == '/')
 			at++;
 	}
-	if (count < 2)
-		return input;
+	if (count < 2 || (input[0] == '.' && (input[1] == '/' || (input[1] == '.' && input[2] == '/'))))
+		return input; // (nothing to halve, or a start that is the walk's own)
 	const char* const root = ctxt->current_root;
 	// (what the walk has so far is only there for a path that goes on from it)
 	const bool relative = *input != '/';
@@ -828,8 +828,17 @@ static const char* walk_ahead(const char* input, struct context* ctxt)
 	}
 #endif
 """, 1)
-    # (after a link has been resolved, what is left of the path the same way)
     import re
+    # (after "." and "..", which the walk takes by the name alone, what is left of the path the same way: a compiler
+    # asks for "./absl/base/config.h" and "a/b/../c.h" all day)
+    m = re.findall(r"\n(\t+)// nothing to do\n", s)
+    assert len(m) == 1
+    s = s.replace("\n" + m[0] + "// nothing to do\n", "\n" + m[0] + "// nothing to do\n#ifdef __aarch64__\n" + m[0] + "walk_again = len == 1;\n#endif\n", 1)
+    m = re.findall(r"\n(\t+)if \(len == 2 && input_path\[0\] == '\.' && input_path\[1\] == '\.'\) // \.\.\n\1\{\n", s)
+    assert len(m) == 1
+    old = "\n" + m[0] + "if (len == 2 && input_path[0] == '.' && input_path[1] == '.') // ..\n" + m[0] + "{\n"
+    s = s.replace(old, old + "#ifdef __aarch64__\n" + m[0] + "\twalk_again = true;\n#endif\n", 1)
+    # (after a link has been resolved, too)
     m = re.findall(r"\n(\t+)rv = vchroot_run\(link, ctxt\);\n", s)
     assert len(m) == 1
     s = s.replace("\n" + m[0] + "rv = vchroot_run(link, ctxt);\n", "\n" + m[0] + "rv = vchroot_run(link, ctxt);\n#ifdef __aarch64__\n" + m[0] + "walk_again = true;\n#endif\n", 1)
