@@ -56,15 +56,18 @@ static void* maker(void* argument)
 	return NULL;
 }
 
-int main(void)
+int main(int argc, char** argv)
 {
+	// (`churn quiet`: no timer, to tell what the signals have to do with a failure)
+	const int quiet = argc > 1;
 	struct sigaction sa;
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = on_timer;
 	sa.sa_flags = SA_RESTART;
 	sigaction(SIGALRM, &sa, NULL);
 	struct itimerval timer = { { 0, 1000 }, { 0, 1000 } };
-	setitimer(ITIMER_REAL, &timer, NULL);
+	if (!quiet)
+		setitimer(ITIMER_REAL, &timer, NULL);
 	pthread_t makers[kMakers];
 	for (long i = 0; i < kMakers; i++)
 		if (pthread_create(&makers[i], NULL, maker, (void*) i) != 0)
