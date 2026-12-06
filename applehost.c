@@ -2096,11 +2096,6 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 	switch (nr)
 	{
 	case SYS_madvise:
-		if (args[2] >= 5 && access("/private/var/db/applehost-no-madvise", F_OK) == 0)
-		{
-			ret = 0; // (an experiment: MADV_FREE and the reusable advices left undone)
-			break;
-		}
 		if (args[2] == 7 || args[2] == 8 || args[2] == 11)
 		{
 			// MADV_FREE_REUSABLE, MADV_FREE_REUSE, MADV_ZERO (Apple's malloc, of memory it has freed and takes again):
@@ -2108,10 +2103,10 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			// Linux's MADV_DONTNEED does that for private anonymous memory; reuse has nothing left to do.
 			uint64_t start = (args[0] + HOST_PAGE - 1) & ~(uint64_t) (HOST_PAGE - 1), end = (args[0] + args[1]) & ~(uint64_t) (HOST_PAGE - 1);
 			ret = 0;
-			if (args[2] != 8 && end > start && access("/private/var/db/applehost-madvise-as-is", F_OK) != 0)
+			// (no file is asked about here: two experiments' switches were, with access(), and a C++ compile, whose
+			// malloc gives memory back some 350 times, listed /private/var/db 700 times for names that are not there)
+			if (args[2] != 8 && end > start)
 				linux_syscall((long) start, (long) (end - start), 4 /* MADV_DONTNEED */, 0, 0, 0, 233 /* madvise */);
-			else if (args[2] != 8 && end > start)
-				ret = bsd(nr, args);
 			break;
 		}
 		// fall through

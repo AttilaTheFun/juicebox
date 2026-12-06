@@ -653,7 +653,7 @@ if "a knote that is gone already was to be deleted" not in s:
 p = src + "/linux_premigration/vchroot_userspace.c"
 s = open(p).read()
 if "walk_whole" not in s:
-    old = "int vchroot_expand(struct vchroot_expand_args* args)\n{\n"
+    old = "static int vchroot_run(const char* input_path, struct context* ctxt)\n{\n"
     assert s.count(old) == 1
     s = s.replace(old, """#ifdef __aarch64__
 static bool walk_whole(const char* input, struct context* ctxt)
@@ -732,6 +732,7 @@ static bool walk_whole(const char* input, struct context* ctxt)
 		strcpy(args->path, ctxt.current_path);
 		return 0;
 	}
+	ctxt.walk_tried = true;
 	// A file that is not there, which is most of what a compiler or dyld asks about: its directory at once, and the
 	// walk for the name alone (which may still be there in another case).
 	const char* last = input_path + strlen(input_path);
@@ -751,4 +752,41 @@ static bool walk_whole(const char* input, struct context* ctxt)
 	}
 #endif
 """ + old, 1)
+    # The same at each symbolic link: what the link says, and then what is left of the path after it, are asked
+    # about whole before they are walked. Bazel's sandbox is made of links (each input a link into the execroot,
+    # each external repository there a link again), so a compile in it met one in every path and walked the rest a
+    # part at a time: Visor's C++ compiles ran at 50 to 70% system time.
+    old = "	if (ctxt->symlink_depth > MAX_SYMLINK_DEPTH)\n		return -LINUX_ELOOP;\n"
+    assert s.count(old) == 1
+    s = s.replace(old, old + """
+#ifdef __aarch64__
+	// (not the first time for a path vchroot_expand has just asked about)
+	bool walk_again = false;
+	if (ctxt->walk_tried)
+		ctxt->walk_tried = false;
+	else if (!ctxt->unknown_component && walk_whole(input_path, ctxt))
+		return 0;
+#endif
+""", 1)
+    old = "	while (next_component(input_path, &end))\n	{\n"
+    assert s.count(old) == 1
+    s = s.replace(old, old + """#ifdef __aarch64__
+		if (walk_again)
+		{
+			walk_again = false;
+			if (!ctxt->unknown_component && walk_whole(input_path, ctxt))
+				return 0;
+		}
+#endif
+""", 1)
+    old = "	bool follow;\n};\n"
+    assert s.count(old) == 1
+    s = s.replace(old, "	bool follow;\n	bool walk_tried;\n};\n", 1)
+    old = "	ctxt.unknown_component = false;\n"
+    assert s.count(old) == 1
+    s = s.replace(old, old + "	ctxt.walk_tried = false;\n", 1)
+    import re
+    m = re.findall(r"\n(\t+)rv = vchroot_run\(link, ctxt\);\n", s)
+    assert len(m) == 1
+    s = s.replace("\n" + m[0] + "rv = vchroot_run(link, ctxt);\n", "\n" + m[0] + "rv = vchroot_run(link, ctxt);\n#ifdef __aarch64__\n" + m[0] + "walk_again = true;\n#endif\n", 1)
     open(p, "w").write(s)
