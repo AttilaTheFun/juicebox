@@ -490,6 +490,71 @@ if "static bool proc_is_zombie(const char* name);" not in s:
     s = s.replace(old, "static bool proc_is_zombie(const char* name);\n" + old, 1)
     open(p, "w").write(s)
 
+# kern.proc.pid.<pid> reads that one process. The emulation walked all of /proc for it and filled in every process
+# there (two server calls, its stat and command line, and /proc/stat for the boot time, each) before dropping all but
+# the one asked for: with 400 processes up, 12,000 Linux calls an answer. xcrun asks twice per run (60% of its 150 ms,
+# and it stands in front of libtool, clang and the rest in a build). The boot time is read once per process, and the
+# walk for the other kinds asks the server about each process once, not twice.
+s = open(p).read()
+if "one process, by its pid" not in s:
+    old = """	if (kernel_proc_matches(what, flag))
+	{
+		// Avoid loading process info unless really needed
+"""
+    assert s.count(old) == 1
+    s = s.replace(old, """	// (one process, by its pid: XNU answers with none, and no error, when there is no such process)
+	if (what == KERN_PROC_PID && flag > 0)
+	{
+		char name[16];
+		__simple_sprintf(name, "%d", flag);
+		struct kinfo_proc_chain* one = load_proc(name, what, flag);
+		unsigned long need = one ? sizeof(struct kinfo_proc) : 0;
+		if (out == NULL || *buflen < need)
+			ret = out ? -ENOMEM : 0;
+		else if (one)
+			memcpy(out, &one->kinfo, sizeof(struct kinfo_proc));
+		*buflen = need;
+		free_chain(one);
+		return ret;
+	}
+
+""" + old, 1)
+    old = """			if (dserver_rpc_task_is_64_bit(pid, &is_64_bit) < 0 && !proc_is_zombie(dent->d_name))
+			{"""
+    assert s.count(old) == 1
+    s = s.replace(old, """			// (load_proc asks the same itself: here only when the processes are merely counted)
+			if (what == KERN_PROC_ALL && *buflen == 0 && dserver_rpc_task_is_64_bit(pid, &is_64_bit) < 0 && !proc_is_zombie(dent->d_name))
+			{""", 1)
+    old = """	struct rdline_buffer rbuf;
+	int statfd = sys_open_nocancel("/proc/stat", BSD_O_RDONLY, 0);
+
+	if (statfd < 0)
+		return false;
+"""
+    assert s.count(old) == 1
+    s = s.replace(old, """	// (the boot time does not change: read once; two threads reading at once store the same value)
+	static uint64_t boot_time;
+	if (boot_time != 0)
+	{
+		long ticks = native_sysconf(_SC_CLK_TCK);
+		*sec = boot_time + starttime / ticks;
+		*usec = (starttime % ticks) * 1000000 / ticks;
+		return true;
+	}
+	struct rdline_buffer rbuf;
+	int statfd = sys_open_nocancel("/proc/stat", BSD_O_RDONLY, 0);
+
+	if (statfd < 0)
+		return false;
+""", 1)
+    old = """	long ticks_per_sec = native_sysconf(_SC_CLK_TCK);
+	*sec = btime + starttime / ticks_per_sec;"""
+    assert s.count(old) == 1
+    s = s.replace(old, """	boot_time = btime;
+	long ticks_per_sec = native_sysconf(_SC_CLK_TCK);
+	*sec = btime + starttime / ticks_per_sec;""", 1)
+    open(p, "w").write(s)
+
 # lseek's SEEK_HOLE and SEEK_DATA are 3 and 4 on Darwin and 4 and 3 on Linux, and went to Linux as they came. Apple's
 # cp looks for a file's data with them (copyfile, to keep holes): asked for the next data it was told where the next
 # hole is, the end of the file, took the whole file for a hole and made a copy of the right length with nothing in
