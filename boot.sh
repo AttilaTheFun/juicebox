@@ -114,6 +114,30 @@ if not settings.get("DADisableUnreadableNotification"):
 	os.makedirs(os.path.dirname(path), exist_ok=True)
 	with open(path, "wb") as f: plistlib.dump(settings, f)
 PY
+# No XProtect scan at every start. XProtect's "startup" jobs (a daemon's and each user's agent's, RunAtLoad) scan for
+# known malware when a Mac boots: its remediators one after another, each a full core for a while, some six minutes
+# in all. A Mac that stays up pays that once; a container is booted for every job, and the job's first minutes ran
+# on one core less (XProtectRemediatorMRTv3 with two minutes of CPU beside a five-minute build; Adload at 91% beside
+# a benchmark). The jobs are disabled the way `launchctl disable` records it, in launchd's own lists; the periodic
+# scans, which are scheduled activities and do not come up in a boot of minutes, go with them. JUICEBOX_XPROTECT=1
+# leaves the lists alone. (From the second boot, like the entries above: the first one makes the prefix.)
+if [ -z "$JUICEBOX_XPROTECT" ] && [ -d "$DPREFIX/private/var/db/com.apple.xpc.launchd" ]; then
+	python3 - "$DPREFIX/private/var/db/com.apple.xpc.launchd" <<'PY' || echo "boot.sh: XProtect's scans at start were not disabled" >&2
+import glob, os, plistlib, sys
+directory = sys.argv[1]
+lists = {os.path.join(directory, "disabled.plist"): ("com.apple.XProtect.daemon.scan", "com.apple.XProtect.daemon.scan.startup")}
+for path in glob.glob(os.path.join(directory, "disabled.[0-9]*.plist")):
+	lists[path] = ("com.apple.XProtect.agent.scan", "com.apple.XProtect.agent.scan.startup")
+for path, labels in lists.items():
+	try:
+		with open(path, "rb") as f: disabled = plistlib.load(f)
+	except (OSError, plistlib.InvalidFileException): disabled = {}
+	if all(disabled.get(label) is True for label in labels):
+		continue
+	for label in labels: disabled[label] = True
+	with open(path, "wb") as f: plistlib.dump(disabled, f)
+PY
+fi
 # The GPU's host for this boot: x86Sim's mtlvk (Metal on Vulkan; Mesa's lavapipe without a GPU), where iokitd sends
 # what Metal draws (iokitd/MetalHost.h). setup-arm64.sh builds it; without it nothing is drawn.
 MTLVK_BIN=${MTLVK:-$HOME/x86sim/linux/mtlvk/target/release/mtlvk}
