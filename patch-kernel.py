@@ -1091,7 +1091,10 @@ if "cntvct_el0" not in s:
 	if (*(const volatile unsigned char*) 0xFFFFFC090ul == 1)
 	{
 		uint64_t counter;
-		__asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(counter));
+		// (two statements: in a Mach-O assembler ';' begins a comment, and "isb; mrs" was an isb alone, the counter
+		// never read, the clock a constant, and every timer of every daemon due at once)
+		__asm__ volatile("isb" : : : "memory");
+		__asm__ volatile("mrs %0, cntvct_el0" : "=r"(counter));
 		return (uint64_t) ((unsigned __int128) (counter + *(const volatile uint64_t*) 0xFFFFFC088ul) * 125 / 3);
 	}
 #endif
