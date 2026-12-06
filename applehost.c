@@ -4621,7 +4621,7 @@ static bool map_cache(void)
 				path[len++] = *p++;
 			path[len] = 0;
 			uint64_t offset = hex(&p), address = hex(&p), size = hex(&p), init = hex(&p);
-			long file = linux_syscall(directory, (long) path, 0 /* O_RDONLY */ | 02000000 /* O_CLOEXEC */ | 0100000 /* O_NOFOLLOW */, 0, 0, 0, 56 /* openat */);
+			long file = linux_syscall(directory, (long) path, 0 /* O_RDONLY */ | 02000000 /* O_CLOEXEC */, 0, 0, 0, 56 /* openat */);
 			if (file < 0)
 			{
 				LOG("applehost: cannot open " BAKED "/%s\n", path);
