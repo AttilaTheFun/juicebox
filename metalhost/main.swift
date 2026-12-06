@@ -124,6 +124,23 @@ func complain(_ text: String) { FileHandle.standardError.write(("metalhost: " + 
 
 // (values of the GPU family's own, outside Metal's public enumerations: pixel formats, the bicubic filter)
 func format(_ raw: UInt32) -> MTLPixelFormat { unsafeBitCast(UInt(raw), to: MTLPixelFormat.self) }
+
+// A pixel format this device does not have. Metal does not refuse it: it stops the process ("MTLDebugValidate
+// MTLPixelFormat: failed assertion `pixelFormat (256) is not a valid MTLPixelFormat.'", with no validation layer
+// asked for), and with the host gone nothing of that boot is drawn again. Metal's own table says which formats a
+// device has: MTLPixelFormatGetInfoForDevice (not in the headers; its answer's second word, the format's
+// capabilities, is zero for one the device lacks, as for 255, Depth24Unorm_Stencil8, on an Apple Paravirtual
+// device). A texture or a view of such a format is not made (the program is told so and the format is said once);
+// a pipeline is made without the attachment.
+struct PixelFormatInfo { var name: UInt = 0, capabilities: UInt = 0, more: (UInt, UInt, UInt, UInt, UInt, UInt, UInt, UInt, UInt, UInt) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0) }
+@_silgen_name("MTLPixelFormatGetInfoForDevice") func pixelFormatInfo(_ device: MTLDevice, _ format: UInt) -> PixelFormatInfo
+var unknownFormats = Set<UInt>()
+func has(_ device: MTLDevice, _ format: MTLPixelFormat) -> Bool {
+    if format == .invalid { return false }
+    if pixelFormatInfo(device, format.rawValue).capabilities != 0 { return true }
+    if unknownFormats.insert(format.rawValue).inserted { complain("pixel format \(format.rawValue) is not one of \(device.name)'s: nothing is made with it") }
+    return false
+}
 func cast<T>(_ raw: UInt32, to type: T.Type) -> T {
     precondition(MemoryLayout<T>.size == MemoryLayout<UInt>.size, "cast: \(T.self) is not as wide as UInt")
     return unsafeBitCast(UInt(raw), to: T.self)
@@ -273,7 +290,7 @@ final class Host {
         case 4: // TEX_NEW
             let id = r.u64()
             let d = describe(&r)
-            let made = device.makeTexture(descriptor: d)
+            let made = has(device, d.pixelFormat) ? device.makeTexture(descriptor: d) : nil
             if let made { objects[id] = made }
             w.i32(made == nil ? -1 : 0); w.u32(0); w.u64(made?.gpuResourceID._impl ?? 0)
             reply(operation, sequence, w)
@@ -285,7 +302,7 @@ final class Host {
             // copied back into them after one that wrote it)
             d.storageMode = .shared
             d.usage.insert([.shaderRead, .renderTarget])
-            let made = device.makeTexture(descriptor: d)
+            let made = has(device, d.pixelFormat) ? device.makeTexture(descriptor: d) : nil
             if let made { objects[id] = made; gpuOwned.remove(id); links[id] = Link(buffer: backing, offset: offset, bytesPerRow: bytesPerRow) }
             w.i32(made == nil ? -1 : 0); w.u32(0); w.u64(made?.gpuResourceID._impl ?? 0)
             reply(operation, sequence, w)
@@ -295,7 +312,7 @@ final class Host {
             let levelStart = r.int(), levelCount = r.int(), sliceStart = r.int(), sliceCount = r.int()
             let hasSwizzle = r.u32(), swizzle = r.u32()
             var made: MTLTexture?
-            if let from = texture(parent) {
+            if let from = texture(parent), has(device, pixelFormat) {
                 made = from.makeTextureView(pixelFormat: pixelFormat, textureType: type, levels: levelStart ..< levelStart + max(1, levelCount),
                                             slices: sliceStart ..< sliceStart + max(1, sliceCount), swizzle: hasSwizzle != 0 ? channels(swizzle) : from.swizzle)
                 roots[id] = roots[parent] ?? parent
@@ -437,7 +454,7 @@ final class Host {
                 let pixelFormat = r.u32(), blending = r.u32(), sourceRGB = r.u32(), destinationRGB = r.u32(), rgbOperation = r.u32()
                 let sourceAlpha = r.u32(), destinationAlpha = r.u32(), alphaOperation = r.u32(), writeMask = r.u32()
                 _ = r.u32()
-                guard pixelFormat != 0, let a = d.colorAttachments[i] else { continue }
+                guard pixelFormat != 0, has(device, format(pixelFormat)), let a = d.colorAttachments[i] else { continue }
                 a.pixelFormat = format(pixelFormat)
                 a.isBlendingEnabled = blending != 0
                 a.sourceRGBBlendFactor = cast(sourceRGB, to: MTLBlendFactor.self); a.destinationRGBBlendFactor = cast(destinationRGB, to: MTLBlendFactor.self)
@@ -447,7 +464,8 @@ final class Host {
                 a.writeMask = MTLColorWriteMask(rawValue: UInt(writeMask))
             }
             let depthFormat = r.u32(), stencilFormat = r.u32()
-            d.depthAttachmentPixelFormat = format(depthFormat); d.stencilAttachmentPixelFormat = format(stencilFormat)
+            d.depthAttachmentPixelFormat = depthFormat != 0 && has(device, format(depthFormat)) ? format(depthFormat) : .invalid
+            d.stencilAttachmentPixelFormat = stencilFormat != 0 && has(device, format(stencilFormat)) ? format(stencilFormat) : .invalid
             d.rasterSampleCount = max(1, Int(r.u32()))
             d.isAlphaToCoverageEnabled = r.u32() != 0; d.isAlphaToOneEnabled = r.u32() != 0
             d.isRasterizationEnabled = r.u32() != 0
