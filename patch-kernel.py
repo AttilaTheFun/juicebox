@@ -642,18 +642,28 @@ if "a knote that is gone already was to be deleted" not in s:
 
 # The path walk asks about a whole path at once. Every path a program gives (open, stat, access and the rest) is
 # turned into Linux's by a walk that lstat()s it a component at a time, each one a walk of Linux's own from the
-# root down again, so a path eight directories deep cost eight calls and 36 directory looks. A compiler does little
-# else than look for files: with Visor's SwiftSyntax compiling (perf, 40 s of it), 26% of all the time of Apple's
-# processes was in those lstat()s, more than in clang and swift-frontend's own code together, and that module took
-# 54 s where a Mac VM took 30. The walk looks for two things on the way, a symbolic link (an absolute one is
-# resolved inside the prefix, not from Linux's root) and a name that differs in case; Linux's openat2 with
-# RESOLVE_NO_SYMLINKS answers both in one call: it opens the path only if every part of it is there as written and
-# none is a link, and then the path is the plain concatenation. Anything else (a link, a missing part, ".", "..",
-# an empty part) takes the walk as before, a missing file only for its name.
+# root down again, so a path twenty directories deep (any file in Bazel's sandbox) cost twenty calls and two hundred
+# directory looks. A compiler does little else than look for files: with Visor's C++ compiling in Bazel's sandbox,
+# a third of each clang's time was in those lstat()s, more than in its own code, and the compiles ran at 50 to 70%
+# system time. The walk looks for two things on the way, a symbolic link (an absolute one is resolved inside the
+# prefix, not from Linux's root) and a name that differs in case; Linux's openat2 with RESOLVE_NO_SYMLINKS answers
+# both in one call: it opens the path only if every part of it is there as written and none is a link, and then the
+# path is the plain concatenation.
+# - walk_whole: the whole path, or what a link says, or what is left after a link. One call when it is all there.
+# - walk_ahead, when it is not (a missing file, a link on the way: the sandbox is made of links): the longest start
+#   of the path that is, found by halving, its directory first. The walk goes on from there as it always did.
+# Parts the walk gives a meaning of its own (".", "..", an empty one, /Volumes/SystemRoot alone) are left to it.
 p = src + "/linux_premigration/vchroot_userspace.c"
 s = open(p).read()
 if "walk_whole" not in s:
-    old = "int vchroot_expand(struct vchroot_expand_args* args)\n{\n"
+    old = "static int vchroot_run(const char* path, struct context* ctxt);\n"
+    assert s.count(old) == 1
+    s = s.replace(old, old + """#ifdef __aarch64__
+static bool walk_whole(const char* input, struct context* ctxt);
+static const char* walk_ahead(const char* input, struct context* ctxt);
+#endif
+""", 1)
+    old = "static int vchroot_run(const char* input_path, struct context* ctxt)\n{\n"
     assert s.count(old) == 1
     s = s.replace(old, """#ifdef __aarch64__
 static bool walk_whole(const char* input, struct context* ctxt)
@@ -721,75 +731,107 @@ static bool walk_whole(const char* input, struct context* ctxt)
 	}
 	return true;
 }
+
+// For a path that is not all there as written: the longest start of it that is becomes the walk's place, and what
+// is left of the path is the answer (the path itself when no start of it is).
+static const char* walk_ahead(const char* input, struct context* ctxt)
+{
+	char part[4096];
+	int ends[64], count = 0;
+	const char* at = input;
+	while (*at == '/')
+		at++;
+	while (*at)
+	{
+		while (*at && *at != '/')
+			at++;
+		if (count == 64 || at - input >= (int) sizeof(part))
+			return input;
+		ends[count++] = at - input;
+		while (*at == '/')
+			at++;
+	}
+	if (count < 2)
+		return input;
+	const char* const root = ctxt->current_root;
+	const int root_len = ctxt->current_root_len, path_len = ctxt->current_path_len;
+	const bool follow = ctxt->follow;
+	ctxt->follow = true; // (a link as a directory on the way is the walk's to resolve)
+	// (the starts that end at ends[low] and before are there, those from ends[high] on are not; the whole path, which
+	// has been asked about, is not. The directory of the last part first: a file that is missing, or is a link.)
+	int low = -1, high = count - 1, taken = -1;
+	for (int middle = high - 1; low < high - 1; middle = (low + high + 1) / 2)
+	{
+		ctxt->current_root = root;
+		ctxt->current_root_len = root_len;
+		ctxt->current_path_len = path_len;
+		ctxt->current_path[path_len] = 0;
+		memcpy(part, input, ends[middle]);
+		part[ends[middle]] = 0;
+		if (walk_whole(part, ctxt))
+			low = taken = middle;
+		else
+		{
+			high = middle;
+			taken = -1;
+		}
+	}
+	if (low >= 0 && taken != low)
+	{
+		ctxt->current_root = root;
+		ctxt->current_root_len = root_len;
+		ctxt->current_path_len = path_len;
+		ctxt->current_path[path_len] = 0;
+		memcpy(part, input, ends[low]);
+		part[ends[low]] = 0;
+		if (!walk_whole(part, ctxt))
+			low = -1; // (gone in between)
+	}
+	ctxt->follow = follow;
+	if (low < 0)
+	{
+		ctxt->current_root = root;
+		ctxt->current_root_len = root_len;
+		ctxt->current_path_len = path_len;
+		ctxt->current_path[path_len] = 0;
+		return input;
+	}
+	at = input + ends[low];
+	while (*at == '/')
+		at++;
+	return at;
+}
 #endif
 
 """ + old, 1)
-    old = "	int rv = vchroot_run(input_path, &ctxt);\n	if (ctxt.current_path_len > 0)\n"
-    assert s.count(old) == 1
-    s = s.replace(old, """#ifdef __aarch64__
-	if (walk_whole(input_path, &ctxt))
-	{
-		strcpy(args->path, ctxt.current_path);
-		return 0;
-	}
-	ctxt.walk_tried = true;
-	// A file that is not there, which is most of what a compiler or dyld asks about: its directory at once, and the
-	// walk for the name alone (which may still be there in another case).
-	const char* last = input_path + strlen(input_path);
-	while (last > input_path && last[-1] != '/')
-		last--;
-	if (*last && last - input_path > 1 && last - input_path < 4000)
-	{
-		char above[4096];
-		memcpy(above, input_path, last - input_path - 1);
-		above[last - input_path - 1] = 0;
-		const bool follow = ctxt.follow;
-		ctxt.follow = true; // (a link as the directory is the walk's to resolve)
-		const bool found = above[0] && walk_whole(above, &ctxt);
-		ctxt.follow = follow;
-		if (found)
-			input_path = last;
-	}
-#endif
-""" + old, 1)
-    # The same at each symbolic link: what the link says, and then what is left of the path after it, are asked
-    # about whole before they are walked. Bazel's sandbox is made of links (each input a link into the execroot,
-    # each external repository there a link again), so a compile in it met one in every path and walked the rest a
-    # part at a time: Visor's C++ compiles ran at 50 to 70% system time.
     old = "	if (ctxt->symlink_depth > MAX_SYMLINK_DEPTH)\n		return -LINUX_ELOOP;\n"
     assert s.count(old) == 1
-    decl = "static int vchroot_run(const char* path, struct context* ctxt);\n"
-    assert s.count(decl) == 1
-    s = s.replace(decl, decl + "#ifdef __aarch64__\nstatic bool walk_whole(const char* input, struct context* ctxt);\n#endif\n", 1)
     s = s.replace(old, old + """
 #ifdef __aarch64__
-	// (not the first time for a path vchroot_expand has just asked about)
 	bool walk_again = false;
-	if (ctxt->walk_tried)
-		ctxt->walk_tried = false;
-	else if (!ctxt->unknown_component && walk_whole(input_path, ctxt))
-		return 0;
+	if (!ctxt->unknown_component)
+	{
+		if (walk_whole(input_path, ctxt))
+			return 0;
+		input_path = walk_ahead(input_path, ctxt);
+	}
 #endif
 """, 1)
-    old = "	while (next_component(input_path, &end))\n	{\n"
-    assert s.count(old) == 1
-    s = s.replace(old, old + """#ifdef __aarch64__
-		if (walk_again)
-		{
-			walk_again = false;
-			if (!ctxt->unknown_component && walk_whole(input_path, ctxt))
-				return 0;
-		}
-#endif
-""", 1)
-    old = "	bool follow;\n};\n"
-    assert s.count(old) == 1
-    s = s.replace(old, "	bool follow;\n	bool walk_tried;\n};\n", 1)
-    old = "	ctxt.unknown_component = false;\n"
-    assert s.count(old) == 1
-    s = s.replace(old, old + "	ctxt.walk_tried = false;\n", 1)
+    # (after a link has been resolved, what is left of the path the same way)
     import re
     m = re.findall(r"\n(\t+)rv = vchroot_run\(link, ctxt\);\n", s)
     assert len(m) == 1
     s = s.replace("\n" + m[0] + "rv = vchroot_run(link, ctxt);\n", "\n" + m[0] + "rv = vchroot_run(link, ctxt);\n#ifdef __aarch64__\n" + m[0] + "walk_again = true;\n#endif\n", 1)
+    old = "		input_path = end;\n		while (*input_path == '/')\n			input_path++;\n"
+    assert s.count(old) == 1
+    s = s.replace(old, old + """#ifdef __aarch64__
+		if (walk_again && *input_path && !ctxt->unknown_component)
+		{
+			walk_again = false;
+			if (walk_whole(input_path, ctxt))
+				return 0;
+			input_path = walk_ahead(input_path, ctxt);
+		}
+#endif
+""", 1)
     open(p, "w").write(s)
