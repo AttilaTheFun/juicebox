@@ -1181,12 +1181,34 @@ struct libkernel_functions
 
 static void not_canceled(int error) {}
 
-// (what the emulation looks up by name in "the libSystem": the thread starter for its own threads, applehost.c)
+// What the emulation looks up by name in "the libSystem" (dlsym): the thread starter for its own threads
+// (applehost.c), and its own libkqueue's entries under the names it has for a libSystem that is not Darling's. They
+// must be found: the emulation's other way to its libkqueue is a call through a declaration with "..." for
+// arguments, which on arm64 puts them on the stack, where libkqueue does not look (kevent64 got a count of changes
+// of whatever was in a register: "invalid argument", and launchd stopped at its first event).
 extern int applehost_pthread_create(void** thread, const void* attributes, void* (*function)(void*), void* argument);
+extern void __darling_sim_kqueue_impl(void), __darling_sim_kevent_impl(void), __darling_sim_kevent64_impl(void), __darling_sim_kqueue_close(void),
+	__darling_sim_kqueue_closed_fd(void), __darling_sim_kqueue_dup(void), __darling_sim_kqueue_atfork_child(void),
+	__darling_sim_kqueue_register_listen(void), __darling_sim_kqueue_socket_changed(void);
 
 static void* find(void* handle, const char* name)
 {
-	return strcmp(name, "pthread_create") == 0 ? (void*) applehost_pthread_create : NULL;
+	static const struct { const char* name; void* function; } known[] = {
+		{ "pthread_create", applehost_pthread_create },
+		{ "__darling_sim_kqueue_impl", __darling_sim_kqueue_impl },
+		{ "__darling_sim_kevent_impl", __darling_sim_kevent_impl },
+		{ "__darling_sim_kevent64_impl", __darling_sim_kevent64_impl },
+		{ "__darling_sim_kqueue_close", __darling_sim_kqueue_close },
+		{ "__darling_sim_kqueue_closed_fd", __darling_sim_kqueue_closed_fd },
+		{ "__darling_sim_kqueue_dup", __darling_sim_kqueue_dup },
+		{ "__darling_sim_kqueue_atfork_child", __darling_sim_kqueue_atfork_child },
+		{ "__darling_sim_kqueue_register_listen", __darling_sim_kqueue_register_listen },
+		{ "__darling_sim_kqueue_socket_changed", __darling_sim_kqueue_socket_changed },
+	};
+	for (size_t i = 0; i < sizeof(known) / sizeof(known[0]); i++)
+		if (strcmp(name, known[i].name) == 0)
+			return known[i].function;
+	return NULL;
 }
 
 // (the emulation's own memcmp, strlen and the rest go through a table that libplatform filled in)
