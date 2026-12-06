@@ -165,6 +165,7 @@ static uint32_t surface_connection;
 #define ROOT_MOUNT_FLAGS (0x4000u /* MNT_ROOTFS */ | 0x1000u /* MNT_LOCAL */)
 static bool audit_read(const char* name, uint8_t* info);
 static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_t room);
+static bool code_directory_hash(const char* path, uint8_t hash[32]);
 static uint32_t big32(const uint8_t* p);
 static void program_uuid(int pid, uint8_t* uuid);
 static uint32_t program_platform(int pid);
@@ -2641,23 +2642,11 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		if (args[1] == 5 && args[2] && (uint64_t) args[3] >= 20)
 		{
 			// (operation 5, the code directory's hash: 20 bytes of its SHA-256, or its SHA-1 for an old one)
-			static uint8_t directory[0x40000];
-			static char held;
 			char path[1024] = "";
 			const uint32_t* token = nr == 170 ? (const uint32_t*) args[4] : NULL;
 			int pid = args[0] ? (int) args[0] : token && token[5] ? (int) token[5] : (int) getpid();
-			long length = 0;
 			uint8_t hash[32];
-			while (__atomic_test_and_set(&held, __ATOMIC_ACQUIRE))
-				;
-			if (program_of(pid, path, sizeof(path)))
-				length = signature_blob(path, 0xfade0c02u, directory, sizeof(directory));
-			bool hashed = length >= 44 && (size_t) length <= sizeof(directory);
-			if (hashed && directory[37] == 1)
-				CC_SHA1(directory, (uint32_t) length, hash);
-			else if (hashed)
-				CC_SHA256(directory, (uint32_t) length, hash);
-			__atomic_clear(&held, __ATOMIC_RELEASE);
+			bool hashed = program_of(pid, path, sizeof(path)) && code_directory_hash(path, hash);
 			if (hashed)
 			{
 				memcpy((void*) args[2], hash, 20);
@@ -4460,6 +4449,24 @@ static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_
 	return found;
 }
 
+// The hash of a program's code directory, which names the program to the system (its first 20 bytes: of its SHA-256,
+// or its SHA-1 for an old one). False for a program with no signature.
+static bool code_directory_hash(const char* path, uint8_t hash[32])
+{
+	static uint8_t directory[0x40000];
+	static char held;
+	while (__atomic_test_and_set(&held, __ATOMIC_ACQUIRE))
+		;
+	long length = signature_blob(path, 0xfade0c02u, directory, sizeof(directory));
+	bool hashed = length >= 44 && (size_t) length <= sizeof(directory);
+	if (hashed && directory[37] == 1)
+		CC_SHA1(directory, (uint32_t) length, hash);
+	else if (hashed)
+		CC_SHA256(directory, (uint32_t) length, hash);
+	__atomic_clear(&held, __ATOMIC_RELEASE);
+	return hashed;
+}
+
 // The UUID of a process's program: of the arm64e part of its file, which is the one that runs here. (Apple's
 // programs carry a second part for newer processors, arm64e.x1; the emulation answered that one's, logd filed the
 // program's log strings under it, and `log show` then put together messages out of the wrong strings.) Left as it
@@ -4943,6 +4950,28 @@ static long exec_stack(uint64_t* sp, uint64_t program, const char* path)
 		added[n] = apple_strings[n];
 		n++;
 	}
+	// executable_cdhash: the hash of the program's code directory, as XNU says it and as csops does here. mldr's is
+	// random. dyld compares it with the one the shared cache recorded for each of the system's programs beside that
+	// program's loaders, made when the cache was built ("PrebuiltLoader not used because cdHash does not match"
+	// under DYLD_PRINT_LOADERS): with a hash that never matched, it worked out afresh at every start of every one of
+	// them which libraries to load and what to bind, looking on disk for each.
+	for (long i = 1; i < applec; i++)
+	{
+		uint8_t hash[32];
+		if (strncmp(apple[i], "executable_cdhash=", 18) != 0 || strlen(apple[i]) != 18 + 40)
+			continue;
+		// (a file /private/var/db/applehost-no-cdhash leaves mldr's: to measure with and without)
+		if (access("/private/var/db/applehost-no-cdhash", F_OK) != 0 && code_directory_hash(path, hash))
+		{
+			char* p = (char*) apple[i] + 18;
+			for (int k = 0; k < 20; k++)
+			{
+				*p++ = "0123456789abcdef"[hash[k] >> 4];
+				*p++ = "0123456789abcdef"[hash[k] & 15];
+			}
+		}
+	}
+
 	// built aside: this code is running on the very stack the vectors go to
 	long words = 2 + (argc + 1) + (envc + 1) + (applec + n + 1);
 	if (words > (long) (sizeof(exec_vectors) / sizeof(exec_vectors[0])))

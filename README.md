@@ -25,6 +25,11 @@ How a process is put together (`applehost.c` has the long version):
   `direct.bin` and runs as it did; bake it again to get it (`dscbake <root>/System/Volumes/Preboot/Cryptexes/OS/
   System/Library/dyld <root>/System/Library/dyld/baked`, keeping the `dyld` file that is there).
   `/private/var/db/applehost-no-direct` turns it off for the processes started while it exists.
+- **dyld uses the cache's loaders for the system's programs.** The cache holds, for each of the system's programs,
+  what dyld would work out at its start (which libraries, what to bind), under the hash of the program's code
+  directory. applehost gives each program its own hash (`executable_cdhash`, where the loader's was random), so
+  dyld takes them, as on a Mac. `DYLD_PRINT_LOADERS=1 /bin/ls` says which it used;
+  `/private/var/db/applehost-no-cdhash` gives the random one back, to compare.
 
 | File | What |
 |---|---|
