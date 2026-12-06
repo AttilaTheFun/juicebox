@@ -359,6 +359,21 @@ if '"/.resolve/"' not in s:
 
 """ + old)
     open(p, "w").write(s)
+# "/.nofollow/<path>" (macOS 26+ too) is <path> with no symbolic link followed in any part of it. Foundation's file
+# wrappers read a document package's files that way: Icon Composer's ictool, which actool runs for an app's .icon,
+# said 'The "icon.json" entry must be a regular file' (the open had failed with ENOENT) and Visor's app did not
+# build. The prefix is dropped here as well, and the rule with it: a link in the path is followed.
+s = open(p).read()
+if '"/.nofollow/"' not in s:
+    old = """	if (*input_path == '\\0')
+		return -LINUX_ENOENT;
+"""
+    assert s.count(old) == 1
+    s = s.replace(old, """	if (strncmp(input_path, "/.nofollow/", 11) == 0)
+		input_path += 10;
+
+""" + old)
+    open(p, "w").write(s)
 
 # dup2() of a descriptor onto itself answers that descriptor. Linux on arm64 has only dup3, which refuses the pair
 # (EINVAL); the emulation meant to catch that, but compared the negative result with the positive number, so the
