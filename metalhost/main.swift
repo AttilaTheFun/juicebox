@@ -140,9 +140,12 @@ var unknownFormats = Set<UInt>()
 // a later macOS may answer otherwise, and the host would then refuse every format or let a bad one through. So it
 // is asked two things it must get right before it is believed: the device has BGRA8Unorm (80) and has not 256. If
 // either is wrong, the table is left alone and a format is taken if it is one of those the host is known to make
-// (the ones the passes recorded so far use), which is said once.
+// (plain, compressed and depth formats that an Apple Paravirtual device has: checked against its table), which is
+// said once.
 let knownFormats: Set<UInt> = [1, 10, 11, 12, 13, 14, 20, 22, 23, 24, 25, 30, 31, 32, 33, 34, 53, 54, 55, 60, 62, 63, 64, 65, 70, 71, 72, 73, 74, 80, 81, 90,
-    91, 92, 93, 94, 103, 104, 105, 110, 112, 113, 114, 115, 123, 124, 125, 250, 252, 253, 260, 261, 550, 551, 552, 553, 554, 555]
+    91, 92, 93, 94, 103, 104, 105, 110, 112, 113, 114, 115, 123, 124, 125, 130, 131, 132, 133, 134, 135, 140, 141, 142, 143, 150, 151, 152, 153,
+    186, 187, 188, 189, 190, 192, 193, 194, 195, 196, 197, 198, 199, 200, 204, 205, 206, 207, 208, 210, 211, 212, 213, 214, 215, 216, 217, 218,
+    250, 252, 253, 260, 261, 550, 551, 552, 553, 554, 555]
 var formatTable: Bool?
 func has(_ device: MTLDevice, _ format: MTLPixelFormat) -> Bool {
     if format == .invalid { return false }
