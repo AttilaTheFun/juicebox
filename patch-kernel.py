@@ -653,7 +653,7 @@ if "a knote that is gone already was to be deleted" not in s:
 p = src + "/linux_premigration/vchroot_userspace.c"
 s = open(p).read()
 if "walk_whole" not in s:
-    old = "static int vchroot_run(const char* input_path, struct context* ctxt)\n{\n"
+    old = "int vchroot_expand(struct vchroot_expand_args* args)\n{\n"
     assert s.count(old) == 1
     s = s.replace(old, """#ifdef __aarch64__
 static bool walk_whole(const char* input, struct context* ctxt)
@@ -758,6 +758,9 @@ static bool walk_whole(const char* input, struct context* ctxt)
     # part at a time: Visor's C++ compiles ran at 50 to 70% system time.
     old = "	if (ctxt->symlink_depth > MAX_SYMLINK_DEPTH)\n		return -LINUX_ELOOP;\n"
     assert s.count(old) == 1
+    decl = "static int vchroot_run(const char* path, struct context* ctxt);\n"
+    assert s.count(decl) == 1
+    s = s.replace(decl, decl + "#ifdef __aarch64__\nstatic bool walk_whole(const char* input, struct context* ctxt);\n#endif\n", 1)
     s = s.replace(old, old + """
 #ifdef __aarch64__
 	// (not the first time for a path vchroot_expand has just asked about)
