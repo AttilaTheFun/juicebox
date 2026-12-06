@@ -216,6 +216,33 @@ char* strtok_r(char* s, const char* separators, char** rest)
 	return token;
 }
 
+void* memccpy(void* to, const void* from, int stop, size_t n)
+{
+	uint8_t* d = to;
+	for (const uint8_t* p = from; n--; p++)
+		if ((*d++ = *p) == (uint8_t) stop)
+			return d;
+	return NULL;
+}
+
+size_t strlcpy(char* to, const char* from, size_t room)
+{
+	size_t n = strlen(from);
+	if (room)
+	{
+		size_t copied = n < room - 1 ? n : room - 1;
+		memcpy(to, from, copied);
+		to[copied] = 0;
+	}
+	return n;
+}
+
+size_t strlcat(char* to, const char* from, size_t room)
+{
+	size_t have = strnlen(to, room);
+	return have == room ? have + strlen(from) : have + strlcpy(to + have, from, room - have);
+}
+
 int isspace(int c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
 
 unsigned long long strtoull(const char* s, char** end, int base)
@@ -653,30 +680,30 @@ int pthread_once(void* once, void (*routine)(void))
 
 // Keys: slots of the kernel side's TSD of a thread (applehost.c, kernel_identity: a block of 32 KB a thread, zero when
 // the thread starts, its slots at an offset of 224 bytes). The emulation's own slots are the first few; these start
-// at 64. A value has no destructor run for it at its thread's end: libkqueue's, the only caller's, are freed by it.
-static int keys = 64;
+// at 600 (Darling's own keys are below 512). A value has no destructor run for it at its thread's end: libkqueue's, the only caller's, are freed by it.
+static int keys = 600;
 
 int pthread_key_create(unsigned long* key, void (*destructor)(void*))
 {
 	int next = __atomic_fetch_add(&keys, 1, __ATOMIC_RELAXED);
-	if (next >= 512)
+	if (next >= 1024)
 		return 35; // EAGAIN
 	*key = next;
 	return 0;
 }
 
-static void* no_thread_values[512];
+static void* no_thread_values[1024];
 
 void* pthread_getspecific(unsigned long key)
 {
 	void** base = sys_thread_get_tsd_base();
-	return key < 512 ? (base ? base : no_thread_values)[key] : NULL;
+	return key < 1024 ? (base ? base : no_thread_values)[key] : NULL;
 }
 
 int pthread_setspecific(unsigned long key, const void* value)
 {
 	void** base = sys_thread_get_tsd_base();
-	if (key >= 512)
+	if (key >= 1024)
 		return 22; // EINVAL
 	(base ? base : no_thread_values)[key] = (void*) value;
 	return 0;
@@ -1039,6 +1066,29 @@ struct libkernel_functions
 
 static void not_canceled(int error) {}
 
+// (the emulation's own memcmp, strlen and the rest go through a table that libplatform filled in)
+static const struct
+{
+	unsigned long version;
+	void (*bzero)(void*, size_t);
+	void* (*memchr)(const void*, int, size_t);
+	int (*memcmp)(const void*, const void*, size_t);
+	void* (*memmove)(void*, const void*, size_t);
+	void* (*memccpy)(void*, const void*, int, size_t);
+	void* (*memset)(void*, int, size_t);
+	char* (*strchr)(const char*, int);
+	int (*strcmp)(const char*, const char*);
+	char* (*strcpy)(char*, const char*);
+	size_t (*strlcat)(char*, const char*, size_t);
+	size_t (*strlcpy)(char*, const char*, size_t);
+	size_t (*strlen)(const char*);
+	int (*strncmp)(const char*, const char*, size_t);
+	char* (*strncpy)(char*, const char*, size_t);
+	size_t (*strnlen)(const char*, size_t);
+	char* (*strstr)(const char*, const char*);
+} strings = { 1, bzero, memchr, memcmp, memmove, memccpy, memset, strchr, strcmp, strcpy, strlcat, strlcpy, strlen, strncmp, strncpy, strnlen, strstr };
+extern void __libkernel_platform_init(const void* strings);
+
 static const struct libkernel_functions functions = { .version = 2, .malloc = malloc, .free = free, .realloc = realloc,
 	.pthread_exit_if_canceled = not_canceled };
 
@@ -1056,6 +1106,7 @@ void applehost_start(uint64_t* sp)
 	apple++;
 	environment = envp;
 	lock_process = (int) linux_call(0, 0, 0, 0, 0, 0, LINUX_NR_getpid);
+	__libkernel_platform_init(&strings);
 	__libkernel_init(&functions, envp, apple, NULL);
 	_exit(main(argc, argv, envp, apple));
 }
