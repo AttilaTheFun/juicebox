@@ -141,6 +141,7 @@ struct thread_entry
 	uint64_t wq_self, wq_stack; // a workqueue thread: its pthread_t and stack, as it was first started with
 	const void* in_call; // the call it is in (its saved registers), for the dump of waiting threads
 	uint64_t host_stack; // where the emulation's own stack for this thread starts (it grows down); 0: none
+	uint64_t host_bottom; // ... and where that stack ends
 };
 
 static void patch_image_text(const struct mach_header_64* mh, uint64_t slide);
@@ -234,6 +235,7 @@ static inline void mirror_tsd(const struct thread_entry* t)
 		t->kernel_tsd[4] = apple[4];
 }
 #define THREADS 4096
+#define HOST_STACK_SIZE 0x80000ull // (the emulation's stack of a thread: see serve_call)
 static struct thread_entry threads[THREADS];
 static uint64_t zero_tsd[512]; // a thread's TSD before its libpthread sets one: reads answer zero
 
@@ -284,21 +286,68 @@ static void log_line(const char* format, ...)
 		linux_syscall(log_fd, (long) line, n, 0, 0, 0, 64 /* write */);
 }
 
+// The table of threads, by Linux thread ID. An entry is given back when its thread ends (thread_release, from
+// bsdthread_terminate) and is then a slot that was used (-1), which a search goes past and a new thread may take;
+// a thread that ended some other way (a workqueue thread that timed out in the emulation, a parent's threads in a
+// fork's child) is found out when the table has no room left (threads_sweep). Before, nothing was ever given back:
+// a process ended with "too many threads" at the 4097th thread of its life (tools/threads/own-stack.c).
+static void thread_release(struct thread_entry* t)
+{
+	t->native_tp = t->apple_tsd = t->wq_self = t->wq_stack = t->host_stack = t->host_bottom = 0;
+	t->kernel_tsd = NULL;
+	t->port = 0;
+	t->in_call = NULL;
+	__atomic_store_n(&t->tid, -1, __ATOMIC_SEQ_CST);
+}
+
+static int threads_sweep(long self)
+{
+	int freed = 0;
+	long pid = linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */);
+	for (unsigned i = 0; i < THREADS; i++)
+	{
+		long tid = threads[i].tid;
+		if (tid > 0 && tid != self && linux_syscall(pid, tid, 0, 0, 0, 0, 131 /* tgkill */) == -3 /* ESRCH */)
+		{
+			thread_release(&threads[i]);
+			freed++;
+		}
+	}
+	return freed;
+}
+
 static struct thread_entry* thread_entry(long tid, bool make)
 {
-	unsigned i = (unsigned) (((unsigned long) tid * 0x9E3779B97F4A7C15ul) >> 52);
-	for (unsigned n = 0; n < THREADS; n++, i = (i + 1) % THREADS)
+	for (int attempt = 0; attempt < 2; attempt++)
 	{
-		if (threads[i].tid == tid)
-			return &threads[i];
-		if (threads[i].tid == 0)
+		struct thread_entry* used = NULL;
+		unsigned i = (unsigned) (((unsigned long) tid * 0x9E3779B97F4A7C15ul) >> 52);
+		for (unsigned n = 0; n < THREADS; n++, i = (i + 1) % THREADS)
 		{
-			if (!make)
-				return NULL;
-			long expected = 0;
-			if (__atomic_compare_exchange_n(&threads[i].tid, &expected, tid, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+			if (threads[i].tid == tid)
 				return &threads[i];
+			if (threads[i].tid == -1 && !used)
+				used = &threads[i];
+			if (threads[i].tid == 0)
+			{
+				if (!make)
+					return NULL;
+				long expected = -1;
+				if (used && __atomic_compare_exchange_n(&used->tid, &expected, tid, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+					return used;
+				expected = 0;
+				if (__atomic_compare_exchange_n(&threads[i].tid, &expected, tid, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+					return &threads[i];
+			}
 		}
+		if (!make)
+			return NULL;
+		long expected = -1;
+		if (used && __atomic_compare_exchange_n(&used->tid, &expected, tid, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+			return used;
+		// no room: the threads that are gone without a word
+		if (attempt || !threads_sweep(tid))
+			break;
 	}
 	return NULL;
 }
@@ -1529,7 +1578,20 @@ static void thread_adopt_hook(void* thread, int how)
 	// (from mldr's darling_thread_entry, on the Linux thread's own stack: what is below here is free once that
 	// function has gone to the thread's Apple stack, and stays so. See serve_call.)
 	if (base)
+	{
 		t->host_stack = ((uint64_t) __builtin_frame_address(0) - 0x1000) & ~15ull;
+		// where it ends: the start of the mapping it is in (glibc's stack above its guard page), which Linux says
+		// without the text of /proc/self/maps being read (PROCMAP_QUERY, Linux 6.11). Failing that, a guess that
+		// is inside it: the thread's own start took less than 64 KB of its 512.
+		struct { uint64_t size, flags, address, start, end, vma_flags, page_size, offset, inode; uint32_t major, minor, name_size, build_size;
+			uint64_t name, build; } query = { .size = 104, .address = t->host_stack };
+		long maps = linux_syscall(-100, (long) "/proc/self/maps", 0 /* O_RDONLY */ | 02000000 /* O_CLOEXEC */, 0, 0, 0, 56 /* openat */);
+		long r = maps >= 0 ? linux_syscall(maps, 0xC0686611 /* PROCMAP_QUERY */, (long) &query, 0, 0, 0, 29 /* ioctl */) : -1;
+		if (maps >= 0)
+			linux_syscall(maps, 0, 0, 0, 0, 0, 57 /* close */);
+		t->host_bottom = r == 0 && query.start < t->host_stack && t->host_stack - query.start <= 16 * HOST_STACK_SIZE ? query.start
+			: t->host_stack - (HOST_STACK_SIZE - 0x10000);
+	}
 }
 
 static struct thread_entry* adopt(uint64_t self, uint64_t apple_tsd)
@@ -2012,6 +2074,10 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		LOG("applehost[%d]: bsd %ld (%ld, 0x%lx, 0x%lx): a reboot, or process 1 is ended, from 0x%llx\n", trace_pid, nr, args[0], args[1], args[2], mc->pc - 4);
 	if (verbose && nr == 37 && ((int) args[0] <= 1 || (int) args[1] == 15) && (int) args[1] != 0)
 		LOG("applehost[%d]: kill(%d, %d) from 0x%llx\n", trace_pid, (int) args[0], (int) args[1], mc->pc - 4);
+	// bsdthread_terminate: the thread's last call, which does not come back. Its entry is another thread's to take
+	// from here on (the emulation ends the thread on the stack it is on, with the thread register it has).
+	if (nr == 361)
+		thread_release(t);
 	if (verbose && (nr == SYS_munmap || nr == 361) && (uint64_t) args[0] >= KERNEL_SIDE)
 		LOG("applehost[%d]: bsd %ld frees 0x%lx + 0x%lx (kernel-side addresses)%s\n", trace_pid, nr, args[0], args[1], nr == 361 ? ": a thread ends" : "");
 	if (watch_pattern[0])
@@ -3138,6 +3204,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			child->apple_tsd = t->apple_tsd;
 			child->kernel_tsd = t->kernel_tsd;
 			child->host_stack = t->host_stack;
+			child->host_bottom = t->host_bottom;
 			mc->x[1] = 1;
 		}
 		else if (ret > 0)
@@ -3263,7 +3330,7 @@ __attribute__((used, noinline)) static void serve(struct linux_mcontext* mc, voi
 		uint64_t tp = get_tp();
 		for (unsigned i = 0; i < THREADS && !t; i++)
 		{
-			if (threads[i].tid && threads[i].apple_tsd == tp && tp)
+			if (threads[i].tid > 0 && threads[i].apple_tsd == tp && tp)
 			{
 				struct thread_entry* child = thread_entry(tid, true);
 				if (child)
@@ -3272,6 +3339,7 @@ __attribute__((used, noinline)) static void serve(struct linux_mcontext* mc, voi
 					child->apple_tsd = threads[i].apple_tsd;
 					child->kernel_tsd = threads[i].kernel_tsd;
 					child->host_stack = threads[i].host_stack;
+					child->host_bottom = threads[i].host_bottom;
 					t = child;
 					static int said;
 					if (__atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) < 4)
@@ -3318,7 +3386,7 @@ __attribute__((used, noinline)) static void serve(struct linux_mcontext* mc, voi
 			program[n > 0 ? n : 1] = 0;
 			int known = 0;
 			for (unsigned i = 0; i < THREADS; i++)
-				known += threads[i].tid != 0;
+				known += threads[i].tid > 0;
 			last_words("process %ld (parent %ld; %s): a system call (%d) from a thread applehost does not know (Linux thread %ld; %d known; thread register 0x%llx), pc 0x%llx lr 0x%llx: the process is ended\n",
 				linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */), linux_syscall(0, 0, 0, 0, 0, 0, 173 /* getppid */), program, (int) mc->x[16], tid, known,
 				(unsigned long long) get_tp(), (unsigned long long) mc->pc, (unsigned long long) (mc->x[30] & 0x0000ffffffffffffull));
@@ -3541,7 +3609,6 @@ __attribute__((used, noinline)) static void serve(struct linux_mcontext* mc, voi
 // starts on its Apple stack, gets one mapped for it. (Without one, a thread applehost has not met: as before.)
 // A call made while the thread is already on that stack (a signal's handler that ran over a call in progress, and
 // makes calls of its own) goes on below where it is.
-#define HOST_STACK_SIZE 0x80000ull
 
 __attribute__((naked, noinline)) static void serve_on(struct linux_mcontext* mc, void* uc, long tid, struct thread_entry* t, uint64_t stack)
 {
@@ -3559,7 +3626,7 @@ static void serve_call(struct linux_mcontext* mc, void* uc)
 	long tid = linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid);
 	struct thread_entry* t = thread_entry(tid, false);
 	const uint64_t stack = t ? t->host_stack : 0, here = (uint64_t) __builtin_frame_address(0);
-	if (stack && !(here <= stack && here > stack - HOST_STACK_SIZE))
+	if (stack && !(here <= stack && here > t->host_bottom))
 		serve_on(mc, uc, tid, t, stack);
 	else
 		serve(mc, uc, tid, t);
@@ -3643,7 +3710,7 @@ static void backtrace_of_call(long nr, const struct linux_mcontext* mc)
 		for (unsigned i = 0; i < THREADS; i++)
 		{
 			const struct linux_mcontext* other = threads[i].in_call;
-			if (!threads[i].tid || !other || other == mc)
+			if (threads[i].tid <= 0 || !other || other == mc)
 				continue;
 			// (a thread that ended inside its last call left its entry behind, and its stack is gone)
 			if (linux_syscall(linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */), threads[i].tid, 0, 0, 0, 0, 131 /* tgkill */) != 0)
@@ -5075,6 +5142,7 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 		{
 			mprotect(stack, 0x4000, PROT_NONE);
 			t->host_stack = (uint64_t) stack + HOST_STACK_SIZE + 0x4000;
+			t->host_bottom = (uint64_t) stack + 0x4000;
 		}
 	}
 	*kernel->thread_adopt = thread_adopt_hook;
