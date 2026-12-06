@@ -538,17 +538,53 @@ void __clear_cache(void* from, void* to)
 	__asm__ volatile("isb");
 }
 
-// A thread-local variable's address. The only ones are the text buffers of libkqueue's debugging dumps, which are
-// never written unless KQUEUE_DEBUG is set (getenv below says it never is): one area for all threads will do.
-// (called with the variable's descriptor in x0; may change x0, x16 and x17 only)
-static char thread_locals[0x8000] __attribute__((used));
+// A thread-local variable's address: libkqueue keeps the events it reads from Linux, and the text of its debugging
+// dumps, in such variables. They live in the kernel side's block of the thread (applehost.c, kernel_identity: 32 KB,
+// zero when the thread starts, its TSD 224 bytes in), 16 KB in; a thread with no block yet has the first thread's.
+// (called with the variable's descriptor in x0, whose third word is the variable's offset; may change x0, x16 and
+// x17 only: every other register, the vector registers a caller may hold arguments in with them, is kept)
+extern void* sys_thread_get_tsd_base(void);
+static char no_thread_locals[0x2000];
+
+char* thread_local_area(void)
+{
+	char* base = sys_thread_get_tsd_base();
+	return base ? base - 224 + 0x4000 : no_thread_locals;
+}
+
 __asm__(".globl __tlv_bootstrap\n"
 	".p2align 2\n"
 	"__tlv_bootstrap:\n"
+	"	stp x29, x30, [sp, #-288]!\n"
+	"	mov x29, sp\n"
+	"	stp x0, x1, [sp, #16]\n"
+	"	stp x2, x3, [sp, #32]\n"
+	"	stp x4, x5, [sp, #48]\n"
+	"	stp x6, x7, [sp, #64]\n"
+	"	stp x8, x9, [sp, #80]\n"
+	"	stp x10, x11, [sp, #96]\n"
+	"	stp x12, x13, [sp, #112]\n"
+	"	stp x14, x15, [sp, #128]\n"
+	"	stp q0, q1, [sp, #144]\n"
+	"	stp q2, q3, [sp, #176]\n"
+	"	stp q4, q5, [sp, #208]\n"
+	"	stp q6, q7, [sp, #240]\n"
+	"	bl _thread_local_area\n"
+	"	mov x17, x0\n"
+	"	ldp q6, q7, [sp, #240]\n"
+	"	ldp q4, q5, [sp, #208]\n"
+	"	ldp q2, q3, [sp, #176]\n"
+	"	ldp q0, q1, [sp, #144]\n"
+	"	ldp x14, x15, [sp, #128]\n"
+	"	ldp x12, x13, [sp, #112]\n"
+	"	ldp x10, x11, [sp, #96]\n"
+	"	ldp x8, x9, [sp, #80]\n"
+	"	ldp x6, x7, [sp, #64]\n"
+	"	ldp x4, x5, [sp, #48]\n"
+	"	ldp x2, x3, [sp, #32]\n"
+	"	ldp x0, x1, [sp, #16]\n"
+	"	ldp x29, x30, [sp], #288\n"
 	"	ldr x16, [x0, #16]\n"
-	"	adrp x17, _thread_locals@PAGE\n"
-	"	add x17, x17, _thread_locals@PAGEOFF\n"
-	"	and x16, x16, #0x7fff\n"
 	"	add x0, x17, x16\n"
 	"	ret\n");
 
