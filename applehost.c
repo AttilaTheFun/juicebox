@@ -1527,7 +1527,7 @@ static void thread_adopt_hook(void* thread, int how)
 	t->wq_self = t->wq_stack = 0;
 	t->kernel_tsd = kernel_identity(self);
 	// (from mldr's darling_thread_entry, on the Linux thread's own stack: what is below here is free once that
-	// function has gone to the thread's Apple stack, and stays so. See enter.)
+	// function has gone to the thread's Apple stack, and stays so. See serve_call.)
 	if (base)
 		t->host_stack = ((uint64_t) __builtin_frame_address(0) - 0x1000) & ~15ull;
 }
@@ -3554,7 +3554,7 @@ __attribute__((naked, noinline)) static void serve_on(struct linux_mcontext* mc,
 		"ret\n");
 }
 
-static void enter(struct linux_mcontext* mc, void* uc)
+static void serve_call(struct linux_mcontext* mc, void* uc)
 {
 	long tid = linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid);
 	struct thread_entry* t = thread_entry(tid, false);
@@ -3567,7 +3567,7 @@ static void enter(struct linux_mcontext* mc, void* uc)
 
 static void sigsys(int sig, void* info, void* uc)
 {
-	enter(MCONTEXT(uc), uc);
+	serve_call(MCONTEXT(uc), uc);
 }
 
 // The calls a stub of Apple's libsystem_kernel makes without the trap (dscbake.c: its svc is a branch to code that
@@ -3597,7 +3597,7 @@ __attribute__((used)) static long direct_call(struct linux_mcontext* mc)
 	const uint64_t nr = mc->x[16];
 	if (!direct_on || nr >= 576 || !(direct_calls[nr >> 6] >> (nr & 63) & 1))
 		return 1;
-	enter(mc, NULL);
+	serve_call(mc, NULL);
 	return 0;
 }
 
@@ -5069,7 +5069,7 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	t->apple_tsd = (uint64_t) zero_tsd;
 	t->kernel_tsd = (uint64_t*) (self + darling_tsd_offset);
 	{
-		// the first thread's stack for the emulation (see enter), above a page that stops a run past its end
+		// the first thread's stack for the emulation (see serve_call), above a page that stops a run past its end
 		char* stack = mmap((void*) 0x4e0000000000ull, HOST_STACK_SIZE + 0x4000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
 		if (stack != MAP_FAILED)
 		{

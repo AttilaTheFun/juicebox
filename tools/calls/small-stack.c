@@ -2,7 +2,7 @@
 // the kernel serves a call on its own stack, so this just works. In the container the emulation served it on the
 // caller's stack and took 29 to 38 KB of it (depth.c): such a thread wrote past the end of its stack, into its
 // guard page (a crash) or, where another thread's memory lay below, into that. Now the emulation has a stack of
-// its own for each thread (applehost.c, enter). Run with the calls direct and trapped
+// its own for each thread (applehost.c, serve_call). Run with the calls direct and trapped
 // (/private/var/db/applehost-no-direct): xcrun clang -O1 -o small-stack small-stack.c && ./small-stack
 // Exit status 0, and "8 threads, ... calls each, all answers right".
 #include <errno.h>
