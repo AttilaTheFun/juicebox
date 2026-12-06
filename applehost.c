@@ -3443,11 +3443,14 @@ __attribute__((used, noinline)) static void serve(struct linux_mcontext* mc, voi
 		linux_syscall(1, 0, 0, 0, 0, 0, 94); // exit_group
 	}
 	set_tp(t->native_tp);
-	// (Not for a thread's last call, bsdthread_terminate: a joinable thread wakes its joiner just before it, and the
-	// joiner, which on a Mac is then held until the thread is gone, here is not and may already have unmapped the
-	// thread's pthread_t, its TSD with it. Read then, clang died of signal 11 with nothing said, one compile in a few
-	// hundred when several ran side by side: its compiler thread, joined by the main one.)
-	if ((int) mc->x[16] != 361)
+	// The thread's QoS, which the emulation reads from "its TSD", copied from Apple's: only for the one call that
+	// reads it, workq_kernreturn (a workqueue thread as it parks). Not at every call: a thread that is ending still
+	// makes calls after it has said so (the unlock of libpthread's list of threads, which may wake a waiter:
+	// ulock_wake; then bsdthread_terminate), and a joiner that came by in between has unmapped the thread's
+	// pthread_t by then, its TSD with it. A kernel does not read a thread's memory to serve those; read here, a
+	// process died of signal 11 with nothing said: clang, one compile in a few hundred (bsdthread_terminate, left
+	// out first), and tools/threads/churn.c two runs in six once starting a thread got quicker (ulock_wake).
+	if ((int) mc->x[16] == 368)
 		mirror_tsd(t);
 	if (verbose && !trace_terse)
 	{
