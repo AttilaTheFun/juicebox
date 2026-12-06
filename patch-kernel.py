@@ -1043,3 +1043,60 @@ if "thread_exit" not in s and "__darling_applehost_interface" in s:
     assert old in s
     s = s.replace(old, old + "extern void sigexc_thread_exit(void);\n", 1)
     open(p, "w").write(s)
+
+# Two things the kernel side's own libraries ask Linux at every turn, answered without a call (arm64).
+# - The CPU number. Darling's malloc and libdispatch ask for it on their hot paths (_os_cpu_number, an inline that
+#   calls getcpu): 217 calls while a process's libraries start. Linux keeps it in the thread's rseq area, which glibc
+#   registers for every thread at a fixed distance from the thread pointer; mldr says the distance in the commpage
+#   (install.sh), and getcpu reads the number there. (On x86 the same inline reads RDTSCP.)
+# - The clock. The kernel side's mach_absolute_time was a clock_gettime call (the emulation has no vDSO): 189 calls
+#   in the same stretch. Where the commpage says Apple's code may read the counter itself (install.sh, "user
+#   timebase"), the kernel side does the same sum the other way: counter plus offset is Apple's ticks, and a tick is
+#   125/3 ns of Linux's CLOCK_MONOTONIC.
+p = src + "/common/base.c"
+s = open(p).read()
+if "rseq" not in s:
+    old = "	return linux_syscall(a1, a2, a3, a4, a5, a6, nr);\n}"
+    assert s.count(old) == 1
+    s = s.replace(old, """#if defined(__aarch64__)
+	// getcpu from the thread's rseq area (mldr: its distance from the thread pointer, and a mark, in the commpage)
+	if (nr == __NR_getcpu && a1 && *(const unsigned long*) 0xFFFFFCFE8ul == 0x7273657120757063ul)
+	{
+		unsigned long tp;
+		__asm__ volatile("mrs %0, tpidr_el0" : "=r"(tp));
+		const int cpu = *(const int*) (tp + *(const long*) 0xFFFFFCFE0ul + 4); // struct rseq: cpu_id
+		if (cpu >= 0)
+		{
+			*(unsigned int*) a1 = (unsigned int) cpu;
+			if (a2)
+				*(unsigned int*) a2 = 0;
+			return 0;
+		}
+	}
+#endif
+	return linux_syscall(a1, a2, a3, a4, a5, a6, nr);
+}""", 1)
+    open(p, "w").write(s)
+p = src + "/other/mach/lkm.c"
+s = open(p).read()
+if "cntvct_el0" not in s:
+    old = """	struct timespec ts;
+	uint64_t out;
+	
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+"""
+    assert s.count(old) == 1
+    s = s.replace(old, """#if defined(__aarch64__)
+	// (the commpage's user timebase: the counter plus its offset is the time in Apple's ticks)
+	if (*(const volatile unsigned char*) 0xFFFFFC090ul == 1)
+	{
+		uint64_t counter;
+		// (two statements: in a Mach-O assembler ';' begins a comment, and "isb; mrs" was an isb alone, the counter
+		// never read, the clock a constant, and every timer of every daemon due at once)
+		__asm__ volatile("isb" : : : "memory");
+		__asm__ volatile("mrs %0, cntvct_el0" : "=r"(counter));
+		return (uint64_t) ((unsigned __int128) (counter + *(const volatile uint64_t*) 0xFFFFFC088ul) * 125 / 3);
+	}
+#endif
+""" + old, 1)
+    open(p, "w").write(s)

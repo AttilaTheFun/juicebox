@@ -143,6 +143,7 @@ struct thread_entry
 	const void* in_call; // the call it is in (its saved registers), for the dump of waiting threads
 	uint64_t host_stack; // where the emulation's own stack for this thread starts (it grows down); 0: none
 	uint64_t host_bottom; // ... and where that stack ends
+	long pid; // the process's ID as this thread first asked (0: not yet). A fork's child is a new thread: asks anew
 };
 
 static void patch_image_text(const struct mach_header_64* mh, uint64_t slide);
@@ -295,6 +296,7 @@ static void log_line(const char* format, ...)
 static void thread_release(struct thread_entry* t)
 {
 	t->native_tp = t->apple_tsd = t->wq_self = t->wq_stack = t->host_stack = t->host_bottom = 0;
+	t->pid = 0;
 	t->kernel_tsd = NULL;
 	t->port = 0;
 	t->in_call = NULL;
@@ -2001,7 +2003,10 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 	long args[9];
 	memcpy(args, &mc->x[0], 9 * sizeof(long));
 	// (asked every time: a process launchd forks is no process 1)
-	bool process_one = linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */) == 1;
+	// (asked of Linux once a thread, not at every call: 400 of the 6,700 Linux calls of a process's start)
+	if (!t->pid)
+		t->pid = linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */);
+	bool process_one = t->pid == 1;
 	if (process_one && nr != 2 && nr != 66 && nr != 244)
 		reap_orphans();
 	if (process_one && (nr == 2 || nr == 66))
@@ -3271,6 +3276,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			t->wq_stack = kept.wq_stack;
 			t->host_stack = kept.host_stack;
 			t->host_bottom = kept.host_bottom;
+			t->pid = kept.pid;
 			break;
 		}
 		ret = bsd(nr, args);
@@ -3437,11 +3443,14 @@ __attribute__((used, noinline)) static void serve(struct linux_mcontext* mc, voi
 		linux_syscall(1, 0, 0, 0, 0, 0, 94); // exit_group
 	}
 	set_tp(t->native_tp);
-	// (Not for a thread's last call, bsdthread_terminate: a joinable thread wakes its joiner just before it, and the
-	// joiner, which on a Mac is then held until the thread is gone, here is not and may already have unmapped the
-	// thread's pthread_t, its TSD with it. Read then, clang died of signal 11 with nothing said, one compile in a few
-	// hundred when several ran side by side: its compiler thread, joined by the main one.)
-	if ((int) mc->x[16] != 361)
+	// The thread's QoS, which the emulation reads from "its TSD", copied from Apple's: only for the one call that
+	// reads it, workq_kernreturn (a workqueue thread as it parks). Not at every call: a thread that is ending still
+	// makes calls after it has said so (the unlock of libpthread's list of threads, which may wake a waiter:
+	// ulock_wake; then bsdthread_terminate), and a joiner that came by in between has unmapped the thread's
+	// pthread_t by then, its TSD with it. A kernel does not read a thread's memory to serve those; read here, a
+	// process died of signal 11 with nothing said: clang, one compile in a few hundred (bsdthread_terminate, left
+	// out first), and tools/threads/churn.c two runs in six once starting a thread got quicker (ulock_wake).
+	if ((int) mc->x[16] == 368)
 		mirror_tsd(t);
 	if (verbose && !trace_terse)
 	{
@@ -4596,6 +4605,11 @@ static bool map_cache(void)
 	text[n] = 0;
 	uint64_t dynamic = 0, dynamic_size = 0;
 	int mapped = 0;
+	// (the files are opened from their directory by Linux itself: through the emulation each open was a walk of its
+	// path as well, five Linux calls a mapping for a hundred mappings at every process's start; now three)
+	int directory = open(BAKED, O_RDONLY | O_DIRECTORY);
+	if (directory < 0)
+		return false;
 	for (const char* line = text; *line;)
 	{
 		const char* end = strchr(line, '\n');
@@ -4603,24 +4617,26 @@ static bool map_cache(void)
 			end = line + strlen(line);
 		if (strncmp(line, "map ", 4) == 0)
 		{
-			char path[256] = BAKED "/";
+			char path[256];
 			const char* p = line + 4;
-			size_t len = strlen(path);
+			size_t len = 0;
 			while (*p != ' ' && len < sizeof(path) - 1)
 				path[len++] = *p++;
 			path[len] = 0;
 			uint64_t offset = hex(&p), address = hex(&p), size = hex(&p), init = hex(&p);
-			int file = open(path, O_RDONLY);
+			long file = linux_syscall(directory, (long) path, 0 /* O_RDONLY */ | 02000000 /* O_CLOEXEC */, 0, 0, 0, 56 /* openat */);
 			if (file < 0)
 			{
-				LOG("applehost: cannot open %s\n", path);
+				LOG("applehost: cannot open " BAKED "/%s\n", path);
+				close(directory);
 				return false;
 			}
-			void* at = mmap((void*) address, size, (int) init & 7, MAP_FIXED | MAP_PRIVATE, file, offset);
-			close(file);
+			void* at = mmap((void*) address, size, (int) init & 7, MAP_FIXED | MAP_PRIVATE, (int) file, offset);
+			linux_syscall(file, 0, 0, 0, 0, 0, 57 /* close */);
 			if (at != (void*) address)
 			{
-				LOG("applehost: cannot map %s at 0x%llx\n", path, address);
+				LOG("applehost: cannot map " BAKED "/%s at 0x%llx\n", path, address);
+				close(directory);
 				return false;
 			}
 			mapped++;
@@ -4662,6 +4678,7 @@ static bool map_cache(void)
 		}
 		line = *end ? end + 1 : end;
 	}
+	close(directory);
 	if (!cache_base || !mapped)
 		return false;
 	// the cache's dynamic data, which the first dyld of a Mac writes for the others: which file the cache is
