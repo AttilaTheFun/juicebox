@@ -1064,6 +1064,8 @@ __asm__(".globl start\n"
 	".p2align 2\n"
 	"start:\n"
 	"	mov x0, sp\n"
+	"	and x16, x0, #0xfffffffffffffff0\n" // (the stack as mldr leaves it is not aligned for a call)
+	"	mov sp, x16\n"
 	"	mov x29, #0\n"
 	"	mov x30, #0\n"
 	"	b _applehost_start\n");
