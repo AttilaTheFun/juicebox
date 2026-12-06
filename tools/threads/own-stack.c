@@ -6,6 +6,8 @@
 // joiner that wrote over the stack at once wrote over a call in progress, and the process died with a bus error
 // or a segmentation fault, now and then (the first version of ../calls/depth.c, one run in a few). Since the
 // emulation has its own stack (applehost.c, serve_call) only the call's arrival touches the thread's stack.
+// It also makes 10,000 threads in all, where a process was ended at its 4097th ("too many threads": applehost's
+// table of threads gave no entry back).
 // xcrun clang -O1 -o own-stack own-stack.c && ./own-stack    (exit status 0, "... all joined")
 #include <pthread.h>
 #include <stdio.h>
@@ -39,7 +41,7 @@ static int run(unsigned char* stack, long round)
 
 int main(int argc, char** argv)
 {
-	int rounds = 3000, bad = 0;
+	int rounds = 5000, bad = 0; // (twice that many threads in all: more than applehost's table of 4096 held in a process's life)
 	unsigned char* stack = mmap(0, kStack, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
 	for (long round = 0; round < rounds; round++)
 	{
