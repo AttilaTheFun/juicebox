@@ -187,6 +187,29 @@ if "#include <time.h>" not in s:
     s = "#include <time.h>\n" + s
 open(p, "w").write(s)
 PY
+# mldr: where each thread's rseq area is, for the kernel side's getcpu (patch-kernel.py). glibc registers one for every
+# thread, at __rseq_offset from the thread pointer; Linux keeps the CPU the thread runs on in it. In a corner of the
+# commpage nothing of Apple's reads (0xFE0, with a mark beside it).
+grep -q "rseq" "$D/src/startup/mldr/commpage.c" || python3 - "$D/src/startup/mldr/commpage.c" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = "		// the read-only commpage: the same fields at the same offsets"
+assert s.count(old) == 1
+s = s.replace(old, """		{
+			extern const ptrdiff_t __rseq_offset;
+			extern const unsigned int __rseq_size;
+			if (__rseq_size >= 20)
+			{
+				*(int64_t*)CGET(_COMM_PAGE_START_ADDRESS + 0xFE0) = __rseq_offset;
+				*(uint64_t*)CGET(_COMM_PAGE_START_ADDRESS + 0xFE8) = 0x7273657120757063ull; // "cpu qesr"
+			}
+		}
+""" + old, 1)
+if "#include <stddef.h>" not in s:
+    s = "#include <stddef.h>\n" + s
+open(p, "w").write(s)
+PY
 # darling (the launcher): a prefix over another root (DARLING_LOWER_PATH) starts empty. Darling's own skeleton (a real
 # /var, its passwd and group files) would lie over Apple's files: /var is a link to private/var there.
 grep -q "a prefix over another root" "$D/src/startup/darling.c" || python3 - "$D/src/startup/darling.c" <<'PY'
