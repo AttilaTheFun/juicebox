@@ -2074,10 +2074,6 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		LOG("applehost[%d]: bsd %ld (%ld, 0x%lx, 0x%lx): a reboot, or process 1 is ended, from 0x%llx\n", trace_pid, nr, args[0], args[1], args[2], mc->pc - 4);
 	if (verbose && nr == 37 && ((int) args[0] <= 1 || (int) args[1] == 15) && (int) args[1] != 0)
 		LOG("applehost[%d]: kill(%d, %d) from 0x%llx\n", trace_pid, (int) args[0], (int) args[1], mc->pc - 4);
-	// bsdthread_terminate: the thread's last call, which does not come back. Its entry is another thread's to take
-	// from here on (the emulation ends the thread on the stack it is on, with the thread register it has).
-	if (nr == 361)
-		thread_release(t);
 	if (verbose && (nr == SYS_munmap || nr == 361) && (uint64_t) args[0] >= KERNEL_SIDE)
 		LOG("applehost[%d]: bsd %ld frees 0x%lx + 0x%lx (kernel-side addresses)%s\n", trace_pid, nr, args[0], args[1], nr == 361 ? ": a thread ends" : "");
 	if (watch_pattern[0])
@@ -3228,6 +3224,29 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			uint64_t before = mach_absolute_time();
 			ret = bsd(nr, args);
 			LOG("applehost:   cvwait of %ld s %ld ns took %llu ns\n", args[6], args[7], (unsigned long long) (mach_absolute_time() - before));
+			break;
+		}
+		if (nr == 361)
+		{
+			// bsdthread_terminate, the thread's last call, which does not come back: its entry is given back as the
+			// very last thing before it, and nothing here reads the entry after (another thread may have it by
+			// then; the emulation ends this one on the stack it is on, with the thread register it has). Should
+			// the call come back all the same (refused: libpthread then stops the process), the thread has its
+			// entry again if no other took it, and is ended here if one did.
+			const struct thread_entry kept = *t;
+			thread_release(t);
+			ret = bsd(nr, args);
+			long expected = -1;
+			if (!__atomic_compare_exchange_n(&t->tid, &expected, kept.tid, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+				linux_syscall(0, 0, 0, 0, 0, 0, 93 /* exit: this thread */);
+			t->native_tp = kept.native_tp;
+			t->apple_tsd = kept.apple_tsd;
+			t->kernel_tsd = kept.kernel_tsd;
+			t->port = kept.port;
+			t->wq_self = kept.wq_self;
+			t->wq_stack = kept.wq_stack;
+			t->host_stack = kept.host_stack;
+			t->host_bottom = kept.host_bottom;
 			break;
 		}
 		ret = bsd(nr, args);
