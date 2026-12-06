@@ -5040,6 +5040,14 @@ __attribute__((noreturn, naked)) static void enter(uint64_t entry, uint64_t* sta
 
 int main(int argc, const char** argv, const char** envp, const char** apple)
 {
+#ifdef APPLEHOST_ONE_IMAGE
+	// No libpthread of Darling's has made the first thread's TSD: its block is one of this program's, laid out as
+	// the other threads' are, before the first call of the emulation that fails (errno is in it).
+	static uint64_t first_block[KERNEL_TSD_SIZE / 8];
+	kernel = __darling_applehost_interface();
+	darling_tsd_offset = 224;
+	uint64_t* first_tsd = kernel_identity(0, (uint64_t) first_block);
+#endif
 	for (const char** e = envp; *e; e++)
 		if (strncmp(*e, "APPLEHOST_VERBOSE=", 18) == 0)
 			verbose = true;
@@ -5136,11 +5144,7 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	kernel = __darling_applehost_interface();
 	audit_start();
 	*kernel->apple_userland = true;
-#ifdef APPLEHOST_ONE_IMAGE
-	// (no libpthread of Darling's: the first thread's block is one of this program's, laid out as the others are)
-	static uint64_t first_block[KERNEL_TSD_SIZE / 8];
-	darling_tsd_offset = 224;
-#else
+#ifndef APPLEHOST_ONE_IMAGE
 	// Darling's libpthread's TSD, in its thread structure
 	// (slot 0 of a thread's TSD holds its pthread_self)
 	extern void* pthread_self(void);
@@ -5235,7 +5239,7 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	t->native_tp = get_tp();
 	t->apple_tsd = (uint64_t) zero_tsd;
 #ifdef APPLEHOST_ONE_IMAGE
-	t->kernel_tsd = kernel_identity(0, (uint64_t) first_block);
+	t->kernel_tsd = first_tsd;
 #else
 	t->kernel_tsd = (uint64_t*) (self + darling_tsd_offset);
 #endif
