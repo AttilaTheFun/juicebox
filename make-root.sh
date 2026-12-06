@@ -21,7 +21,7 @@ command -v apfs-fuse > /dev/null || {
 	[ -d apfs-fuse ] || git clone -q --recursive https://github.com/sgan81/apfs-fuse.git
 	(mkdir -p apfs-fuse/build && cd apfs-fuse/build && cmake .. -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ > /dev/null && ninja > /dev/null && install -m755 apfs-fuse /usr/local/bin/)
 }
-command -v dscbake > /dev/null || clang -O2 -Wall -o /usr/local/bin/dscbake "$HERE/dscbake.c"
+clang -O2 -Wall -o /usr/local/bin/dscbake "$HERE/dscbake.c" # (always: an older one bakes an older cache)
 
 # the restore image (Apple's CDN), its dyld cache (the system cryptex) and its system volume
 URL=$(ipsw download ipsw --device $DEVICE --build "$BUILD" --urls | tail -1)
