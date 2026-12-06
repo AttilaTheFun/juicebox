@@ -855,3 +855,156 @@ static const char* walk_ahead(const char* input, struct context* ctxt)
 #endif
 """, 1)
     open(p, "w").write(s)
+
+# A name that is not there is not looked for twice. For a missing name the walk lists the whole directory, since the
+# name may be there in another case (APFS does not tell cases apart, Linux's file systems do): an open, a getdents
+# for every hundred names and a close, for every header a compiler does not find in an include directory and every
+# library dyld does not find beside the others. A stat of a missing file took 4 us where a Mac takes 0.3, and Swift's
+# compiler spent a ninth of an optimized compile in getdents. The first such listing of a directory now keeps a hash
+# of every name in it (folded as the comparison folds: ASCII case), with the directory's identity and change time;
+# while those still hold, a name whose hash is not among them is not there, for one stat of the directory. Kept per
+# process, for 24 directories of up to 1024 names; not for a directory changed within the last second (a change in
+# the same tick of the clock would not show), nor under /proc, /sys and /dev, whose times say nothing.
+p = src + "/linux_premigration/vchroot_userspace.c"
+s = open(p).read()
+if "names_find" not in s:
+    old = "static int vchroot_run(const char* input_path, struct context* ctxt)\n{\n"
+    assert s.count(old) == 1
+    s = s.replace(old, """#ifdef __aarch64__
+struct names_dir
+{
+	unsigned long long dev, ino, mtime, mtime_nsec; // (ino 0: nothing kept)
+	unsigned int count;
+	unsigned int hashes[1024];
+};
+static struct names_dir names_dirs[24];
+static int names_lock, names_next;
+
+static unsigned int names_hash(const char* name, bool* ascii)
+{
+	unsigned int hash = 2166136261u;
+	for (const unsigned char* at = (const unsigned char*) name; *at; at++)
+	{
+		unsigned char c = *at;
+		if (c >= 0x80)
+			*ascii = false;
+		if (c >= 'A' && c <= 'Z')
+			c += 'a' - 'A';
+		hash = (hash ^ c) * 16777619u;
+	}
+	return hash;
+}
+
+// The name a directory has for `name` (the same to a file system that does not tell cases apart), into `stored`:
+// 1 found, 0 not there, -1 not answered here (the caller lists the directory itself, as it always did).
+static int names_find(const char* dir, const char* name, char* stored, int stored_size)
+{
+	bool ascii = true;
+	const unsigned int wanted = names_hash(name, &ascii);
+	if (!ascii)
+		return -1;
+	const char* inside = (prefix_path_len > 0 && strncmp(dir, prefix_path, prefix_path_len) == 0) ? dir + prefix_path_len : dir;
+	if (strncmp(inside, "/proc", 5) == 0 || strncmp(inside, "/sys", 4) == 0 || strncmp(inside, "/dev", 4) == 0)
+		return -1;
+	stat_t st;
+	if (LINUX_SYSCALL(__NR_newfstatat, LINUX_AT_FDCWD, dir, &st, 0) != 0 || st.st_ino == 0)
+		return -1;
+	if (__atomic_exchange_n(&names_lock, 1, __ATOMIC_ACQUIRE))
+		return -1; // (another thread is at it)
+	for (int i = 0; i < 24; i++)
+	{
+		struct names_dir* d = &names_dirs[i];
+		if (d->ino != st.st_ino || d->dev != st.st_dev || d->mtime != st.st_mtime || d->mtime_nsec != st.st_mtime_nsec)
+			continue;
+		int answer = 0;
+		for (unsigned int j = 0; j < d->count; j++)
+			if (d->hashes[j] == wanted)
+			{
+				answer = -1; // (a name like it is there: which one, the listing says)
+				break;
+			}
+		__atomic_store_n(&names_lock, 0, __ATOMIC_RELEASE);
+		return answer;
+	}
+	struct { long tv_sec, tv_nsec; } now = { 0, 0 };
+	LINUX_SYSCALL(113 /* clock_gettime */, 0 /* CLOCK_REALTIME */, &now);
+	bool keep = (unsigned long long) now.tv_sec > st.st_mtime + 1;
+	int fd = LINUX_SYSCALL(__NR_openat, LINUX_AT_FDCWD, dir, LINUX_O_RDONLY | 02000000 /* O_CLOEXEC */);
+	if (fd < 0)
+	{
+		__atomic_store_n(&names_lock, 0, __ATOMIC_RELEASE);
+		return -1;
+	}
+	struct names_dir* d = &names_dirs[names_next];
+	names_next = (names_next + 1) % 24;
+	d->ino = 0;
+	d->count = 0;
+	int found = 0;
+	char entries[8192];
+	long length;
+	while ((length = LINUX_SYSCALL(__NR_getdents64, fd, entries, sizeof(entries))) > 0)
+		for (long at = 0; at < length; )
+		{
+			struct linux_dirent64* entry = (struct linux_dirent64*) &entries[at];
+			bool plain = true;
+			const unsigned int hash = names_hash(entry->d_name, &plain);
+			// (a name with other than ASCII in it can be the same as an ASCII one, the Kelvin sign as K: such a
+			// directory is listed every time)
+			if (!plain || d->count == 1024)
+				keep = false;
+			else
+				d->hashes[d->count++] = hash;
+			if (!found && (!plain || hash == wanted) && darling_names_equivalent(entry->d_name, name))
+			{
+				if ((int) strlen(entry->d_name) < stored_size)
+				{
+					strcpy(stored, entry->d_name);
+					found = 1;
+				}
+				else
+					found = -2;
+			}
+			at += entry->d_reclen;
+		}
+	LINUX_SYSCALL(__NR_close, fd);
+	if (keep && length == 0)
+	{
+		d->dev = st.st_dev;
+		d->mtime = st.st_mtime;
+		d->mtime_nsec = st.st_mtime_nsec;
+		d->ino = st.st_ino;
+	}
+	__atomic_store_n(&names_lock, 0, __ATOMIC_RELEASE);
+	return found == -2 ? 0 : found;
+}
+#endif
+
+""" + old, 1)
+    import re
+    m = re.findall(r"\n(\t+)ctxt->current_path\[prevlen-1\] = '\\0';\n", s)
+    assert len(m) == 1, m
+    t = m[0]
+    line = "\n" + t + "ctxt->current_path[prevlen-1] = '\\0';\n"
+    s = s.replace(line, line + """#ifdef __aarch64__
+""" + t + """char names_stored[256];
+""" + t + """int names_found = names_find((prevlen > 1) ? ctxt->current_path : "/", ctxt->current_path + prevlen, names_stored, sizeof(names_stored));
+""" + t + """if (names_found >= 0)
+""" + t + """{
+""" + t + """	const int stored_len = names_found ? strlen(names_stored) : 0;
+""" + t + """	ctxt->current_path[prevlen-1] = '/';
+""" + t + """	if (names_found && prevlen + stored_len + 2 <= sizeof(ctxt->current_path))
+""" + t + """	{
+""" + t + """		strcpy(ctxt->current_path + prevlen, names_stored);
+""" + t + """		ctxt->current_path_len = prevlen + stored_len;
+""" + t + """	}
+""" + t + """	else
+""" + t + """		ctxt->unknown_component = true;
+""" + t + """	goto names_done;
+""" + t + """}
+#endif
+""", 1)
+    m = re.findall(r"\n(\t+)LINUX_SYSCALL\(__NR_close, dfd\);\n", s)
+    assert len(m) == 1, m
+    line = "\n" + m[0] + "LINUX_SYSCALL(__NR_close, dfd);\n"
+    s = s.replace(line, line + "#ifdef __aarch64__\nnames_done: ;\n#endif\n", 1)
+    open(p, "w").write(s)
