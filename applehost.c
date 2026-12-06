@@ -2098,15 +2098,25 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 	case SYS_madvise:
 		if (args[2] == 7 || args[2] == 8 || args[2] == 11)
 		{
-			// MADV_FREE_REUSABLE, MADV_FREE_REUSE, MADV_ZERO (Apple's malloc, of memory it has freed and takes again):
-			// what comes back reads as zero, which is what malloc counts on for memory it then hands out as cleared.
-			// Linux's MADV_DONTNEED does that for private anonymous memory; reuse has nothing left to do.
+			// MADV_FREE_REUSABLE, MADV_FREE_REUSE, MADV_ZERO: Apple's malloc, of memory it has freed and takes again.
+			// - MADV_ZERO (calloc, instead of clearing the memory itself): what comes back reads as zero. Linux's
+			//   MADV_DONTNEED does that for private anonymous memory.
+			// - MADV_FREE_REUSABLE (every free of a large block): the memory may be taken away, and until it is
+			//   taken again nothing is said of its content; malloc asks for MADV_ZERO when it wants zeros
+			//   (tools/malloc/reuse.c: a loop of malloc and free makes two of these for each of those, and no
+			//   block is assumed clear). That is Linux's MADV_FREE: the pages stay until memory is short, and
+			//   taking the block again faults nothing in. As MADV_DONTNEED, which it was, every free threw the
+			//   pages away and every malloc faulted them back, cleared: a malloc and free of 64 KB took 1.5 us
+			//   where a Mac takes 0.15, and Swift's compiler made 7.5 million page faults in one module.
+			//   (Where MADV_FREE is refused, memory that is not private and anonymous, MADV_DONTNEED as before.)
+			// - MADV_FREE_REUSE has nothing left to do.
 			uint64_t start = (args[0] + HOST_PAGE - 1) & ~(uint64_t) (HOST_PAGE - 1), end = (args[0] + args[1]) & ~(uint64_t) (HOST_PAGE - 1);
 			ret = 0;
-			// (no file is asked about here: two experiments' switches were, with access(), and a C++ compile, whose
-			// malloc gives memory back some 350 times, listed /private/var/db 700 times for names that are not there)
 			if (args[2] != 8 && end > start)
-				linux_syscall((long) start, (long) (end - start), 4 /* MADV_DONTNEED */, 0, 0, 0, 233 /* madvise */);
+			{
+				if (args[2] != 7 || linux_syscall((long) start, (long) (end - start), 8 /* MADV_FREE */, 0, 0, 0, 233 /* madvise */) != 0)
+					linux_syscall((long) start, (long) (end - start), 4 /* MADV_DONTNEED */, 0, 0, 0, 233 /* madvise */);
+			}
 			break;
 		}
 		// fall through
