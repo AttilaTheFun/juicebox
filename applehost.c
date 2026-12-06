@@ -1598,11 +1598,18 @@ static void thread_adopt_hook(void* thread, int how)
 		long r = maps >= 0 ? linux_syscall(maps, 0xC0686611 /* PROCMAP_QUERY */, (long) &query, 0, 0, 0, 29 /* ioctl */) : -1;
 		if (maps >= 0)
 			linux_syscall(maps, 0, 0, 0, 0, 0, 57 /* close */);
-		t->host_bottom = r == 0 && query.start < t->host_stack && t->host_stack - query.start <= 16 * HOST_STACK_SIZE ? query.start
-			: t->host_stack - (HOST_STACK_SIZE - 0x10000);
-		// the kernel side's block of the thread is the low end of that stack, and the emulation's stack ends above it
-		block = t->host_bottom;
-		t->host_bottom += KERNEL_TSD_SIZE;
+		const bool known = r == 0 && query.start < t->host_stack && t->host_stack - query.start <= 16 * HOST_STACK_SIZE;
+		t->host_bottom = known ? query.start : t->host_stack - (HOST_STACK_SIZE - 0x10000);
+		// The kernel side's block of the thread is the low end of that stack, and the emulation's stack ends above
+		// it. Only where Linux has said where the stack ends: a guess is good enough to tell whether the thread is
+		// on that stack, not to write 32 KB at (a stack smaller than mldr's 512 KB would have its guard page
+		// there). Without the answer (a kernel before 6.11; Nimbus' containers run 6.18) the block is mapped, as
+		// it was before, and stays behind when the thread ends.
+		if (known)
+		{
+			block = t->host_bottom;
+			t->host_bottom += KERNEL_TSD_SIZE;
+		}
 	}
 	t->kernel_tsd = kernel_identity(self, block);
 }
