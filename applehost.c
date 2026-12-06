@@ -3243,9 +3243,10 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 
 static void backtrace_of_call(long nr, const struct linux_mcontext* mc);
 
-static void sigsys(int sig, void* info, void* uc)
+// A system call of Apple's code, its registers in `mc`: from the trap (sigsys, with the signal's context) or from a
+// stub's own call (direct_call: uc is NULL, and there is no signal frame whose mask and stack would be put back).
+static void serve(struct linux_mcontext* mc, void* uc)
 {
-	struct linux_mcontext* mc = MCONTEXT(uc);
 	long tid = linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid);
 	struct thread_entry* t = thread_entry(tid, false);
 	if (!t)
@@ -3335,7 +3336,7 @@ static void sigsys(int sig, void* info, void* uc)
 	for (int i = 0; i < 4; i++)
 		if (probe_addresses[i] && mc->pc - 4 == probe_addresses[i])
 			probe = i;
-	if (probe >= 0)
+	if (probe >= 0 && uc)
 	{
 		uint32_t probe_instruction = probe_instructions[probe];
 		LOG("applehost[%d]: probe at 0x%llx:\n", trace_pid, probe_addresses[probe]);
@@ -3497,6 +3498,12 @@ static void sigsys(int sig, void* info, void* uc)
 	}
 	else
 		unix_syscall(mc, t);
+	if (!uc)
+	{
+		t->in_call = NULL;
+		set_tp(t->apple_tsd);
+		return;
+	}
 	// the signal mask the call left (sigprocmask and the like change it) is the one to return with, not the one
 	// saved at the trap
 	linux_syscall(0, 0, (long) ((char*) uc + UC_SIGMASK), 8, 0, 0, LINUX_NR_rt_sigprocmask);
@@ -3518,6 +3525,42 @@ static void sigsys(int sig, void* info, void* uc)
 	}
 	t->in_call = NULL;
 	set_tp(t->apple_tsd);
+}
+
+static void sigsys(int sig, void* info, void* uc)
+{
+	serve(MCONTEXT(uc), uc);
+}
+
+// The calls a stub of Apple's libsystem_kernel makes without the trap (dscbake.c: its svc is a branch to code that
+// calls this with the registers as a signal's frame would have them): 1 for a call that is not taken this way, which
+// that code then makes as the trap. Taken: calls that answer and come back to their caller with nothing else
+// changed, the ones a program makes all day (files, memory, identity). Not taken: whatever starts, ends or switches
+// a thread or a process, waits (select, kevent, the ulock and psynch calls, wait4), or concerns signals: those keep
+// the signal frame they were written against. Nor anything while the trace is on, which shows calls as traps.
+static uint64_t direct_calls[9]; // a bit for each BSD call number
+static const uint16_t kDirectCalls[] = {
+	3 /* read */, 4 /* write */, 5 /* open */, 6 /* close */, 20 /* getpid */, 24 /* getuid */, 25 /* geteuid */, 33 /* access */,
+	39 /* getppid */, 43 /* getegid */, 47 /* getgid */, 54 /* ioctl */, 58 /* readlink */, 73 /* munmap */, 74 /* mprotect */,
+	75 /* madvise */, 92 /* fcntl */, 116 /* gettimeofday */, 153 /* pread */, 154 /* pwrite */, 169 /* csops */, 170 /* csops_audittoken */,
+	187 /* fdatasync */, 188 /* stat */, 189 /* fstat */, 190 /* lstat */, 196 /* getdirentries */, 197 /* mmap */,
+	199 /* lseek */, 202 /* sysctl */, 220 /* getattrlist */, 228 /* fgetattrlist */, 234 /* getxattr */, 235 /* fgetxattr */,
+	240 /* listxattr */, 274 /* sysctlbyname */, 284 /* access_extended */, 327 /* issetugid */, 336 /* proc_info */,
+	338 /* stat64 */, 339 /* fstat64 */, 340 /* lstat64 */, 344 /* getdirentries64 */, 345 /* statfs64 */, 346 /* fstatfs64 */,
+	372 /* thread_selfid */, 396 /* read_nocancel */, 397 /* write_nocancel */, 398 /* open_nocancel */,
+	399 /* close_nocancel */, 406 /* fcntl_nocancel */, 414 /* pread_nocancel */, 415 /* pwrite_nocancel */, 427 /* fsgetpath */,
+	461 /* getattrlistbulk */, 463 /* openat */, 464 /* openat_nocancel */, 466 /* faccessat */, 469 /* fstatat */, 470 /* fstatat64 */,
+	473 /* readlinkat */, 500 /* getentropy */,
+};
+static bool direct_on;
+
+__attribute__((used)) static long direct_call(struct linux_mcontext* mc)
+{
+	const uint64_t nr = mc->x[16];
+	if (!direct_on || nr >= 576 || !(direct_calls[nr >> 6] >> (nr & 63) & 1))
+		return 1;
+	serve(mc, NULL);
+	return 0;
 }
 
 // A fault in Apple's code, said before Darling's own handling of it (APPLEHOST_VERBOSE): where, and how it got there
@@ -4433,6 +4476,25 @@ static bool map_cache(void)
 				return false;
 			}
 			mapped++;
+		}
+		else if (strncmp(line, "direct ", 7) == 0)
+		{
+			// the stubs' own calls (dscbake.c): the page before their code holds the handler's address, its last word.
+			// Always there, since the stubs branch to that code whatever this says: without a handler (0) the code
+			// makes the trap.
+			const char* p = line + 7;
+			uint64_t code = hex(&p);
+			uint64_t* page = mmap((void*) (code - 0x4000), 0x4000, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0);
+			if (page != (uint64_t*) (code - 0x4000))
+			{
+				LOG("applehost: cannot map the page before the stubs' code at 0x%llx\n", code);
+				return false;
+			}
+			direct_on = !verbose && access("/private/var/db/applehost-no-direct", F_OK) != 0;
+			for (unsigned i = 0; direct_on && i < sizeof(kDirectCalls) / sizeof(kDirectCalls[0]); i++)
+				direct_calls[kDirectCalls[i] >> 6] |= 1ull << (kDirectCalls[i] & 63);
+			page[0x4000 / 8 - 1] = direct_on ? (uint64_t) direct_call : 0;
+			mprotect(page, 0x4000, PROT_READ);
 		}
 		else if (strncmp(line, "base ", 5) == 0)
 		{
