@@ -55,6 +55,7 @@ struct darling_applehost_interface
 	void (**app_handler_exit)(void*);
 	bool* apple_userland;
 	void (**thread_adopt)(void*, int);
+	void (*thread_exit)(void); // gives back the calling thread's alternate signal stack (sigexc_thread_exit)
 };
 extern const struct darling_applehost_interface* __darling_applehost_interface(void);
 static const struct darling_applehost_interface* kernel;
@@ -1540,9 +1541,17 @@ struct jump
 
 // the kernel side's TSD of a thread Apple's libpthread made: a block of its own, laid out as Darling's libpthread
 // lays out a thread (its TSD at darling_tsd_offset), with the slots Darling's libraries read before they write
-static uint64_t* kernel_identity(uint64_t self)
+// (`at`: where the block is to be, the low end of the Linux thread's own stack, which goes with the thread; 0: mapped
+// here, and never given back. A block mapped for every thread, with the alternate signal stack the emulation maps
+// for each and did not unmap either, was three mappings a thread: a process ended at its 21,000th to 26,000th
+// thread, out of the 65,530 mappings Linux allows it: tools/threads/churn.c.)
+static uint64_t* kernel_identity(uint64_t self, uint64_t at)
 {
-	long block = linux_syscall(0, KERNEL_TSD_SIZE, 3, 0x22 /* MAP_PRIVATE | MAP_ANONYMOUS */, -1, 0, LINUX_NR_mmap);
+	long block = (long) at;
+	if (at)
+		memset((void*) at, 0, KERNEL_TSD_SIZE); // (glibc hands a stack on from thread to thread)
+	else
+		block = linux_syscall(0, KERNEL_TSD_SIZE, 3, 0x22 /* MAP_PRIVATE | MAP_ANONYMOUS */, -1, 0, LINUX_NR_mmap);
 	if (block < 0 && block > -4096)
 		return NULL;
 	uint64_t* tsd = (uint64_t*) (block + darling_tsd_offset);
@@ -1574,9 +1583,9 @@ static void thread_adopt_hook(void* thread, int how)
 	t->native_tp = tp;
 	t->apple_tsd = (uint64_t) zero_tsd;
 	t->wq_self = t->wq_stack = 0;
-	t->kernel_tsd = kernel_identity(self);
 	// (from mldr's darling_thread_entry, on the Linux thread's own stack: what is below here is free once that
 	// function has gone to the thread's Apple stack, and stays so. See serve_call.)
+	uint64_t block = 0;
 	if (base)
 	{
 		t->host_stack = ((uint64_t) __builtin_frame_address(0) - 0x1000) & ~15ull;
@@ -1591,7 +1600,11 @@ static void thread_adopt_hook(void* thread, int how)
 			linux_syscall(maps, 0, 0, 0, 0, 0, 57 /* close */);
 		t->host_bottom = r == 0 && query.start < t->host_stack && t->host_stack - query.start <= 16 * HOST_STACK_SIZE ? query.start
 			: t->host_stack - (HOST_STACK_SIZE - 0x10000);
+		// the kernel side's block of the thread is the low end of that stack, and the emulation's stack ends above it
+		block = t->host_bottom;
+		t->host_bottom += KERNEL_TSD_SIZE;
 	}
+	t->kernel_tsd = kernel_identity(self, block);
 }
 
 static struct thread_entry* adopt(uint64_t self, uint64_t apple_tsd)
@@ -1609,7 +1622,7 @@ static struct thread_entry* adopt(uint64_t self, uint64_t apple_tsd)
 	{
 		// a new thread (or a Linux thread ID used again)
 		t->native_tp = tp;
-		t->kernel_tsd = kernel_identity(self);
+		t->kernel_tsd = kernel_identity(self, 0);
 	}
 	if (t->kernel_tsd)
 		t->port = (uint32_t) t->kernel_tsd[3];
@@ -2074,10 +2087,6 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		LOG("applehost[%d]: bsd %ld (%ld, 0x%lx, 0x%lx): a reboot, or process 1 is ended, from 0x%llx\n", trace_pid, nr, args[0], args[1], args[2], mc->pc - 4);
 	if (verbose && nr == 37 && ((int) args[0] <= 1 || (int) args[1] == 15) && (int) args[1] != 0)
 		LOG("applehost[%d]: kill(%d, %d) from 0x%llx\n", trace_pid, (int) args[0], (int) args[1], mc->pc - 4);
-	// bsdthread_terminate: the thread's last call, which does not come back. Its entry is another thread's to take
-	// from here on (the emulation ends the thread on the stack it is on, with the thread register it has).
-	if (nr == 361)
-		thread_release(t);
 	if (verbose && (nr == SYS_munmap || nr == 361) && (uint64_t) args[0] >= KERNEL_SIDE)
 		LOG("applehost[%d]: bsd %ld frees 0x%lx + 0x%lx (kernel-side addresses)%s\n", trace_pid, nr, args[0], args[1], nr == 361 ? ": a thread ends" : "");
 	if (watch_pattern[0])
@@ -3228,6 +3237,33 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			uint64_t before = mach_absolute_time();
 			ret = bsd(nr, args);
 			LOG("applehost:   cvwait of %ld s %ld ns took %llu ns\n", args[6], args[7], (unsigned long long) (mach_absolute_time() - before));
+			break;
+		}
+		if (nr == 361)
+		{
+			// bsdthread_terminate, the thread's last call, which does not come back: its entry is given back as the
+			// very last thing before it, and nothing here reads the entry after (another thread may have it by
+			// then; the emulation ends this one on the stack it is on, with the thread register it has). Should
+			// the call come back all the same (refused: libpthread then stops the process), the thread has its
+			// entry again if no other took it, and is ended here if one did.
+			const struct thread_entry kept = *t;
+			// (the emulation's alternate signal stack for this thread, which nothing unmapped: signals from here
+			// to the thread's end are taken on the stack it is on)
+			if (kernel->thread_exit)
+				kernel->thread_exit();
+			thread_release(t);
+			ret = bsd(nr, args);
+			long expected = -1;
+			if (!__atomic_compare_exchange_n(&t->tid, &expected, kept.tid, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+				linux_syscall(0, 0, 0, 0, 0, 0, 93 /* exit: this thread */);
+			t->native_tp = kept.native_tp;
+			t->apple_tsd = kept.apple_tsd;
+			t->kernel_tsd = kept.kernel_tsd;
+			t->port = kept.port;
+			t->wq_self = kept.wq_self;
+			t->wq_stack = kept.wq_stack;
+			t->host_stack = kept.host_stack;
+			t->host_bottom = kept.host_bottom;
 			break;
 		}
 		ret = bsd(nr, args);

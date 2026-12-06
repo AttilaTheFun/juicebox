@@ -1023,3 +1023,23 @@ static int names_find(const char* dir, const char* name, char* stored, int store
     line = "\n" + m[0] + "LINUX_SYSCALL(__NR_close, dfd);\n"
     s = s.replace(line, line + "#ifdef __aarch64__\nnames_done: ;\n#endif\n", 1)
     open(p, "w").write(s)
+
+# A thread's alternate signal stack is given back when the thread ends. sigexc_thread_setup maps one for every
+# thread (56 KB, a guard page in it: two mappings) and sigexc_thread_exit, which unmaps it, was "not called at the
+# moment": with applehost's own block for each thread, three mappings a thread stayed behind, and a process was
+# ended by Linux's limit of 65,530 mappings at some 22,000 to 26,000 threads of its life (tools/threads/churn.c:
+# abort, or libpthread's own trap, with nothing said). applehost calls it as the thread's last act before
+# bsdthread_terminate, through the interface.
+p = src + "/xnu_syscall/bsd/bsd_syscall_table.c"
+s = open(p).read()
+if "thread_exit" not in s and "__darling_applehost_interface" in s:
+    old = "	void (**thread_adopt)(void*, int);\n};"
+    assert s.count(old) == 1
+    s = s.replace(old, "	void (**thread_adopt)(void*, int);\n	void (*thread_exit)(void);\n};", 1)
+    old = "		&__darling_thread_adopt_hook,\n	};"
+    assert s.count(old) == 1
+    s = s.replace(old, "		&__darling_thread_adopt_hook,\n		&sigexc_thread_exit,\n	};", 1)
+    old = "extern void (*__darling_thread_adopt_hook)(void*, int);\n"
+    assert old in s
+    s = s.replace(old, old + "extern void sigexc_thread_exit(void);\n", 1)
+    open(p, "w").write(s)
