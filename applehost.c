@@ -3208,6 +3208,11 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		if (ret == 0)
 		{
 			// the child: its one thread has a new Linux ID, and XNU says "child" in x1
+#ifdef APPLEHOST_ONE_IMAGE
+			// (and the locks its parent's other threads held are nobody's: applehost-libc.c)
+			extern void lock_forked(void);
+			lock_forked();
+#endif
 			long tid = linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid);
 			struct thread_entry* child = thread_entry(tid, true);
 			child->native_tp = t->native_tp;
@@ -5131,6 +5136,11 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	kernel = __darling_applehost_interface();
 	audit_start();
 	*kernel->apple_userland = true;
+#ifdef APPLEHOST_ONE_IMAGE
+	// (no libpthread of Darling's: the first thread's block is one of this program's, laid out as the others are)
+	static uint64_t first_block[KERNEL_TSD_SIZE / 8];
+	darling_tsd_offset = 224;
+#else
 	// Darling's libpthread's TSD, in its thread structure
 	// (slot 0 of a thread's TSD holds its pthread_self)
 	extern void* pthread_self(void);
@@ -5142,6 +5152,7 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 			darling_tsd_offset = i * 8;
 			break;
 		}
+#endif
 	if (!map_cache())
 	{
 		LOG("applehost: cannot map the dyld cache of " BAKED "\n");
@@ -5223,7 +5234,11 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	struct thread_entry* t = thread_entry(tid, true);
 	t->native_tp = get_tp();
 	t->apple_tsd = (uint64_t) zero_tsd;
+#ifdef APPLEHOST_ONE_IMAGE
+	t->kernel_tsd = kernel_identity(0, (uint64_t) first_block);
+#else
 	t->kernel_tsd = (uint64_t*) (self + darling_tsd_offset);
+#endif
 	{
 		// the first thread's stack for the emulation (see serve_call), above a page that stops a run past its end
 		char* stack = mmap((void*) 0x4e0000000000ull, HOST_STACK_SIZE + 0x4000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
