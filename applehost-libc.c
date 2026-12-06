@@ -657,11 +657,90 @@ int pthread_mutex_unlock(void* mutex)
 	return 0;
 }
 
-// (a read-write lock is a lock: readers wait for each other. The emulation's are held for a table lookup.)
-int pthread_rwlock_init(void* lock, const void* attributes) { return pthread_mutex_init(lock, attributes); }
-int pthread_rwlock_rdlock(void* lock) { lock_take(&((struct opaque_lock*) lock)->word); return 0; }
-int pthread_rwlock_wrlock(void* lock) { lock_take(&((struct opaque_lock*) lock)->word); return 0; }
-int pthread_rwlock_unlock(void* lock) { lock_give(&((struct opaque_lock*) lock)->word, NULL); return 0; }
+// A read-write lock: a count of its readers, or -1 while it is held for writing. Readers must not wait for each
+// other: the emulation's are held for reading by threads that wait for events, and taken for reading again by the
+// thread that holds them. (As with the locks above, one left held by threads a fork's child does not have is
+// nobody's: it starts anew in a new generation.)
+struct opaque_rwlock
+{
+	long signature;
+	int state;
+	uint32_t generation, starting;
+};
+
+static struct opaque_rwlock* current(void* lock)
+{
+	struct opaque_rwlock* rw = lock;
+	if (__atomic_load_n(&rw->generation, __ATOMIC_ACQUIRE) != __atomic_load_n(&lock_generation, __ATOMIC_RELAXED))
+	{
+		lock_take(&rw->starting);
+		if (rw->generation != lock_generation)
+		{
+			__atomic_store_n(&rw->state, 0, __ATOMIC_RELAXED);
+			__atomic_store_n(&rw->generation, lock_generation, __ATOMIC_RELEASE);
+		}
+		lock_give(&rw->starting, NULL);
+	}
+	return rw;
+}
+
+static void rwlock_wait(struct opaque_rwlock* rw, int state, int spins)
+{
+	if (spins < 40)
+		return;
+	if ((int) linux_call(0, 0, 0, 0, 0, 0, LINUX_NR_getpid) != lock_process)
+	{
+		lock_forked();
+		return;
+	}
+	struct { long seconds, nanoseconds; } wait = { 0, 2000000 };
+	linux_call((long) &rw->state, 0x80 /* FUTEX_WAIT | FUTEX_PRIVATE_FLAG */, state, (long) &wait, 0, 0, LINUX_NR_futex);
+}
+
+int pthread_rwlock_init(void* lock, const void* attributes)
+{
+	struct opaque_rwlock* rw = lock;
+	rw->state = 0;
+	rw->starting = 0;
+	rw->generation = lock_generation;
+	return 0;
+}
+
+int pthread_rwlock_rdlock(void* lock)
+{
+	for (int spins = 0;; spins++)
+	{
+		struct opaque_rwlock* rw = current(lock);
+		int state = __atomic_load_n(&rw->state, __ATOMIC_RELAXED);
+		if (state >= 0 && __atomic_compare_exchange_n(&rw->state, &state, state + 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+			return 0;
+		if (state < 0)
+			rwlock_wait(rw, state, spins);
+	}
+}
+
+int pthread_rwlock_wrlock(void* lock)
+{
+	for (int spins = 0;; spins++)
+	{
+		struct opaque_rwlock* rw = current(lock);
+		int state = 0;
+		if (__atomic_compare_exchange_n(&rw->state, &state, -1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+			return 0;
+		rwlock_wait(rw, state, spins);
+	}
+}
+
+int pthread_rwlock_unlock(void* lock)
+{
+	struct opaque_rwlock* rw = lock;
+	if (__atomic_load_n(&rw->state, __ATOMIC_RELAXED) < 0)
+		__atomic_store_n(&rw->state, 0, __ATOMIC_RELEASE);
+	else
+		__atomic_fetch_sub(&rw->state, 1, __ATOMIC_RELEASE);
+	linux_call((long) &rw->state, 0x81 /* FUTEX_WAKE | FUTEX_PRIVATE_FLAG */, 0x7fffffff, 0, 0, 0, LINUX_NR_futex);
+	return 0;
+}
 
 int pthread_once(void* once, void (*routine)(void))
 {
