@@ -136,8 +136,27 @@ func format(_ raw: UInt32) -> MTLPixelFormat { unsafeBitCast(UInt(raw), to: MTLP
 struct PixelFormatInfo { var name: UInt = 0, capabilities: UInt = 0, more: (UInt, UInt, UInt, UInt, UInt, UInt, UInt, UInt, UInt, UInt) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0) }
 @_silgen_name("MTLPixelFormatGetInfoForDevice") func pixelFormatInfo(_ device: MTLDevice, _ format: UInt) -> PixelFormatInfo
 var unknownFormats = Set<UInt>()
+// That function is not in Metal's headers, and what it answers with is read here as it was found to be on macOS 27:
+// a later macOS may answer otherwise, and the host would then refuse every format or let a bad one through. So it
+// is asked two things it must get right before it is believed: the device has BGRA8Unorm (80) and has not 256. If
+// either is wrong, the table is left alone and a format is taken if it is one of those the host is known to make
+// (the ones the passes recorded so far use), which is said once.
+let knownFormats: Set<UInt> = [1, 10, 11, 12, 13, 14, 20, 22, 23, 24, 25, 30, 31, 32, 33, 34, 53, 54, 55, 60, 62, 63, 64, 65, 70, 71, 72, 73, 74, 80, 81, 90,
+    91, 92, 93, 94, 103, 104, 105, 110, 112, 113, 114, 115, 123, 124, 125, 250, 252, 253, 260, 261, 550, 551, 552, 553, 554, 555]
+var formatTable: Bool?
 func has(_ device: MTLDevice, _ format: MTLPixelFormat) -> Bool {
     if format == .invalid { return false }
+    if formatTable == nil {
+        // (METALHOST_NO_FORMAT_TABLE: as if the check had failed, to try the list)
+        formatTable = ProcessInfo.processInfo.environment["METALHOST_NO_FORMAT_TABLE"] == nil
+            && pixelFormatInfo(device, 80).capabilities != 0 && pixelFormatInfo(device, 256).capabilities == 0
+        if formatTable == false { complain("Metal's table of pixel formats does not answer as it did (BGRA8Unorm there, 256 not): formats are taken from the host's own list") }
+    }
+    if formatTable == false {
+        if knownFormats.contains(format.rawValue) { return true }
+        if unknownFormats.insert(format.rawValue).inserted { complain("pixel format \(format.rawValue) is not in the host's list: nothing is made with it") }
+        return false
+    }
     if pixelFormatInfo(device, format.rawValue).capabilities != 0 { return true }
     if unknownFormats.insert(format.rawValue).inserted { complain("pixel format \(format.rawValue) is not one of \(device.name)'s: nothing is made with it") }
     return false
