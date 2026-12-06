@@ -639,3 +639,81 @@ if "a knote that is gone already was to be deleted" not in s:
 	// the servicer is never the owner (XNU kqueue_threadreq_bind)
 """, 1)
     open(p, "w").write(s)
+
+# The path walk asks about a whole path at once. Every path a program gives (open, stat, access and the rest) is
+# turned into Linux's by a walk that lstat()s it a component at a time, each one a walk of Linux's own from the
+# root down again, so a path eight directories deep cost eight calls and 36 directory looks. A compiler does little
+# else than look for files: with Visor's SwiftSyntax compiling (perf, 40 s of it), 26% of all the time of Apple's
+# processes was in those lstat()s, more than in clang and swift-frontend's own code together, and that module took
+# 54 s where a Mac VM took 30. The walk looks for two things on the way, a symbolic link (an absolute one is
+# resolved inside the prefix, not from Linux's root) and a name that differs in case; Linux's openat2 with
+# RESOLVE_NO_SYMLINKS answers both in one call: it opens the path only if every part of it is there as written and
+# none is a link, and then the path is the plain concatenation. Anything else (a link, a missing part, ".", "..",
+# an empty part, the way out through /Volumes/SystemRoot) takes the walk as before.
+p = src + "/linux_premigration/vchroot_userspace.c"
+s = open(p).read()
+if "walk_whole" not in s:
+    old = "int vchroot_expand(struct vchroot_expand_args* args)\n{\n"
+    assert s.count(old) == 1
+    s = s.replace(old, """#ifdef __aarch64__
+static bool walk_whole(const char* input, struct context* ctxt)
+{
+	char whole[4096];
+	const bool absolute = *input == '/';
+	const char* from = absolute ? ctxt->current_root : ctxt->current_path;
+	const int base = absolute ? ctxt->current_root_len : ctxt->current_path_len;
+	while (*input == '/')
+		input++;
+	int length = 0;
+	for (const char* part = input; *part; )
+	{
+		const char* end = part;
+		while (*end && *end != '/')
+			end++;
+		const int n = end - part;
+		if (n == 0 || (n == 1 && part[0] == '.') || (n == 2 && part[0] == '.' && part[1] == '.'))
+			return false;
+		length = end - input;
+		if (!*end)
+			break;
+		part = end + 1;
+		if (!*part)
+			return false; // (a slash at the end)
+	}
+	if (length == 0 || base + length + 2 > (int) sizeof(whole))
+		return false;
+	memcpy(whole, from, base);
+	whole[base] = '/';
+	memcpy(whole + base + 1, input, length + 1);
+	if (ctxt->current_root_len > 0 && strncasecmp_l(whole + ctxt->current_root_len, EXIT_PATH, sizeof(EXIT_PATH) - 1, LC_C_LOCALE) == 0)
+	{
+		const char next = whole[ctxt->current_root_len + sizeof(EXIT_PATH) - 1];
+		if (next == '/' || next == 0)
+			return false;
+	}
+	// (O_PATH: nothing is opened for reading, no device or FIFO is touched; with O_NOFOLLOW a link as the last part
+	// is itself the answer, which is what a walk that does not follow gives)
+	struct { unsigned long long flags, mode, resolve; } how = { 010000000 /* O_PATH */ | 02000000 /* O_CLOEXEC */
+		| (ctxt->follow ? 0 : 0100000 /* O_NOFOLLOW, arm64's */), 0, 0x04 /* RESOLVE_NO_SYMLINKS */ };
+	int fd = LINUX_SYSCALL(437 /* openat2 */, LINUX_AT_FDCWD, whole, &how, sizeof(how));
+	if (fd < 0)
+		return false;
+	LINUX_SYSCALL(__NR_close, fd);
+	memcpy(ctxt->current_path, whole, base + length + 2);
+	ctxt->current_path_len = base + 1 + length;
+	return true;
+}
+#endif
+
+""" + old, 1)
+    old = "	int rv = vchroot_run(input_path, &ctxt);\n	if (ctxt.current_path_len > 0)\n"
+    assert s.count(old) == 1
+    s = s.replace(old, """#ifdef __aarch64__
+	if (walk_whole(input_path, &ctxt))
+	{
+		strcpy(args->path, ctxt.current_path);
+		return 0;
+	}
+#endif
+""" + old, 1)
+    open(p, "w").write(s)
