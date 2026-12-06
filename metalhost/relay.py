@@ -140,15 +140,22 @@ class Pair:
 
 def main():
     path, port = sys.argv[1], int(sys.argv[2])
+    # The port first, and nothing else if it is taken: an older relay that still holds it gets every host that dials
+    # in, while this one would have taken the programs' socket away from it, and programs then draw into a relay no
+    # host will ever reach, with nothing said (an hour of blank renders, Apple Cross, 2026-12-06).
+    hosts = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    hosts.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        hosts.bind(("0.0.0.0", port))
+    except OSError as error:
+        print(f"relay: port {port} is not free ({error.strerror}): is another relay still running? {path} is left as it is", flush=True)
+        sys.exit(1)
+    hosts.listen(4)
     if os.path.exists(path):
         os.unlink(path)
     programs = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     programs.bind(path)
     programs.listen(4)
-    hosts = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    hosts.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    hosts.bind(("0.0.0.0", port))
-    hosts.listen(4)
     print(f"relay: programs at {path}, a host at port {port}", flush=True)
     # (the newest host that dialed in is the one a program gets: a host that has since gone leaves its connection
     # behind in the queue, and a program paired with that one lost its GPU at the first message)
