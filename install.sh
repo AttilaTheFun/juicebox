@@ -169,9 +169,9 @@ s = s.replace(old, """		// the user timebase: mach_absolute_time is the counter 
 			{
 				struct timespec now;
 				uint64_t before, after;
-				__asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(before));
+				__asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(before));
 				clock_gettime(CLOCK_MONOTONIC, &now);
-				__asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(after));
+				__asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(after));
 				if (after - before < narrowest)
 				{
 					narrowest = after - before;
