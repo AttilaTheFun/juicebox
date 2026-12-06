@@ -143,6 +143,50 @@ s = s.replace(old, """#if __aarch64__
 	lr->stack_top = commpage_address(true);""", 1)
 open(p, "w").write(s)
 PY
+# mldr: mach_absolute_time without a system call. Apple's mach_absolute_time reads the commpage's "user timebase"
+# byte: with 0 there it asks the kernel (trap -3, which here is a seccomp trap, a signal, applehost's handler and a
+# sigreturn: microseconds), with 1 it reads the CPU's counter itself and adds the commpage's offset, as it does on
+# every Mac. Programs read the clock all the time (malloc's when it gives memory back, clang's and Swift's timers):
+# in a profile of Visor's SwiftSyntax compiling, the clock trap was swift-frontend's most frequent trap by far. The
+# counter is the Mac's own 24 MHz one (checked: without that frequency the byte stays 0), and the emulation's mach
+# time is Linux's CLOCK_MONOTONIC in Apple's ticks (applehost.c, apple_ticks), so the offset is the difference of
+# the two, taken as the process starts; mach_continuous_time is that plus the commpage's other base, which stays 0.
+# (Linux steers CLOCK_MONOTONIC when a time daemon tells it to, the counter not: none runs in a container, where
+# adjtimex says frequency 0. With one, a process's clock would drift from the kernel side's by that steering.)
+grep -q "user timebase" "$D/src/startup/mldr/commpage.c" || python3 - "$D/src/startup/mldr/commpage.c" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = "		// the read-only commpage: the same fields at the same offsets"
+assert s.count(old) == 1
+s = s.replace(old, """		// the user timebase: mach_absolute_time is the counter plus this offset, with no call
+		uint64_t frequency;
+		__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
+		if (frequency == 24000000)
+		{
+			uint64_t narrowest = ~0ull, offset = 0;
+			for (int i = 0; i < 4; i++)
+			{
+				struct timespec now;
+				uint64_t before, after;
+				__asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(before));
+				clock_gettime(CLOCK_MONOTONIC, &now);
+				__asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(after));
+				if (after - before < narrowest)
+				{
+					narrowest = after - before;
+					uint64_t ns = (uint64_t) now.tv_sec * 1000000000ull + (uint64_t) now.tv_nsec;
+					offset = (uint64_t) ((unsigned __int128) ns * 3 / 125) - (before + (after - before) / 2);
+				}
+			}
+			*(uint64_t*)CGET(_COMM_PAGE_START_ADDRESS + 0x088) = offset; // _COMM_PAGE_TIMEBASE_OFFSET
+			*(uint8_t*)CGET(_COMM_PAGE_START_ADDRESS + 0x090) = 1;       // _COMM_PAGE_USER_TIMEBASE: USER_TIMEBASE_SPEC
+		}
+""" + old, 1)
+if "#include <time.h>" not in s:
+    s = "#include <time.h>\n" + s
+open(p, "w").write(s)
+PY
 # darling (the launcher): a prefix over another root (DARLING_LOWER_PATH) starts empty. Darling's own skeleton (a real
 # /var, its passwd and group files) would lie over Apple's files: /var is a link to private/var there.
 grep -q "a prefix over another root" "$D/src/startup/darling.c" || python3 - "$D/src/startup/darling.c" <<'PY'
