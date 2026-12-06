@@ -8,6 +8,7 @@
 #ifndef AGENT_SIM_METAL_HOST_H
 #define AGENT_SIM_METAL_HOST_H
 
+#include <time.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -115,6 +116,22 @@ public:
 					host = made;
 				else
 					delete made;
+			}
+		}
+		// A host that went away in the middle (metalhost ended, the relay closed the pair) is dialed again, at most
+		// every two seconds: the programs that come after draw again. Before, the one connection was this iokitd's
+		// for the whole boot, and once it was lost nothing more was drawn until the boot was made again. (What the
+		// lost host held is gone with it: a program that was drawing then has objects the new host does not know.)
+		if (host && host->m_socket < 0)
+		{
+			static time_t dialed;
+			const time_t now = time(NULL);
+			const char* path = getenv("IOKITD_MTLVK_SOCKET");
+			if (path && *path && now - dialed >= 2)
+			{
+				dialed = now;
+				host->m_done.clear();
+				host->connectTo(path);
 			}
 		}
 		return host;
