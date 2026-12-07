@@ -165,6 +165,7 @@ static uint32_t surface_connection;
 #define ROOT_MOUNT_FLAGS (0x4000u /* MNT_ROOTFS */ | 0x1000u /* MNT_LOCAL */)
 static bool audit_read(const char* name, uint8_t* info);
 static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_t room);
+static bool switch_file(const char* name);
 static bool code_directory_hash(const char* path, uint8_t hash[32]);
 static uint32_t big32(const uint8_t* p);
 static void program_uuid(int pid, uint8_t* uuid);
@@ -1655,6 +1656,57 @@ struct jump applehost_adopt_thread(uint64_t self, uint64_t* arguments)
 		arguments[1] = t->port;
 	return (struct jump) { apple_thread_start, t->apple_tsd };
 }
+
+#ifdef APPLEHOST_ONE_IMAGE
+// A thread of the kernel side's own, for the emulation: it starts the thread that hands a workqueue's events on
+// (kevent_qos.c, wq_start_manager) with the pthread_create of "the libSystem", which was Darling's. Here it is this:
+// a thread made by the emulation's bsdthread_create like any other, whose structure is a block of the kernel side's
+// (its TSD, as kernel_identity lays it out) with its stack above it. It comes in by applehost_thread_entry, which
+// sends a thread whose structure is on the kernel side to darling_thread_start: once Darling's libpthread's entry,
+// now helper_thread. Never joined, and its memory is not given back: the emulation starts one a process.
+#define HELPER_STACK 0x40000
+
+static void helper_thread(uint64_t self, uint64_t port, void* (*function)(void*), void* argument)
+{
+	// Its TSD is where the emulation has put it already (the block's, at the same offset), with what the emulation
+	// keeps there for a thread from its start: the socket of its own for calls of the server among it. Not to be
+	// wiped (kernel_identity clears a block it is given): without that socket the thread's calls went out on the
+	// first thread's, and took the first thread's answers (ibtoold's main thread waited for ever for a message this
+	// thread had been given). Only what a thread of Darling's libpthread would have had besides: itself and errno.
+	uint64_t* tsd = (uint64_t*) (self + darling_tsd_offset);
+	if (!tsd[0])
+		tsd[0] = self;
+	if (!tsd[1])
+		tsd[1] = self + KERNEL_TSD_SIZE - 64;
+	// The emulation starts a thread with every signal blocked, and Darling's libpthread then gave the thread its
+	// maker's mask. The server's own signals must reach this thread: it asks a thread to do things in its process by
+	// one of them (to copy a Mach message a kqueue is waiting for, among them), and waits for it.
+	unsigned long servers = 0xful << 31; // Linux signals 32 to 35
+	linux_syscall(1 /* SIG_UNBLOCK */, (long) &servers, 0, 8, 0, 0, LINUX_NR_rt_sigprocmask);
+	function(argument);
+	for (;;)
+	{
+		struct { long seconds, nanoseconds; } hour = { 3600, 0 };
+		linux_syscall((long) &hour, 0, 0, 0, 0, 0, 101 /* nanosleep */);
+	}
+}
+
+int applehost_pthread_create(void** thread, const void* attributes, void* (*function)(void*), void* argument)
+{
+	long block = linux_syscall(0x4d0000000000l, KERNEL_TSD_SIZE + HELPER_STACK, 3, 0x22 /* MAP_PRIVATE | MAP_ANONYMOUS */, -1, 0, LINUX_NR_mmap);
+	if (block < 0 && block > -4096)
+		return 35; // EAGAIN
+	darling_thread_start = (uint64_t) helper_thread;
+	long args[9] = { (long) function, (long) argument, block + KERNEL_TSD_SIZE + HELPER_STACK, block,
+		0x01000000 /* PTHREAD_START_CUSTOM */ | 0x04000000 /* PTHREAD_START_DETACHED */ };
+	long made = bsd(360 /* bsdthread_create */, args);
+	if (made < 0 && made > -4096)
+		return (int) -made;
+	if (thread)
+		*thread = (void*) block;
+	return 0;
+}
+#endif
 
 struct kevent_qos
 {
@@ -3208,6 +3260,11 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		if (ret == 0)
 		{
 			// the child: its one thread has a new Linux ID, and XNU says "child" in x1
+#ifdef APPLEHOST_ONE_IMAGE
+			// (and the locks its parent's other threads held are nobody's: applehost-libc.c)
+			extern void lock_forked(void);
+			lock_forked();
+#endif
 			long tid = linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid);
 			struct thread_entry* child = thread_entry(tid, true);
 			child->native_tp = t->native_tp;
@@ -4661,7 +4718,7 @@ static bool map_cache(void)
 				LOG("applehost: cannot map the page before the stubs' code at 0x%llx\n", code);
 				return false;
 			}
-			direct_on = !verbose && access("/private/var/db/applehost-no-direct", F_OK) != 0;
+			direct_on = !verbose && !switch_file("no-direct");
 			for (unsigned i = 0; direct_on && i < sizeof(kDirectCalls) / sizeof(kDirectCalls[0]); i++)
 				direct_calls[kDirectCalls[i] >> 6] |= 1ull << (kDirectCalls[i] & 63);
 			page[0x4000 / 8 - 1] = direct_on ? (uint64_t) direct_call : 0;
@@ -4857,6 +4914,31 @@ static char* put_hex(char* p, uint64_t v)
 	return p;
 }
 
+// The switches a root can hold for the processes started in it: files /private/var/db/applehost-<name> (no-direct,
+// no-cdhash, verbose, faults, ...). Which of them exist is read once a process, in one listing of that directory:
+// asked for one by one, each that is not there (all of them, as a rule) was a search of the directory for its name
+// in another case, at every start of every program.
+static bool switch_file(const char* name)
+{
+	static char names[16][24];
+	static int count = -1;
+	if (count < 0)
+	{
+		int found = 0;
+		DIR* directory = opendir("/private/var/db");
+		for (struct dirent* entry; directory && (entry = readdir(directory)); )
+			if (strncmp(entry->d_name, "applehost-", 10) == 0 && strlen(entry->d_name + 10) < sizeof(names[0]) && found < 16)
+				strcpy(names[found++], entry->d_name + 10);
+		if (directory)
+			closedir(directory);
+		count = found;
+	}
+	for (int i = 0; i < count; i++)
+		if (strcmp(names[i], name) == 0)
+			return true;
+	return false;
+}
+
 static bool has_key(const char** apple, const char* key)
 {
 	size_t n = strlen(key);
@@ -4961,7 +5043,7 @@ static long exec_stack(uint64_t* sp, uint64_t program, const char* path)
 		if (strncmp(apple[i], "executable_cdhash=", 18) != 0 || strlen(apple[i]) != 18 + 40)
 			continue;
 		// (a file /private/var/db/applehost-no-cdhash leaves mldr's: to measure with and without)
-		if (access("/private/var/db/applehost-no-cdhash", F_OK) != 0 && code_directory_hash(path, hash))
+		if (!switch_file("no-cdhash") && code_directory_hash(path, hash))
 		{
 			char* p = (char*) apple[i] + 18;
 			for (int k = 0; k < 20; k++)
@@ -5035,6 +5117,14 @@ __attribute__((noreturn, naked)) static void enter(uint64_t entry, uint64_t* sta
 
 int main(int argc, const char** argv, const char** envp, const char** apple)
 {
+#ifdef APPLEHOST_ONE_IMAGE
+	// No libpthread of Darling's has made the first thread's TSD: its block is one of this program's, laid out as
+	// the other threads' are, before the first call of the emulation that fails (errno is in it).
+	static uint64_t first_block[KERNEL_TSD_SIZE / 8];
+	kernel = __darling_applehost_interface();
+	darling_tsd_offset = 224;
+	uint64_t* first_tsd = kernel_identity(0, (uint64_t) first_block);
+#endif
 	for (const char** e = envp; *e; e++)
 		if (strncmp(*e, "APPLEHOST_VERBOSE=", 18) == 0)
 			verbose = true;
@@ -5049,7 +5139,7 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 		}
 	// (the root can ask too, for the processes launchd starts: it gives them an environment of their own and closes
 	// their descriptors. Their trace goes to a file of the host.)
-	bool by_root = !verbose && access("/private/var/db/applehost-verbose", F_OK) == 0;
+	bool by_root = !verbose && switch_file("verbose");
 	if (by_root)
 		verbose = trace_terse = log_shared = true;
 	if (by_root)
@@ -5131,6 +5221,7 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	kernel = __darling_applehost_interface();
 	audit_start();
 	*kernel->apple_userland = true;
+#ifndef APPLEHOST_ONE_IMAGE
 	// Darling's libpthread's TSD, in its thread structure
 	// (slot 0 of a thread's TSD holds its pthread_self)
 	extern void* pthread_self(void);
@@ -5142,6 +5233,7 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 			darling_tsd_offset = i * 8;
 			break;
 		}
+#endif
 	if (!map_cache())
 	{
 		LOG("applehost: cannot map the dyld cache of " BAKED "\n");
@@ -5223,7 +5315,11 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	struct thread_entry* t = thread_entry(tid, true);
 	t->native_tp = get_tp();
 	t->apple_tsd = (uint64_t) zero_tsd;
+#ifdef APPLEHOST_ONE_IMAGE
+	t->kernel_tsd = first_tsd;
+#else
 	t->kernel_tsd = (uint64_t*) (self + darling_tsd_offset);
+#endif
 	{
 		// the first thread's stack for the emulation (see serve_call), above a page that stops a run past its end
 		char* stack = mmap((void*) 0x4e0000000000ull, HOST_STACK_SIZE + 0x4000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -5247,7 +5343,7 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	if (!say_faults)
 	{
 		char word[64] = "";
-		int fd = open("/private/var/db/applehost-faults", O_RDONLY);
+		int fd = switch_file("faults") ? open("/private/var/db/applehost-faults", O_RDONLY) : -1;
 		if (fd >= 0)
 		{
 			long n = read(fd, word, sizeof(word) - 1);
