@@ -11,11 +11,25 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+static int receiver, sender;
+static struct sockaddr_in to = { .sin_len = sizeof(to), .sin_family = AF_INET };
+
+// one datagram waiting, whatever an earlier call left (whether a refused call takes its datagram is not asked)
+static void one_waiting(const char* text)
+{
+	char rest[16];
+	while (recv(receiver, rest, sizeof(rest), MSG_DONTWAIT) > 0)
+		;
+	sendto(sender, text, 3, 0, (struct sockaddr*) &to, sizeof(to));
+	usleep(50000);
+}
+
 int main(void)
 {
 	int wrong = 0;
-	int receiver = socket(AF_INET, SOCK_DGRAM, 0), sender = socket(AF_INET, SOCK_DGRAM, 0);
-	struct sockaddr_in to = { .sin_len = sizeof(to), .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+	receiver = socket(AF_INET, SOCK_DGRAM, 0);
+	sender = socket(AF_INET, SOCK_DGRAM, 0);
+	to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 	socklen_t length = sizeof(to);
 	if (bind(receiver, (struct sockaddr*) &to, sizeof(to)) != 0 || getsockname(receiver, (struct sockaddr*) &to, &length) != 0)
 	{
@@ -29,9 +43,7 @@ int main(void)
 	char data[16];
 	struct sockaddr_in from;
 
-	sendto(sender, "one", 3, 0, (struct sockaddr*) &to, sizeof(to));
-	usleep(50000);
-
+	one_waiting("one");
 	length = sizeof(from);
 	errno = 0;
 	ssize_t n = recvfrom(receiver, data, sizeof(data), MSG_DONTWAIT, (struct sockaddr*) nothing, &length);
@@ -41,6 +53,7 @@ int main(void)
 
 	struct iovec part = { data, sizeof(data) };
 	struct msghdr message = { .msg_name = nothing, .msg_namelen = sizeof(from), .msg_iov = &part, .msg_iovlen = 1 };
+	one_waiting("one");
 	errno = 0;
 	n = recvmsg(receiver, &message, MSG_DONTWAIT);
 	ok = n == -1 && errno == EFAULT;
@@ -48,17 +61,14 @@ int main(void)
 	wrong += !ok;
 
 	message.msg_name = read_only;
+	one_waiting("one");
 	errno = 0;
 	n = recvmsg(receiver, &message, MSG_DONTWAIT);
 	ok = n == -1 && errno == EFAULT;
 	printf("recvmsg, the address in memory that may only be read: %zd, errno %d: %s\n", n, errno, ok ? "right" : "WRONG");
 	wrong += !ok;
 
-	// (whether the datagram of a refused call is still there is not asked: whatever is left is read away first)
-	while (recv(receiver, data, sizeof(data), MSG_DONTWAIT) > 0)
-		;
-	sendto(sender, "one", 3, 0, (struct sockaddr*) &to, sizeof(to));
-	usleep(50000);
+	one_waiting("one");
 	message.msg_name = &from;
 	message.msg_namelen = sizeof(from);
 	memset(&from, 0, sizeof(from));
@@ -67,8 +77,7 @@ int main(void)
 	printf("recvmsg, a good address: %zd bytes, family %d, %u bytes of address: %s\n", n, from.sin_family, message.msg_namelen, ok ? "right" : "WRONG");
 	wrong += !ok;
 
-	sendto(sender, "two", 3, 0, (struct sockaddr*) &to, sizeof(to));
-	usleep(50000);
+	one_waiting("two");
 	length = sizeof(from);
 	n = recvfrom(receiver, data, sizeof(data), MSG_DONTWAIT, (struct sockaddr*) &from, &length);
 	ok = n == 3 && memcmp(data, "two", 3) == 0 && length == sizeof(from);
