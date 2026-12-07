@@ -3292,6 +3292,11 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			name = (uint64_t) args[4];
 			length = *(const uint32_t*) args[5];
 		}
+		if (verbose && (nr == 27 || nr == 401) && args[1])
+			LOG("applehost[%d]: DBG recvmsg header %llx %llx %llx %llx %llx %llx, name writable %d\n", trace_pid,
+				((const unsigned long long*) args[1])[0], ((const unsigned long long*) args[1])[1], ((const unsigned long long*) args[1])[2],
+				((const unsigned long long*) args[1])[3], ((const unsigned long long*) args[1])[4], ((const unsigned long long*) args[1])[5],
+				(int) writable(name, length));
 		if (name && length && !writable(name, length))
 		{
 			if (verbose)
