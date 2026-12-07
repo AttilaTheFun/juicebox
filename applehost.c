@@ -1668,7 +1668,16 @@ struct jump applehost_adopt_thread(uint64_t self, uint64_t* arguments)
 
 static void helper_thread(uint64_t self, uint64_t port, void* (*function)(void*), void* argument)
 {
-	kernel_identity(self, self);
+	// Its TSD is where the emulation has put it already (the block's, at the same offset), with what the emulation
+	// keeps there for a thread from its start: the socket of its own for calls of the server among it. Not to be
+	// wiped (kernel_identity clears a block it is given): without that socket the thread's calls went out on the
+	// first thread's, and took the first thread's answers (ibtoold's main thread waited for ever for a message this
+	// thread had been given). Only what a thread of Darling's libpthread would have had besides: itself and errno.
+	uint64_t* tsd = (uint64_t*) (self + darling_tsd_offset);
+	if (!tsd[0])
+		tsd[0] = self;
+	if (!tsd[1])
+		tsd[1] = self + KERNEL_TSD_SIZE - 64;
 	function(argument);
 	for (;;)
 	{
