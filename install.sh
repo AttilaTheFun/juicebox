@@ -1032,7 +1032,7 @@ PY
 # start that many jobs, more than there are processors to run them. The count is now the smaller of the
 # processors the server may run on and the cgroup's share, rounded up; both the server (host_info, which the
 # sysctls read) and mldr (the commpage) use it.
-grep -q usable_cpus "$D/src/external/darlingserver/duct-tape/src/host.c" || python3 - "$D/src" <<'PY'
+python3 - "$D/src" <<'PY'
 import sys
 d = sys.argv[1]
 HELPER = """
@@ -1078,30 +1078,31 @@ static unsigned int usable_cpus(void)
 """
 p = d + "/external/darlingserver/duct-tape/src/host.c"
 s = open(p).read()
-old = "#define LINUX_O_CLOEXEC 02000000\n"
-assert s.count(old) == 1
-s = s.replace(old, old + HELPER % { "decls": "int sched_getaffinity(int pid, unsigned long size, void* mask);" }, 1)
-old = """			basic_info->max_cpus = sysconf(_SC_NPROCESSORS_CONF);
+if "usable_cpus" not in s:
+    old = "#define LINUX_O_CLOEXEC 02000000\n"
+    assert s.count(old) == 1
+    s = s.replace(old, old + HELPER % { "decls": "int sched_getaffinity(int pid, unsigned long size, void* mask);" }, 1)
+    old = """			basic_info->max_cpus = sysconf(_SC_NPROCESSORS_CONF);
 			basic_info->avail_cpus = sysconf(_SC_NPROCESSORS_ONLN);
 """
-assert s.count(old) == 1
-s = s.replace(old, """			basic_info->max_cpus = usable_cpus();
+    assert s.count(old) == 1
+    s = s.replace(old, """			basic_info->max_cpus = usable_cpus();
 			basic_info->avail_cpus = usable_cpus();
 """, 1)
-old = "	*cached_core_count = count_online_cores(sysconf(_SC_NPROCESSORS_CONF));\n"
-assert s.count(old) == 1
-s = s.replace(old, old + "	if (*cached_core_count > usable_cpus())\n		*cached_core_count = usable_cpus();\n", 1)
-open(p, "w").write(s)
-
+    old = "	*cached_core_count = count_online_cores(sysconf(_SC_NPROCESSORS_CONF));\n"
+    assert s.count(old) == 1
+    s = s.replace(old, old + "	if (*cached_core_count > usable_cpus())\n		*cached_core_count = usable_cpus();\n", 1)
+    open(p, "w").write(s)
 p = d + "/startup/mldr/commpage.c"
 s = open(p).read()
-old = "void commpage_setup(bool _64bit)"
-assert s.count(old) == 1
-s = s.replace(old, "#include <fcntl.h>\n#include <sched.h>\n" + HELPER % { "decls": "extern int sched_getaffinity(int pid, unsigned long size, void* mask);" } + "\n" + old, 1)
-assert s.count("sysconf(_SC_NPROCESSORS_CONF)") >= 1 and s.count("sysconf(_SC_NPROCESSORS_ONLN)") >= 1
-s = s.replace("sysconf(_SC_NPROCESSORS_CONF)", "usable_cpus()").replace("sysconf(_SC_NPROCESSORS_ONLN)", "usable_cpus()")
-s = s.replace("		count = (unsigned int) usable_cpus();\n", "		count = (unsigned int) sysconf(_SC_NPROCESSORS_ONLN);\n", 1)
-open(p, "w").write(s)
+if "usable_cpus" not in s:
+    old = "void commpage_setup(bool _64bit)"
+    assert s.count(old) == 1
+    s = s.replace(old, "#include <fcntl.h>\n#include <sched.h>\n" + HELPER % { "decls": "" } + "\n" + old, 1)
+    assert s.count("sysconf(_SC_NPROCESSORS_CONF)") >= 1 and s.count("sysconf(_SC_NPROCESSORS_ONLN)") >= 1
+    s = s.replace("sysconf(_SC_NPROCESSORS_CONF)", "usable_cpus()").replace("sysconf(_SC_NPROCESSORS_ONLN)", "usable_cpus()")
+    s = s.replace("		count = (unsigned int) usable_cpus();\n", "		count = (unsigned int) sysconf(_SC_NPROCESSORS_ONLN);\n", 1)
+    open(p, "w").write(s)
 PY
 cd "$D/build" && ninja system_loader system_kernel mldr darlingserver darling iokitd 2>&1 | grep -E "error|FAILED|warning: unused" | head -15
 # installed by rename: running processes keep the files they mapped
