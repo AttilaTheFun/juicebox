@@ -32,11 +32,16 @@ How a process is put together (`applehost.c` has the long version):
   as Darling's build made them) with `applehost-libc.c` for the eighty-odd plain functions the two took from the
   rest of libSystem, and mldr loads it as it is: 3,850 Linux calls a start where there were 5,750, and 22% less
   time (both builds by turns in one boot). What Darling's dyld and libSystem did for the emulation at a start is in
-  `applehost-libc.c`'s last part, with why each piece is there. With it the system boots, the simulator runs and
-  the thread tests pass; what keeps it from being the default: `xcrun actool --version` never returns (ibtoold
-  asks CoreSimulatorService for the disk images, which asks simdiskimaged, whose answer does not arrive), so a
-  build with an asset catalog hangs; and netbiosd, which passes recvmsg an address that is not mapped (it lay in
-  one of Darling's libraries before, and was written to), ends on it where it should be told EFAULT.
+  `applehost-libc.c`'s last part, with why each piece is there. With it the system boots, the simulator runs, the
+  thread tests pass, Visor builds and its UI test passes. Known gap: a process spawned to start suspended
+  (`POSIX_SPAWN_START_SUSPENDED`) is not stopped at its start, which only Darling's dyld did. And netbiosd, which
+  passes recvmsg an address that is not mapped (it lay in one of Darling's libraries before, and was written to),
+  ends on it where it should be told EFAULT.
+- **Where dyld's list of images is, the server knows from a process's first moment**, as XNU does: applehost reads
+  it from dyld's own file as it maps it (the section `__all_image_info`) and tells the server, and passes dyld's
+  own later report on. `task_info(TASK_DYLD_INFO)` waits in the server until it has been told; before, Darling's
+  dyld told it of Darling's list, and with the one image nothing did (Xcode's actool and Safari in the simulator
+  waited for ever).
 - **dyld uses the cache's loaders for the system's programs.** The cache holds, for each of the system's programs,
   what dyld would work out at its start (which libraries, what to bind), under the hash of the program's code
   directory. applehost gives each program its own hash (`executable_cdhash`, where the loader's was random), so
@@ -106,6 +111,18 @@ harmless), into the root once `rebuild.sh` has made it, or into a directory besi
 and, for runs without launchd, `mkdir -p /var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/{C,T,0}`. With
 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`: actool, ibtool for AppKit, momc, clang, swiftc,
 codesign and xcrun work under `run-init.sh`; ibtool for iOS needs step 5 and launchd.
+
+Xcode's Metal compiler (Apple Cross, 2026-12-07; Xcode 27.2): it is not in Xcode.app but a MobileAsset
+(`xcodebuild -downloadComponent MetalToolchain` on the Mac), mounted there as a cryptex at
+`/private/var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain-<version>/Metal.xctoolchain`.
+Copy that mount into the root (say `/Library/Developer/Toolchains/Metal.xctoolchain`) and call `usr/bin/metal` and
+`usr/bin/metallib` by path (`xcrun metal` says "missing Metal Toolchain": it looks the asset up). They run under
+`run-init.sh`, with no GPU and no daemon, in about 110 ms and 47 ms, and with `SDKROOT` set their output is a Mac's
+byte for byte: a `.metallib` always; an `.air` when the three paths it records are spelled as on the Mac (the
+source's, the sysroot's: the versioned SDK name xcrun resolves, and with debug information the compiler's own).
+For the last, make the Mac's path at the top of the job, since `/var/run` is emptied at every start of a container:
+`mkdir -p` the cryptex directory and `cp -al` the toolchain into it (a symbolic link is not enough: the compiler
+records its resolved path), then call `metal` through that path.
 
 **5. The simulator.** In the VM, `xcrun simctl list runtimes` mounts the runtime; copy it from the cryptex mount
 (the mount below `CoreSimulator/Volumes` comes and goes), 17.5 GB, about 3 minutes:
