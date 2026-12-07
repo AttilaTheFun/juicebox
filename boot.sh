@@ -9,6 +9,23 @@ export DPREFIX=${DPREFIX:-$HOME/.macos-prefix}
 LOG=$(mktemp /tmp/macos-boot.XXXXXX)
 stop() { for p in $(ps -eo pid,args | awk -v d="darlingserver $DPREFIX" 'index($0, d) && !/awk/ {print $1}'); do kill -9 "$p"; done; }
 stop; sleep 1
+# As many processors as the container's share of them (its cgroup's cpu.max): where the share is smaller than the
+# processors this may run on (8 of 9 in a Nimbus lease), the boot is held to the first so many of them. What Apple's
+# programs are told is then both what they can use and one more than the highest processor's number (install.sh:
+# with nine processors' numbers and a count of 8, the simulator's SpringBoard ended soon after the home screen).
+if read -r quota period < /sys/fs/cgroup/cpu.max 2>/dev/null && [ "$quota" != max ] && [ "${period:-0}" -gt 0 ] && command -v taskset > /dev/null; then
+	share=$(( (quota + period - 1) / period ))
+	allowed=$(taskset -pc $$ 2>/dev/null | sed 's/.*: //')
+	list=$(python3 -c '
+import sys
+cpus = []
+for part in sys.argv[1].split(","):
+    a, _, b = part.partition("-")
+    cpus += range(int(a), int(b or a) + 1)
+n = int(sys.argv[2])
+print(",".join(map(str, cpus[:n])) if 0 < n < len(cpus) else "")' "$allowed" "$share" 2>/dev/null)
+	[ -n "$list" ] && taskset -pc "$list" $$ > /dev/null
+fi
 # The Mac's UUID (gethostuuid, IOPlatformUUID) is made from Linux's machine ID, which a container's image leaves
 # empty. Without one gethostuuid fails, and clang, whose lock on a module being built names its owner by that UUID,
 # gives the lock up: compiles that run side by side each build the same modules into the shared cache and read each

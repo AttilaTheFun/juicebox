@@ -54,8 +54,11 @@ How a process is put together (`applehost.c` has the long version):
 - **As many processors as the container may use.** `hw.ncpu`, `hw.activecpu` and the commpage said how many
   processors Linux sees, whatever the container's share of them (its cgroup's `cpu.max`) and whichever it is held
   to (`taskset`, a cpuset): 9 in a lease with a share of 8. Bazel, make and Swift's build system start that many
-  jobs. The count is now the smaller of the processors the server may run on and the cgroup's share, as a Mac VM
-  with 6 processors says 6 (`install.sh`, in darlingserver's `host_info` and mldr's commpage).
+  jobs. `boot.sh` now holds a boot to as many processors as the share, and the count is one more than the highest
+  number of the processors a process may run on, as a Mac VM with 6 processors says 6 (`install.sh`, in
+  darlingserver's `host_info` and processor list and in mldr's commpage). Not how many there are, because something
+  still goes by Linux's number of the processor a thread is on, and is not found yet: with a count of 8 and threads
+  on processor 8 the simulator's SpringBoard ended soon after the home screen.
 - **Where dyld's list of images is, the server knows from a process's first moment**, as XNU does: applehost reads
   it from dyld's own file as it maps it (the section `__all_image_info`) and tells the server, and passes dyld's
   own later report on. `task_info(TASK_DYLD_INFO)` waits in the server until it has been told; before, Darling's

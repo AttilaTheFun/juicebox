@@ -1027,17 +1027,21 @@ for name in ("read", "write"):
 PY
 # How many processors there are: as many as this container may use, not as many as the machine under it has. A
 # Mac VM with 6 processors says 6 (hw.ncpu, hw.activecpu, the commpage). Here the count was Linux's of the
-# processors there are, whatever the container's share of them (cpu.max) and whatever processors it is held to
-# (taskset, cpuset): 9 in a lease with a share of 8, and 9 with the boot held to 6. Bazel, make and Swift's build
-# start that many jobs, more than there are processors to run them. The count is now the smaller of the
-# processors the server may run on and the cgroup's share, rounded up; both the server (host_info, which the
-# sysctls read) and mldr (the commpage) use it.
+# processors there are, whatever processors the container is held to (taskset, a cpuset) and whatever its share
+# of them (cpu.max): 9 in a lease with a share of 8, and 9 with the boot held to 6. Bazel, make and Swift's build
+# start that many jobs, more than there are processors to run them. The count is now one more than the highest
+# number of the processors the process may run on (6 for processors 0 to 5), and boot.sh holds a boot to as many
+# processors as its share. Both the server (host_info, which the sysctls read; the processors it lists) and mldr
+# (the commpage) use it.
+# Why the highest number and not how many: something here still goes by Linux's number of the processor a thread
+# is on (not found yet). With a count of 8 and threads on processor 8, SpringBoard ended soon after the simulator's
+# home screen, in two runs of two; held to processors 0 to 7 with the same count, and to 0 to 5 with 6, it ran.
 python3 - "$D/src" <<'PY'
 import sys
 d = sys.argv[1]
 HELPER = """
-// (juicebox) the processors this container may use: those the process may run on, and no more than its cgroup's
-// share of processor time (cpu.max: "quota period", or "max")
+// (juicebox) the processors this container may use: those the process may run on (boot.sh holds a boot to as many
+// as its cgroup's share)
 %(decls)s
 static unsigned int usable_cpus(void)
 {
@@ -1046,28 +1050,13 @@ static unsigned int usable_cpus(void)
 		return cached;
 	unsigned long mask[16] = { 0 };
 	unsigned int count = 0;
+	// (one more than the highest processor's number: see above)
 	if (sched_getaffinity(0, sizeof(mask), (void*) mask) == 0)
 		for (unsigned int i = 0; i < 16; i++)
-			count += (unsigned int) __builtin_popcountl(mask[i]);
+			if (mask[i])
+				count = i * 8 * (unsigned int) sizeof(long) + 8 * (unsigned int) sizeof(long) - (unsigned int) __builtin_clzl(mask[i]);
 	if (count == 0)
 		count = (unsigned int) sysconf(_SC_NPROCESSORS_ONLN);
-	int fd = open("/sys/fs/cgroup/cpu.max", 0 /* O_RDONLY */ | 02000000 /* O_CLOEXEC */);
-	if (fd >= 0)
-	{
-		char text[64] = { 0 };
-		long n = read(fd, text, sizeof(text) - 1);
-		close(fd);
-		unsigned long quota = 0, period = 0;
-		int i = 0;
-		for (; i < n && text[i] >= '0' && text[i] <= '9'; i++)
-			quota = quota * 10 + (unsigned long) (text[i] - '0');
-		for (; i < n && text[i] == ' '; i++)
-			;
-		for (; i < n && text[i] >= '0' && text[i] <= '9'; i++)
-			period = period * 10 + (unsigned long) (text[i] - '0');
-		if (quota > 0 && period > 0 && (quota + period - 1) / period < count)
-			count = (unsigned int) ((quota + period - 1) / period);
-	}
 	if (count == 0)
 		count = 1;
 	if (count > 255)
@@ -1122,7 +1111,7 @@ s = open(p).read()
 if "usable_cpus" not in s:
     old = "void commpage_setup(bool _64bit)"
     assert s.count(old) == 1
-    s = s.replace(old, "#include <fcntl.h>\n#include <sched.h>\n" + HELPER % { "decls": "" } + "\n" + old, 1)
+    s = s.replace(old, "#include <sched.h>\n" + HELPER % { "decls": "" } + "\n" + old, 1)
     assert s.count("sysconf(_SC_NPROCESSORS_CONF)") >= 1 and s.count("sysconf(_SC_NPROCESSORS_ONLN)") >= 1
     s = s.replace("sysconf(_SC_NPROCESSORS_CONF)", "usable_cpus()").replace("sysconf(_SC_NPROCESSORS_ONLN)", "usable_cpus()")
     s = s.replace("		count = (unsigned int) usable_cpus();\n", "		count = (unsigned int) sysconf(_SC_NPROCESSORS_ONLN);\n", 1)
