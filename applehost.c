@@ -1678,6 +1678,11 @@ static void helper_thread(uint64_t self, uint64_t port, void* (*function)(void*)
 		tsd[0] = self;
 	if (!tsd[1])
 		tsd[1] = self + KERNEL_TSD_SIZE - 64;
+	// The emulation starts a thread with every signal blocked, and Darling's libpthread then gave the thread its
+	// maker's mask. The server's own signals must reach this thread: it asks a thread to do things in its process by
+	// one of them (to copy a Mach message a kqueue is waiting for, among them), and waits for it.
+	unsigned long servers = 0xful << 31; // Linux signals 32 to 35
+	linux_syscall(1 /* SIG_UNBLOCK */, (long) &servers, 0, 8, 0, 0, LINUX_NR_rt_sigprocmask);
 	function(argument);
 	for (;;)
 	{
