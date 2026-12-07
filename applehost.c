@@ -2244,6 +2244,16 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		timers_to_nanoseconds((void*) args[1], args[2]);
 	switch (nr)
 	{
+	case 483: // csrctl(operation, buffer, size)
+		// EXPERIMENT (switch "sip"): System Integrity Protection is on, as on a Mac: a check of any of its
+		// permissions is refused. The emulation allowed all of them, which is a Mac with it turned off.
+		if (args[0] == 0 /* CSR_SYSCALL_CHECK */ && switch_file("sip"))
+		{
+			ret = -1; // EPERM
+			break;
+		}
+		ret = bsd(nr, args);
+		break;
 	case SYS_madvise:
 		if (args[2] == 7 || args[2] == 8 || args[2] == 11)
 		{
