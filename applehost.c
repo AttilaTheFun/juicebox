@@ -4965,6 +4965,43 @@ static bool has_key(const char** apple, const char* key)
 	return false;
 }
 
+// Where dyld's list of images is, told to the server before the program runs an instruction: the section
+// __all_image_info of dyld's own file, as XNU takes it when it loads dyld (task_info(TASK_DYLD_INFO) answers with it
+// from the process's first moment). The server waits to answer until it has been told. dyld's own report
+// (PROC_INFO_CALL_SET_DYLD_IMAGES, passed on in unix_syscall) comes when it has loaded the program's libraries, and
+// code that runs before that asks: MobileSafari in the simulator, of itself, which then waited for ever (once
+// nothing of Darling's told the server first: applehost as one image).
+static void tell_image_list(uint64_t dyld)
+{
+	const struct mach_header_64* mh = (const struct mach_header_64*) dyld;
+	const struct load_command* lc = (const struct load_command*) (mh + 1);
+	uint64_t text = 0, address = 0, size = 0;
+	bool has_text = false;
+	for (uint32_t i = 0; i < mh->ncmds; i++, lc = (const struct load_command*) ((const char*) lc + lc->cmdsize))
+	{
+		if (lc->cmd != LC_SEGMENT_64)
+			continue;
+		const struct segment_command_64* segment = (const struct segment_command_64*) lc;
+		if (!has_text && strcmp(segment->segname, "__TEXT") == 0)
+		{
+			text = segment->vmaddr;
+			has_text = true;
+		}
+		const struct section_64* section = (const struct section_64*) (segment + 1);
+		for (uint32_t k = 0; k < segment->nsects; k++)
+			if (strncmp(section[k].sectname, "__all_image_info", 16) == 0)
+			{
+				address = section[k].addr;
+				size = section[k].size;
+			}
+	}
+	if (verbose)
+		LOG("applehost[%d]: dyld's image list (its section __all_image_info) is at 0x%llx, %llu bytes\n", trace_pid,
+			(unsigned long long) (address ? address - text + dyld : 0), (unsigned long long) size);
+	if (address && has_text)
+		kernel->set_dyld_info(address - text + dyld, size);
+}
+
 // a copy of the stack's vectors below the stack mldr made (its strings stay where they are), with XNU's apple strings
 // added, into exec_vectors; how many words
 static char executable_path[1100];
@@ -5328,6 +5365,7 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 		LOG("applehost: no arm64e dyld at " BAKED "/dyld or /usr/lib/dyld\n");
 		return 71;
 	}
+	tell_image_list(dyld);
 	long tid = linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid);
 	struct thread_entry* t = thread_entry(tid, true);
 	t->native_tp = get_tp();
