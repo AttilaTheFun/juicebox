@@ -3278,9 +3278,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 	case 403: // recvfrom_nocancel
 	{
 		// The sender's address goes into the caller's memory: XNU answers EFAULT where that is not memory it may write.
-		// The emulation writes there itself, and a write to nothing ends the process: netbiosd, which hands recvmsg
-		// an address for the name that is no mapping of its own (with Darling's libraries loaded one of them lay
-		// there, and was written to).
+		// The emulation writes there itself, and a write to nothing ends the process. tools/calls/recv-fault.c
 		uint64_t name = 0, length = 0;
 		if ((nr == 27 || nr == 401) && args[1] && writable((uint64_t) args[1], 48))
 		{
@@ -3292,11 +3290,6 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			name = (uint64_t) args[4];
 			length = *(const uint32_t*) args[5];
 		}
-		if (verbose && (nr == 27 || nr == 401) && args[1])
-			LOG("applehost[%d]: DBG recvmsg header %llx %llx %llx %llx %llx %llx, name writable %d\n", trace_pid,
-				((const unsigned long long*) args[1])[0], ((const unsigned long long*) args[1])[1], ((const unsigned long long*) args[1])[2],
-				((const unsigned long long*) args[1])[3], ((const unsigned long long*) args[1])[4], ((const unsigned long long*) args[1])[5],
-				(int) writable(name, length));
 		if (name && length && !writable(name, length))
 		{
 			if (verbose)
