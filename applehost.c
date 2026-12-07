@@ -56,6 +56,7 @@ struct darling_applehost_interface
 	bool* apple_userland;
 	void (**thread_adopt)(void*, int);
 	void (*thread_exit)(void); // gives back the calling thread's alternate signal stack (sigexc_thread_exit)
+	int (*set_dyld_info)(unsigned long long address, unsigned long long length); // tells the server where dyld's image list is
 };
 extern const struct darling_applehost_interface* __darling_applehost_interface(void);
 static const struct darling_applehost_interface* kernel;
@@ -2968,7 +2969,23 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		break;
 	case SYS_proc_info:
 		if (args[0] == PROC_INFO_CALL_SET_DYLD_IMAGES)
-			ret = 0; // dyld tells the kernel where its image list is (for debuggers and crash reports): nothing keeps it here
+		{
+			// dyld tells the kernel where its image list is (a task_dyld_info: the address, the size, the format), for
+			// whoever asks the task for it: task_info(TASK_DYLD_INFO), which the server answers, and waits to answer
+			// until it has been told. Darling's dyld told it of its own list, of applehost and Darling's libraries;
+			// this is the list of the program's, and with applehost as one image the only telling there is (without
+			// it Xcode's ibtoold, which asks about itself, waited for ever, and actool for ibtoold).
+			if (args[4] && (uint64_t) args[5] >= 16)
+			{
+				uint64_t list[2];
+				memcpy(list, (const void*) args[4], sizeof(list));
+				if (verbose)
+					LOG("applehost[%d]: dyld's image list is at 0x%llx, %llu bytes\n", trace_pid, (unsigned long long) list[0],
+						(unsigned long long) list[1]);
+				kernel->set_dyld_info(list[0], list[1]);
+			}
+			ret = 0;
+		}
 		else if (args[0] == 2 && args[2] == 30 && args[4] && args[5] >= 4)
 		{
 			// PROC_PIDPLATFORMINFO: the platform a process was built for, from its program. (It said macOS for every
@@ -4948,6 +4965,43 @@ static bool has_key(const char** apple, const char* key)
 	return false;
 }
 
+// Where dyld's list of images is, told to the server before the program runs an instruction: the section
+// __all_image_info of dyld's own file, as XNU takes it when it loads dyld (task_info(TASK_DYLD_INFO) answers with it
+// from the process's first moment). The server waits to answer until it has been told. dyld's own report
+// (PROC_INFO_CALL_SET_DYLD_IMAGES, passed on in unix_syscall) comes when it has loaded the program's libraries, and
+// code that runs before that asks: MobileSafari in the simulator, of itself, which then waited for ever (once
+// nothing of Darling's told the server first: applehost as one image).
+static void tell_image_list(uint64_t dyld)
+{
+	const struct mach_header_64* mh = (const struct mach_header_64*) dyld;
+	const struct load_command* lc = (const struct load_command*) (mh + 1);
+	uint64_t text = 0, address = 0, size = 0;
+	bool has_text = false;
+	for (uint32_t i = 0; i < mh->ncmds; i++, lc = (const struct load_command*) ((const char*) lc + lc->cmdsize))
+	{
+		if (lc->cmd != LC_SEGMENT_64)
+			continue;
+		const struct segment_command_64* segment = (const struct segment_command_64*) lc;
+		if (!has_text && strcmp(segment->segname, "__TEXT") == 0)
+		{
+			text = segment->vmaddr;
+			has_text = true;
+		}
+		const struct section_64* section = (const struct section_64*) (segment + 1);
+		for (uint32_t k = 0; k < segment->nsects; k++)
+			if (strncmp(section[k].sectname, "__all_image_info", 16) == 0)
+			{
+				address = section[k].addr;
+				size = section[k].size;
+			}
+	}
+	if (verbose)
+		LOG("applehost[%d]: dyld's image list (its section __all_image_info) is at 0x%llx, %llu bytes\n", trace_pid,
+			(unsigned long long) (address ? address - text + dyld : 0), (unsigned long long) size);
+	if (address && has_text)
+		kernel->set_dyld_info(address - text + dyld, size);
+}
+
 // a copy of the stack's vectors below the stack mldr made (its strings stay where they are), with XNU's apple strings
 // added, into exec_vectors; how many words
 static char executable_path[1100];
@@ -5311,6 +5365,7 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 		LOG("applehost: no arm64e dyld at " BAKED "/dyld or /usr/lib/dyld\n");
 		return 71;
 	}
+	tell_image_list(dyld);
 	long tid = linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid);
 	struct thread_entry* t = thread_entry(tid, true);
 	t->native_tp = get_tp();
