@@ -2245,9 +2245,12 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 	switch (nr)
 	{
 	case 483: // csrctl(operation, buffer, size)
-		// EXPERIMENT (switch "sip"): System Integrity Protection is on, as on a Mac: a check of any of its
-		// permissions is refused. The emulation allowed all of them, which is a Mac with it turned off.
-		if (args[0] == 0 /* CSR_SYSCALL_CHECK */ && switch_file("sip"))
+		// EXPERIMENT (switch "sip"): this is not an Apple-internal system. The emulation allows every permission of
+		// System Integrity Protection that is asked about, which is a Mac with it off; CSR_ALLOW_APPLE_INTERNAL
+		// among them, which says the system is one of Apple's own. dyld then expects libraries of the shared cache
+		// to be replaced by files, and asks about each of them, three times, at every start of every program.
+		if (args[0] == 0 /* CSR_SYSCALL_CHECK */ && args[1] && args[2] >= 4 && (*(const uint32_t*) args[1] & 0x10 /* CSR_ALLOW_APPLE_INTERNAL */)
+			&& switch_file("sip"))
 		{
 			ret = -1; // EPERM
 			break;
