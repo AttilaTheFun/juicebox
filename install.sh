@@ -1025,6 +1025,98 @@ for name in ("read", "write"):
         s = s[:at] + "    struct epoll_event ev;\n\n    kn->kn_flags &= ~KNFL_HANGUP_PARKED; /* armed with its own events below */\n" + s[at + len("    struct epoll_event ev;\n"):]
     open(p, "w").write(s)
 PY
+# How many processors there are: as many as this container may use, not as many as the machine under it has. A
+# Mac VM with 6 processors says 6 (hw.ncpu, hw.activecpu, the commpage). Here the count was Linux's of the
+# processors there are, whatever processors the container is held to (taskset, a cpuset) and whatever its share
+# of them (cpu.max): 9 in a lease with a share of 8, and 9 with the boot held to 6. Bazel, make and Swift's build
+# start that many jobs, more than there are processors to run them. The count is now one more than the highest
+# number of the processors the process may run on (6 for processors 0 to 5), and boot.sh holds a boot to as many
+# processors as its share. Both the server (host_info, which the sysctls read; the processors it lists) and mldr
+# (the commpage) use it.
+# Why the highest number and not how many: something here still goes by Linux's number of the processor a thread
+# is on (not found yet). With a count of 8 and threads on processor 8, SpringBoard ended soon after the simulator's
+# home screen, in two runs of two; held to processors 0 to 7 with the same count, and to 0 to 5 with 6, it ran.
+python3 - "$D/src" <<'PY'
+import sys
+d = sys.argv[1]
+HELPER = """
+// (juicebox) the processors this container may use: those the process may run on (boot.sh holds a boot to as many
+// as its cgroup's share)
+%(decls)s
+static unsigned int usable_cpus(void)
+{
+	static unsigned int cached;
+	if (cached)
+		return cached;
+	unsigned long mask[16] = { 0 };
+	unsigned int count = 0;
+	// (one more than the highest processor's number: see above)
+	if (sched_getaffinity(0, sizeof(mask), (void*) mask) == 0)
+		for (unsigned int i = 0; i < 16; i++)
+			if (mask[i])
+				count = i * 8 * (unsigned int) sizeof(long) + 8 * (unsigned int) sizeof(long) - (unsigned int) __builtin_clzl(mask[i]);
+	if (count == 0)
+		count = (unsigned int) sysconf(_SC_NPROCESSORS_ONLN);
+	if (count == 0)
+		count = 1;
+	if (count > 255)
+		count = 255;
+	cached = count;
+	return count;
+}
+"""
+p = d + "/external/darlingserver/duct-tape/src/host.c"
+s = open(p).read()
+if "usable_cpus" not in s:
+    old = "#define LINUX_O_CLOEXEC 02000000\n"
+    assert s.count(old) == 1
+    s = s.replace(old, old + HELPER % { "decls": "int sched_getaffinity(int pid, unsigned long size, void* mask);" }, 1)
+    old = """			basic_info->max_cpus = sysconf(_SC_NPROCESSORS_CONF);
+			basic_info->avail_cpus = sysconf(_SC_NPROCESSORS_ONLN);
+"""
+    assert s.count(old) == 1
+    s = s.replace(old, """			basic_info->max_cpus = usable_cpus();
+			basic_info->avail_cpus = usable_cpus();
+""", 1)
+    old = "	*cached_core_count = count_online_cores(sysconf(_SC_NPROCESSORS_CONF));\n"
+    assert s.count(old) == 1
+    s = s.replace(old, old + "	if (*cached_core_count > usable_cpus())\n		*cached_core_count = usable_cpus();\n", 1)
+    open(p, "w").write(s)
+# (every count the server gives is this one: the processors of host_processor_info and of the processor set, and the
+# load averages' divisor. With hw.ncpu 8 and nine processors listed, SpringBoard ended soon after the home screen.)
+p = d + "/external/darlingserver/duct-tape/src/host.c"
+s = open(p).read()
+if "dtape_usable_cpus" not in s:
+    old = "static void cache_core_count(void* context) {"
+    assert s.count(old) == 1
+    s = s.replace(old, "unsigned int dtape_usable_cpus(void) { return usable_cpus(); }\n\n" + old, 1)
+    old = "			long ncpu = sysconf(_SC_NPROCESSORS_ONLN);\n"
+    assert s.count(old) == 1
+    s = s.replace(old, "			long ncpu = usable_cpus();\n", 1)
+    open(p, "w").write(s)
+p = d + "/external/darlingserver/duct-tape/src/processor.c"
+s = open(p).read()
+if "dtape_usable_cpus" not in s:
+    old = "int get_nprocs_conf(void);\n"
+    assert s.count(old) == 1
+    s = s.replace(old, old + "unsigned int dtape_usable_cpus(void); // (host.c)\n", 1)
+    assert s.count("	processor_count = get_nprocs_conf();") == 1 and s.count("	processor_avail_count = get_nprocs();") == 1
+    assert s.count("		basic_info->processor_count = get_nprocs();") == 1
+    s = s.replace("	processor_count = get_nprocs_conf();", "	processor_count = dtape_usable_cpus();", 1)
+    s = s.replace("	processor_avail_count = get_nprocs();", "	processor_avail_count = dtape_usable_cpus();", 1)
+    s = s.replace("		basic_info->processor_count = get_nprocs();", "		basic_info->processor_count = dtape_usable_cpus();", 1)
+    open(p, "w").write(s)
+p = d + "/startup/mldr/commpage.c"
+s = open(p).read()
+if "usable_cpus" not in s:
+    old = "void commpage_setup(bool _64bit)"
+    assert s.count(old) == 1
+    s = s.replace(old, "#include <sched.h>\n" + HELPER % { "decls": "" } + "\n" + old, 1)
+    assert s.count("sysconf(_SC_NPROCESSORS_CONF)") >= 1 and s.count("sysconf(_SC_NPROCESSORS_ONLN)") >= 1
+    s = s.replace("sysconf(_SC_NPROCESSORS_CONF)", "usable_cpus()").replace("sysconf(_SC_NPROCESSORS_ONLN)", "usable_cpus()")
+    s = s.replace("		count = (unsigned int) usable_cpus();\n", "		count = (unsigned int) sysconf(_SC_NPROCESSORS_ONLN);\n", 1)
+    open(p, "w").write(s)
+PY
 cd "$D/build" && ninja system_loader system_kernel mldr darlingserver darling iokitd 2>&1 | grep -E "error|FAILED|warning: unused" | head -15
 # installed by rename: running processes keep the files they mapped
 put() { cp "$1" "$2.new" && mv "$2.new" "$2"; }
