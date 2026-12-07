@@ -32,6 +32,19 @@ int main(void)
 	STEP("stat x 200000", { struct stat st; for (long i = 0; i < 200000; i++) stat("/usr/include/stdio.h", &st); })
 	STEP("stat of nothing x 200000", { struct stat st; for (long i = 0; i < 200000; i++) stat("/usr/include/nothing-here.h", &st); })
 	STEP("open+read+close x 50000", { char b[4096]; for (long i = 0; i < 50000; i++) { int f = open("/usr/share/dict/words", O_RDONLY); read(f, b, sizeof(b)); close(f); } })
+	// (what a build system's sandbox does for every action: a tree of links made, looked through, and taken down)
+	char directory[64], name[128], other[128];
+	snprintf(directory, sizeof(directory), "/tmp/costs.%d", (int) getpid());
+	mkdir(directory, 0755);
+	STEP("symlink x 20000", for (long i = 0; i < 20000; i++) { snprintf(name, sizeof(name), "%s/l%ld", directory, i); symlink("/usr/include/stdio.h", name); })
+	STEP("lstat of a link x 20000", { struct stat st; for (long i = 0; i < 20000; i++) { snprintf(name, sizeof(name), "%s/l%ld", directory, i); lstat(name, &st); } })
+	STEP("stat through a link x 20000", { struct stat st; for (long i = 0; i < 20000; i++) { snprintf(name, sizeof(name), "%s/l%ld", directory, i); stat(name, &st); } })
+	STEP("readlink x 20000", { char b[256]; for (long i = 0; i < 20000; i++) { snprintf(name, sizeof(name), "%s/l%ld", directory, i); x += readlink(name, b, sizeof(b)); } })
+	STEP("rename x 20000", for (long i = 0; i < 20000; i++) { snprintf(name, sizeof(name), "%s/l%ld", directory, i); snprintf(other, sizeof(other), "%s/m%ld", directory, i); rename(name, other); })
+	STEP("unlink x 20000", for (long i = 0; i < 20000; i++) { snprintf(name, sizeof(name), "%s/m%ld", directory, i); unlink(name); })
+	STEP("mkdir + rmdir x 20000", for (long i = 0; i < 20000; i++) { snprintf(name, sizeof(name), "%s/d%ld", directory, i); mkdir(name, 0755); rmdir(name); })
+	STEP("create + write + close + unlink x 20000", for (long i = 0; i < 20000; i++) { snprintf(name, sizeof(name), "%s/f%ld", directory, i); int f = open(name, O_WRONLY | O_CREAT, 0644); write(f, name, 64); close(f); unlink(name); })
+	rmdir(directory);
 	STEP("getpid x 1000000", for (long i = 0; i < 1000000; i++) x += getppid();)
 	return 0;
 }
