@@ -4967,39 +4967,47 @@ static char* put_hex(char* p, uint64_t v)
 // what that allows, without the text of /proc/self/maps being read (PROCMAP_QUERY, Linux 6.11): the first and the
 // last byte are asked about. "Yes" where Linux cannot be asked: as before, the emulation then writes and sees.
 // (The descriptor is kept, for the process that opened it: a fork's child has the parent's, which speaks of the
-// parent's memory, and opens its own.)
+// parent's memory, and opens its own. A daemon that closes every descriptor it did not open closes this one too,
+// netbiosd for one: an answer that is neither yes nor "no mapping" has it opened again, once.)
 static bool writable(uint64_t address, uint64_t length)
 {
 	static int maps = -1;
 	static long maps_pid;
 	long pid = linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */);
-	if (maps < 0 || maps_pid != pid)
-	{
-		long fd = linux_syscall(-100, (long) "/proc/self/maps", 0 /* O_RDONLY */ | 02000000 /* O_CLOEXEC */, 0, 0, 0, 56 /* openat */);
-		if (fd < 0)
-			return true;
-		// (above the descriptors a program counts on)
-		long high = linux_syscall(fd, 1030 /* F_DUPFD_CLOEXEC */, 16000, 0, 0, 0, 25 /* fcntl */);
-		if (high >= 0)
-		{
-			linux_syscall(fd, 0, 0, 0, 0, 0, 57 /* close */);
-			fd = high;
-		}
-		maps = (int) fd;
-		maps_pid = pid;
-	}
 	const uint64_t ends[2] = { address, address + (length ? length - 1 : 0) };
-	for (int i = 0; i < 2; i++)
+	for (int attempt = 0; attempt < 2; attempt++)
 	{
-		struct { uint64_t size, flags, address, start, end, vma_flags, page_size, offset, inode; uint32_t major, minor, name_size, build_size;
-			uint64_t name, build; } query = { .size = 104, .address = ends[i] };
-		long r = linux_syscall(maps, 0xC0686611 /* PROCMAP_QUERY */, (long) &query, 0, 0, 0, 29 /* ioctl */);
-		if (r == -2 /* ENOENT: no mapping there */)
-			return false;
-		if (r < 0)
+		if (maps < 0 || maps_pid != pid)
+		{
+			long fd = linux_syscall(-100, (long) "/proc/self/maps", 0 /* O_RDONLY */ | 02000000 /* O_CLOEXEC */, 0, 0, 0, 56 /* openat */);
+			if (fd < 0)
+				return true;
+			// (above the descriptors a program counts on)
+			long high = linux_syscall(fd, 1030 /* F_DUPFD_CLOEXEC */, 16000, 0, 0, 0, 25 /* fcntl */);
+			if (high >= 0)
+			{
+				linux_syscall(fd, 0, 0, 0, 0, 0, 57 /* close */);
+				fd = high;
+			}
+			maps = (int) fd;
+			maps_pid = pid;
+		}
+		bool asked = true;
+		for (int i = 0; i < 2 && asked; i++)
+		{
+			struct { uint64_t size, flags, address, start, end, vma_flags, page_size, offset, inode; uint32_t major, minor, name_size, build_size;
+				uint64_t name, build; } query = { .size = 104, .address = ends[i] };
+			long r = linux_syscall(maps, 0xC0686611 /* PROCMAP_QUERY */, (long) &query, 0, 0, 0, 29 /* ioctl */);
+			if (r == -2 /* ENOENT: no mapping there */)
+				return false;
+			if (r < 0)
+				asked = false;
+			else if (!(query.vma_flags & 2 /* PROCMAP_QUERY_VMA_WRITABLE */))
+				return false;
+		}
+		if (asked)
 			return true;
-		if (!(query.vma_flags & 2 /* PROCMAP_QUERY_VMA_WRITABLE */))
-			return false;
+		maps = -1; // (not ours any more, or not this at all: left as it is, whoever's it is now)
 	}
 	return true;
 }
