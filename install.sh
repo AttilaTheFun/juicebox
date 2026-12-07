@@ -1093,6 +1093,30 @@ if "usable_cpus" not in s:
     assert s.count(old) == 1
     s = s.replace(old, old + "	if (*cached_core_count > usable_cpus())\n		*cached_core_count = usable_cpus();\n", 1)
     open(p, "w").write(s)
+# (every count the server gives is this one: the processors of host_processor_info and of the processor set, and the
+# load averages' divisor. With hw.ncpu 8 and nine processors listed, SpringBoard ended soon after the home screen.)
+p = d + "/external/darlingserver/duct-tape/src/host.c"
+s = open(p).read()
+if "dtape_usable_cpus" not in s:
+    old = "static void cache_core_count(void* context) {"
+    assert s.count(old) == 1
+    s = s.replace(old, "unsigned int dtape_usable_cpus(void) { return usable_cpus(); }\n\n" + old, 1)
+    old = "			long ncpu = sysconf(_SC_NPROCESSORS_ONLN);\n"
+    assert s.count(old) == 1
+    s = s.replace(old, "			long ncpu = usable_cpus();\n", 1)
+    open(p, "w").write(s)
+p = d + "/external/darlingserver/duct-tape/src/processor.c"
+s = open(p).read()
+if "dtape_usable_cpus" not in s:
+    old = "int get_nprocs_conf(void);\n"
+    assert s.count(old) == 1
+    s = s.replace(old, old + "unsigned int dtape_usable_cpus(void); // (host.c)\n", 1)
+    assert s.count("	processor_count = get_nprocs_conf();") == 1 and s.count("	processor_avail_count = get_nprocs();") == 1
+    assert s.count("		basic_info->processor_count = get_nprocs();") == 1
+    s = s.replace("	processor_count = get_nprocs_conf();", "	processor_count = dtape_usable_cpus();", 1)
+    s = s.replace("	processor_avail_count = get_nprocs();", "	processor_avail_count = dtape_usable_cpus();", 1)
+    s = s.replace("		basic_info->processor_count = get_nprocs();", "		basic_info->processor_count = dtape_usable_cpus();", 1)
+    open(p, "w").write(s)
 p = d + "/startup/mldr/commpage.c"
 s = open(p).read()
 if "usable_cpus" not in s:
