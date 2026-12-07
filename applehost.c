@@ -56,6 +56,7 @@ struct darling_applehost_interface
 	bool* apple_userland;
 	void (**thread_adopt)(void*, int);
 	void (*thread_exit)(void); // gives back the calling thread's alternate signal stack (sigexc_thread_exit)
+	int (*set_dyld_info)(unsigned long long address, unsigned long long length); // tells the server where dyld's image list is
 };
 extern const struct darling_applehost_interface* __darling_applehost_interface(void);
 static const struct darling_applehost_interface* kernel;
@@ -2968,7 +2969,23 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		break;
 	case SYS_proc_info:
 		if (args[0] == PROC_INFO_CALL_SET_DYLD_IMAGES)
-			ret = 0; // dyld tells the kernel where its image list is (for debuggers and crash reports): nothing keeps it here
+		{
+			// dyld tells the kernel where its image list is (a task_dyld_info: the address, the size, the format), for
+			// whoever asks the task for it: task_info(TASK_DYLD_INFO), which the server answers, and waits to answer
+			// until it has been told. Darling's dyld told it of its own list, of applehost and Darling's libraries;
+			// this is the list of the program's, and with applehost as one image the only telling there is (without
+			// it Xcode's ibtoold, which asks about itself, waited for ever, and actool for ibtoold).
+			if (args[4] && (uint64_t) args[5] >= 16)
+			{
+				uint64_t list[2];
+				memcpy(list, (const void*) args[4], sizeof(list));
+				if (verbose)
+					LOG("applehost[%d]: dyld's image list is at 0x%llx, %llu bytes\n", trace_pid, (unsigned long long) list[0],
+						(unsigned long long) list[1]);
+				kernel->set_dyld_info(list[0], list[1]);
+			}
+			ret = 0;
+		}
 		else if (args[0] == 2 && args[2] == 30 && args[4] && args[5] >= 4)
 		{
 			// PROC_PIDPLATFORMINFO: the platform a process was built for, from its program. (It said macOS for every

@@ -1109,6 +1109,25 @@ if "thread_exit" not in s and "__darling_applehost_interface" in s:
     s = s.replace(old, old + "extern void sigexc_thread_exit(void);\n", 1)
     open(p, "w").write(s)
 
+# Where a process's dyld keeps its list of images, told to the server. Darling's dyld told it of its own list; the
+# server's task_info(TASK_DYLD_INFO) waits until it has been told. Apple's dyld tells the kernel of its list
+# (proc_info, PROC_INFO_CALL_SET_DYLD_IMAGES), which is the one a program of Apple's means when it asks: applehost
+# passes that on, through the interface. (With applehost as one image no dyld of Darling's runs: nothing told the
+# server, and the first task_info(TASK_DYLD_INFO) of a process never came back. Xcode's ibtoold asks it of itself.)
+p = src + "/xnu_syscall/bsd/bsd_syscall_table.c"
+s = open(p).read()
+if "set_dyld_info" not in s and "__darling_applehost_interface" in s:
+    old = "	void (*thread_exit)(void);\n};"
+    assert s.count(old) == 1
+    s = s.replace(old, "	void (*thread_exit)(void);\n	int (*set_dyld_info)(unsigned long long, unsigned long long);\n};", 1)
+    old = "		&sigexc_thread_exit,\n	};"
+    assert s.count(old) == 1
+    s = s.replace(old, "		&sigexc_thread_exit,\n		&dserver_rpc_set_dyld_info,\n	};", 1)
+    old = "extern void sigexc_thread_exit(void);\n"
+    assert old in s
+    s = s.replace(old, old + "extern int dserver_rpc_set_dyld_info(unsigned long long, unsigned long long);\n", 1)
+    open(p, "w").write(s)
+
 # Two things the kernel side's own libraries ask Linux at every turn, answered without a call (arm64).
 # - The CPU number. Darling's malloc and libdispatch ask for it on their hot paths (_os_cpu_number, an inline that
 #   calls getcpu): 217 calls while a process's libraries start. Linux keeps it in the thread's rseq area, which glibc
