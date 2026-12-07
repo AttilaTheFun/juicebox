@@ -1201,3 +1201,29 @@ if "cntvct_el0" not in s:
 #endif
 """ + old, 1)
     open(p, "w").write(s)
+
+# recvmsg's control messages. Linux's are bigger than a Mac's: the header is 16 bytes and not 12, and where a
+# program asks for a datagram's destination (IP_RECVDSTADDR, 4 bytes) Linux is asked for IP_PKTINFO (12). The buffer
+# Linux was given was the caller's size plus one header's difference, so Linux cut the message short (24 bytes of
+# 28), the cut one was not known for what it was and was copied as it stood, 20 bytes into a buffer of 16: netbiosd's
+# msghdr lay right behind its buffer, the pointer to the sender's name was 4 bytes of an address, and the name was
+# written to nothing (the process ended, at every boot, and launchd started it again). Linux gets room for what it
+# has to say, a message that does not fit the caller's size is left out (as on a Mac, which does not set MSG_CTRUNC
+# for it either), and the length given back is what was written. tools/calls/recv-control.c
+p = src + "/xnu_syscall/bsd/impl/network/recvmsg.c"
+s = open(p).read()
+if "room for what Linux" not in s:
+    old = "		lmsg.msg_controllen = LINUX_CMSG_ALIGN(msg->msg_controllen + LINUX_BSD_CMSGHDR_SIZE_DIFFERENCE); // FIXME: there could be multiple control messages in a message\n"
+    assert s.count(old) == 1
+    s = s.replace(old, "		lmsg.msg_controllen = LINUX_CMSG_ALIGN(2 * (size_t) msg->msg_controllen + 64); // (room for what Linux has to say)\n", 1)
+    old = '					// __simple_printf("Linux msg at %d -> BSD at %d\\n", lpos, bpos);\n'
+    assert s.count(old) == 1
+    s = s.replace(old, old + """					if (lnext->cmsg_len < sizeof(struct linux_cmsghdr))
+						break;
+					if (bpos + BSD_CMSG_LEN(lnext->cmsg_len - sizeof(struct linux_cmsghdr)) > bcap)
+						break; // (the caller's buffer is full: a Mac says nothing of it either, MSG_CTRUNC neither)
+""", 1)
+    old = "				if (recvif || recvdst)\n					msg->msg_controllen = bpos;"
+    assert s.count(old) == 1
+    s = s.replace(old, "				msg->msg_controllen = bpos > bcap ? bcap : bpos;", 1)
+    open(p, "w").write(s)

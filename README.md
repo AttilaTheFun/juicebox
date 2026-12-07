@@ -38,9 +38,19 @@ How a process is put together (`applehost.c` has the long version):
   A process spawned to start suspended (`POSIX_SPAWN_START_SUSPENDED`) stops itself before the program's first
   instruction, until whoever spawned it lets it go, and one that is traced already raises SIGTRAP there: Darling's
   dyld did both, and applehost does now, once the server knows where the image list is (whoever holds a process
-  stopped at its start asks for that first). Still open: netbiosd, which passes recvmsg an address that is not
-  mapped (it lay in one of Darling's libraries before, and was written to), ends on it where it should be told
-  EFAULT.
+  stopped at its start asks for that first).
+- **`recvmsg` writes nothing behind the caller's buffers.** Linux's control messages are bigger than a Mac's (a
+  header of 16 bytes for 12, and `IP_PKTINFO`'s 12 bytes where a program asked for a datagram's destination,
+  `IP_RECVDSTADDR`, 4). The emulation gave Linux too little room, Linux cut the message short, and the cut message
+  was copied as it stood: 20 bytes into the 16 a program has for a destination. netbiosd's `msghdr` lies right
+  behind that buffer, so the pointer to the sender's address became 4 bytes of an IP address, and the address was
+  written there: into one of Darling's libraries while those were loaded, into nothing on the one image, where
+  netbiosd ended at every boot and was started again. Linux now gets room for what it has to say, and a message
+  that does not fit the caller's buffer is left out, as on a Mac (which does not set `MSG_CTRUNC` for it;
+  `tools/calls/recv-control.c`). And a place for the sender's address that is not writable memory: a Mac hands
+  over the datagram and leaves the address out, with no error; applehost asks Linux whether it is writable
+  (`PROCMAP_QUERY`) and makes such a call without the address, where the emulation's own write ended the process
+  (`tools/calls/recv-fault.c`). Both programs pass on macOS 27.2 and here.
 - **Where dyld's list of images is, the server knows from a process's first moment**, as XNU does: applehost reads
   it from dyld's own file as it maps it (the section `__all_image_info`) and tells the server, and passes dyld's
   own later report on. `task_info(TASK_DYLD_INFO)` waits in the server until it has been told; before, Darling's
