@@ -44,6 +44,12 @@ int main(void)
 	STEP("unlink x 20000", for (long i = 0; i < 20000; i++) { snprintf(name, sizeof(name), "%s/m%ld", directory, i); unlink(name); })
 	STEP("mkdir + rmdir x 20000", for (long i = 0; i < 20000; i++) { snprintf(name, sizeof(name), "%s/d%ld", directory, i); mkdir(name, 0755); rmdir(name); })
 	STEP("create + write + close + unlink x 20000", for (long i = 0; i < 20000; i++) { snprintf(name, sizeof(name), "%s/f%ld", directory, i); int f = open(name, O_WRONLY | O_CREAT, 0644); write(f, name, 64); close(f); unlink(name); })
+	// (and the same links as a sandbox has them: 1000 directories of 20, made, renamed and taken down)
+	STEP("mkdir x 1000", for (long d = 0; d < 1000; d++) { snprintf(name, sizeof(name), "%s/d%ld", directory, d); mkdir(name, 0755); })
+	STEP("symlink x 20000, 20 a directory", for (long i = 0; i < 20000; i++) { snprintf(name, sizeof(name), "%s/d%ld/l%ld", directory, i / 20, i % 20); symlink("/usr/include/stdio.h", name); })
+	STEP("rename x 20000, 20 a directory", for (long i = 0; i < 20000; i++) { snprintf(name, sizeof(name), "%s/d%ld/l%ld", directory, i / 20, i % 20); snprintf(other, sizeof(other), "%s/d%ld/m%ld", directory, i / 20, i % 20); rename(name, other); })
+	STEP("unlink x 20000, 20 a directory", for (long i = 0; i < 20000; i++) { snprintf(name, sizeof(name), "%s/d%ld/m%ld", directory, i / 20, i % 20); unlink(name); })
+	STEP("rmdir x 1000", for (long d = 0; d < 1000; d++) { snprintf(name, sizeof(name), "%s/d%ld", directory, d); rmdir(name); })
 	rmdir(directory);
 	STEP("getpid x 1000000", for (long i = 0; i < 1000000; i++) x += getppid();)
 	return 0;
