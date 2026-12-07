@@ -1128,6 +1128,23 @@ if "set_dyld_info" not in s and "__darling_applehost_interface" in s:
     s = s.replace(old, old + "extern int dserver_rpc_set_dyld_info(unsigned long long, unsigned long long);\n", 1)
     open(p, "w").write(s)
 
+# Two things Darling's dyld asks the server as a process starts, and nothing else does (sigexc_setup, under
+# VARIANT_DYLD): whether the process was to start suspended (posix_spawn's POSIX_SPAWN_START_SUSPENDED: it then stops
+# itself until whoever spawned it lets it go), and whether it is traced already (it then raises SIGTRAP). applehost
+# as one image asks them itself, through the interface.
+s = open(p).read()
+if "started_suspended" not in s and "__darling_applehost_interface" in s:
+    old = "	int (*set_dyld_info)(unsigned long long, unsigned long long);\n};"
+    assert s.count(old) == 1
+    s = s.replace(old, "	int (*set_dyld_info)(unsigned long long, unsigned long long);\n	int (*started_suspended)(_Bool*);\n	int (*get_tracer)(int*);\n};", 1)
+    old = "		&dserver_rpc_set_dyld_info,\n	};"
+    assert s.count(old) == 1
+    s = s.replace(old, "		&dserver_rpc_set_dyld_info,\n		&dserver_rpc_started_suspended,\n		&dserver_rpc_get_tracer,\n	};", 1)
+    old = "extern int dserver_rpc_set_dyld_info(unsigned long long, unsigned long long);\n"
+    assert old in s
+    s = s.replace(old, old + "extern int dserver_rpc_started_suspended(_Bool*);\nextern int dserver_rpc_get_tracer(int*);\n", 1)
+    open(p, "w").write(s)
+
 # Two things the kernel side's own libraries ask Linux at every turn, answered without a call (arm64).
 # - The CPU number. Darling's malloc and libdispatch ask for it on their hot paths (_os_cpu_number, an inline that
 #   calls getcpu): 217 calls while a process's libraries start. Linux keeps it in the thread's rseq area, which glibc
