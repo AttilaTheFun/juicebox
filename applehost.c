@@ -167,6 +167,7 @@ static uint32_t surface_connection;
 static bool audit_read(const char* name, uint8_t* info);
 static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_t room);
 static bool switch_file(const char* name);
+static bool writable(uint64_t address, uint64_t length);
 static bool code_directory_hash(const char* path, uint8_t hash[32]);
 static uint32_t big32(const uint8_t* p);
 static void program_uuid(int pid, uint8_t* uuid);
@@ -3271,6 +3272,37 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		}
 		break;
 	}
+	case 27:  // recvmsg(fd, message, flags)
+	case 401: // recvmsg_nocancel
+	case 29:  // recvfrom(fd, buffer, length, flags, address, address's length)
+	case 403: // recvfrom_nocancel
+	{
+		// The sender's address goes into the caller's memory: XNU answers EFAULT where that is not memory it may write.
+		// The emulation writes there itself, and a write to nothing ends the process: netbiosd, which hands recvmsg
+		// an address for the name that is no mapping of its own (with Darling's libraries loaded one of them lay
+		// there, and was written to).
+		uint64_t name = 0, length = 0;
+		if ((nr == 27 || nr == 401) && args[1] && writable((uint64_t) args[1], 48))
+		{
+			name = ((const uint64_t*) args[1])[0];
+			length = ((const uint32_t*) args[1])[2];
+		}
+		else if ((nr == 29 || nr == 403) && args[4] && args[5] && writable((uint64_t) args[5], 4))
+		{
+			name = (uint64_t) args[4];
+			length = *(const uint32_t*) args[5];
+		}
+		if (name && length && !writable(name, length))
+		{
+			if (verbose)
+				LOG("applehost[%d]: bsd %ld: the address for the sender's name, 0x%llx (%llu bytes), is not writable memory: EFAULT\n",
+					trace_pid, nr, (unsigned long long) name, (unsigned long long) length);
+			ret = -14; // EFAULT
+			break;
+		}
+		ret = bsd(nr, args);
+		break;
+	}
 	case SYS_fork:
 	case SYS_vfork:
 		ret = bsd(nr, args);
@@ -4929,6 +4961,47 @@ static char* put_hex(char* p, uint64_t v)
 		*p++ = "0123456789abcdef"[(v >> (i * 4)) & 15];
 	*p = 0;
 	return p;
+}
+
+// Is a range of this process's memory mapped, and writable? Linux says of an address which mapping it is in, and
+// what that allows, without the text of /proc/self/maps being read (PROCMAP_QUERY, Linux 6.11): the first and the
+// last byte are asked about. "Yes" where Linux cannot be asked: as before, the emulation then writes and sees.
+// (The descriptor is kept, for the process that opened it: a fork's child has the parent's, which speaks of the
+// parent's memory, and opens its own.)
+static bool writable(uint64_t address, uint64_t length)
+{
+	static int maps = -1;
+	static long maps_pid;
+	long pid = linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */);
+	if (maps < 0 || maps_pid != pid)
+	{
+		long fd = linux_syscall(-100, (long) "/proc/self/maps", 0 /* O_RDONLY */ | 02000000 /* O_CLOEXEC */, 0, 0, 0, 56 /* openat */);
+		if (fd < 0)
+			return true;
+		// (above the descriptors a program counts on)
+		long high = linux_syscall(fd, 1030 /* F_DUPFD_CLOEXEC */, 16000, 0, 0, 0, 25 /* fcntl */);
+		if (high >= 0)
+		{
+			linux_syscall(fd, 0, 0, 0, 0, 0, 57 /* close */);
+			fd = high;
+		}
+		maps = (int) fd;
+		maps_pid = pid;
+	}
+	const uint64_t ends[2] = { address, address + (length ? length - 1 : 0) };
+	for (int i = 0; i < 2; i++)
+	{
+		struct { uint64_t size, flags, address, start, end, vma_flags, page_size, offset, inode; uint32_t major, minor, name_size, build_size;
+			uint64_t name, build; } query = { .size = 104, .address = ends[i] };
+		long r = linux_syscall(maps, 0xC0686611 /* PROCMAP_QUERY */, (long) &query, 0, 0, 0, 29 /* ioctl */);
+		if (r == -2 /* ENOENT: no mapping there */)
+			return false;
+		if (r < 0)
+			return true;
+		if (!(query.vma_flags & 2 /* PROCMAP_QUERY_VMA_WRITABLE */))
+			return false;
+	}
+	return true;
 }
 
 // The switches a root can hold for the processes started in it: files /private/var/db/applehost-<name> (no-direct,
