@@ -51,6 +51,11 @@ How a process is put together (`applehost.c` has the long version):
   over the datagram and leaves the address out, with no error; applehost asks Linux whether it is writable
   (`PROCMAP_QUERY`) and makes such a call without the address, where the emulation's own write ended the process
   (`tools/calls/recv-fault.c`). Both programs pass on macOS 27.2 and here.
+- **As many processors as the container may use.** `hw.ncpu`, `hw.activecpu` and the commpage said how many
+  processors Linux sees, whatever the container's share of them (its cgroup's `cpu.max`) and whichever it is held
+  to (`taskset`, a cpuset): 9 in a lease with a share of 8. Bazel, make and Swift's build system start that many
+  jobs. The count is now the smaller of the processors the server may run on and the cgroup's share, as a Mac VM
+  with 6 processors says 6 (`install.sh`, in darlingserver's `host_info` and mldr's commpage).
 - **Where dyld's list of images is, the server knows from a process's first moment**, as XNU does: applehost reads
   it from dyld's own file as it maps it (the section `__all_image_info`) and tells the server, and passes dyld's
   own later report on. `task_info(TASK_DYLD_INFO)` waits in the server until it has been told; before, Darling's
