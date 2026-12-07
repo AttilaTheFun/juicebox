@@ -35,11 +35,10 @@ How a process is put together (`applehost.c` has the long version):
   236 s, with 228 and 230 s of system CPU against 246 and 240 s. What Darling's dyld and libSystem did for the
   emulation at a start is in `applehost-libc.c`'s last part, with why each piece is there.
   The way back is one line: `APPLEHOST_DYNAMIC=1 bash build-applehost.sh` builds and installs the old one.
-  What the one image does not do: a process spawned to start suspended (`POSIX_SPAWN_START_SUSPENDED`) is not
-  stopped at its start, and one that is traced already does not raise SIGTRAP there; only Darling's dyld did both.
-  That is a program started under a debugger: `lldb -o run /bin/ls` runs the program through instead of stopping
-  it. (With the old build lldb gets no further either: "cannot get permission to debug processes". xcodebuild's
-  build, test and UI test do not depend on it and pass.)
+  A process spawned to start suspended (`POSIX_SPAWN_START_SUSPENDED`) stops itself before the program's first
+  instruction, until whoever spawned it lets it go, and one that is traced already raises SIGTRAP there: Darling's
+  dyld did both, and applehost does now, once the server knows where the image list is (whoever holds a process
+  stopped at its start asks for that first).
 - **`recvmsg` writes nothing behind the caller's buffers.** Linux's control messages are bigger than a Mac's (a
   header of 16 bytes for 12, and `IP_PKTINFO`'s 12 bytes where a program asked for a datagram's destination,
   `IP_RECVDSTADDR`, 4). The emulation gave Linux too little room, Linux cut the message short, and the cut message
