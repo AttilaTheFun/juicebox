@@ -19,11 +19,16 @@ int main(void)
 {
 	volatile uint64_t x = 88172645463325252ull;
 	STEP("compute (400M xorshift)", for (long i = 0; i < 400000000; i++) { uint64_t y = x; y ^= y << 13; y ^= y >> 7; y ^= y << 17; x = y; })
-	static uint32_t table[1 << 24];
-	STEP("random reads of 64 MB (20M)", { uint64_t y = x; uint32_t sum = 0; for (long i = 0; i < 20000000; i++) { y ^= y << 13; y ^= y >> 7; y ^= y << 17; sum += table[y & ((1 << 24) - 1)]; } x = sum; })
-	STEP("first touch of 512 MB (mmap)", { char* p = mmap(0, 512 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0); for (long i = 0; i < (512 << 20); i += 4096) p[i] = 1; munmap(p, 512 << 20); })
-	STEP("malloc/free 64 KB x 200000, touched", for (long i = 0; i < 200000; i++) { char* p = malloc(65536); p[0] = p[32768] = 1; free(p); })
-	STEP("malloc/free 2 MB x 2000, touched", for (long i = 0; i < 2000; i++) { char* p = malloc(2 << 20); for (long j = 0; j < (2 << 20); j += 16384) p[j] = 1; free(p); })
+	// (a table of 256 MB, written first so that every page of it is there: the reads then cost what finding a page
+	// costs the processor, which depends on how big the pages are)
+	static uint32_t table[1 << 26];
+	STEP("first touch of 256 MB (a table)", for (long i = 0; i < (1 << 26); i += 256) table[i] = (uint32_t) i;)
+	STEP("random reads in 256 MB (50M)", { uint64_t y = x | 1; uint32_t sum = 0; for (long i = 0; i < 50000000; i++) { y ^= y << 13; y ^= y >> 7; y ^= y << 17; sum += table[y & ((1 << 26) - 1)]; } x = sum; })
+	STEP("random reads in 1 MB (50M)", { uint64_t y = x | 1; uint32_t sum = 0; for (long i = 0; i < 50000000; i++) { y ^= y << 13; y ^= y >> 7; y ^= y << 17; sum += table[y & ((1 << 18) - 1)]; } x = sum; })
+	STEP("first touch of 512 MB (mmap)", { volatile char* p = mmap(0, 512 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0); for (long i = 0; i < (512 << 20); i += 4096) p[i] = 1; munmap((void*) p, 512 << 20); })
+	STEP("malloc/free 64 KB x 200000, touched", for (long i = 0; i < 200000; i++) { volatile char* p = malloc(65536); p[0] = p[32768] = 1; x += p[0]; free((void*) p); })
+	STEP("malloc/free 2 MB x 2000, touched", for (long i = 0; i < 2000; i++) { volatile char* p = malloc(2 << 20); for (long j = 0; j < (2 << 20); j += 4096) p[j] = 1; x += p[4096]; free((void*) p); })
+	STEP("malloc 1 KB x 2000000, kept, touched", { static char* kept[2000000]; for (long i = 0; i < 2000000; i++) { kept[i] = malloc(1024); kept[i][0] = kept[i][512] = 1; } for (long i = 0; i < 2000000; i++) free(kept[i]); })
 	STEP("stat x 200000", { struct stat st; for (long i = 0; i < 200000; i++) stat("/usr/include/stdio.h", &st); })
 	STEP("stat of nothing x 200000", { struct stat st; for (long i = 0; i < 200000; i++) stat("/usr/include/nothing-here.h", &st); })
 	STEP("open+read+close x 50000", { char b[4096]; for (long i = 0; i < 50000; i++) { int f = open("/usr/share/dict/words", O_RDONLY); read(f, b, sizeof(b)); close(f); } })
