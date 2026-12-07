@@ -1025,6 +1025,84 @@ for name in ("read", "write"):
         s = s[:at] + "    struct epoll_event ev;\n\n    kn->kn_flags &= ~KNFL_HANGUP_PARKED; /* armed with its own events below */\n" + s[at + len("    struct epoll_event ev;\n"):]
     open(p, "w").write(s)
 PY
+# How many processors there are: as many as this container may use, not as many as the machine under it has. A
+# Mac VM with 6 processors says 6 (hw.ncpu, hw.activecpu, the commpage). Here the count was Linux's of the
+# processors there are, whatever the container's share of them (cpu.max) and whatever processors it is held to
+# (taskset, cpuset): 9 in a lease with a share of 8, and 9 with the boot held to 6. Bazel, make and Swift's build
+# start that many jobs, more than there are processors to run them. The count is now the smaller of the
+# processors the server may run on and the cgroup's share, rounded up; both the server (host_info, which the
+# sysctls read) and mldr (the commpage) use it.
+grep -q usable_cpus "$D/src/external/darlingserver/duct-tape/src/host.c" || python3 - "$D/src" <<'PY'
+import sys
+d = sys.argv[1]
+HELPER = """
+// (juicebox) the processors this container may use: those the process may run on, and no more than its cgroup's
+// share of processor time (cpu.max: "quota period", or "max")
+%(decls)s
+static unsigned int usable_cpus(void)
+{
+	static unsigned int cached;
+	if (cached)
+		return cached;
+	unsigned long mask[16] = { 0 };
+	unsigned int count = 0;
+	if (sched_getaffinity(0, sizeof(mask), (void*) mask) == 0)
+		for (unsigned int i = 0; i < 16; i++)
+			count += (unsigned int) __builtin_popcountl(mask[i]);
+	if (count == 0)
+		count = (unsigned int) sysconf(_SC_NPROCESSORS_ONLN);
+	int fd = open("/sys/fs/cgroup/cpu.max", 0 /* O_RDONLY */ | 02000000 /* O_CLOEXEC */);
+	if (fd >= 0)
+	{
+		char text[64] = { 0 };
+		long n = read(fd, text, sizeof(text) - 1);
+		close(fd);
+		unsigned long quota = 0, period = 0;
+		int i = 0;
+		for (; i < n && text[i] >= '0' && text[i] <= '9'; i++)
+			quota = quota * 10 + (unsigned long) (text[i] - '0');
+		for (; i < n && text[i] == ' '; i++)
+			;
+		for (; i < n && text[i] >= '0' && text[i] <= '9'; i++)
+			period = period * 10 + (unsigned long) (text[i] - '0');
+		if (quota > 0 && period > 0 && (quota + period - 1) / period < count)
+			count = (unsigned int) ((quota + period - 1) / period);
+	}
+	if (count == 0)
+		count = 1;
+	if (count > 255)
+		count = 255;
+	cached = count;
+	return count;
+}
+"""
+p = d + "/external/darlingserver/duct-tape/src/host.c"
+s = open(p).read()
+old = "#define LINUX_O_CLOEXEC 02000000\n"
+assert s.count(old) == 1
+s = s.replace(old, old + HELPER % { "decls": "int sched_getaffinity(int pid, unsigned long size, void* mask);" }, 1)
+old = """			basic_info->max_cpus = sysconf(_SC_NPROCESSORS_CONF);
+			basic_info->avail_cpus = sysconf(_SC_NPROCESSORS_ONLN);
+"""
+assert s.count(old) == 1
+s = s.replace(old, """			basic_info->max_cpus = usable_cpus();
+			basic_info->avail_cpus = usable_cpus();
+""", 1)
+old = "	*cached_core_count = count_online_cores(sysconf(_SC_NPROCESSORS_CONF));\n"
+assert s.count(old) == 1
+s = s.replace(old, old + "	if (*cached_core_count > usable_cpus())\n		*cached_core_count = usable_cpus();\n", 1)
+open(p, "w").write(s)
+
+p = d + "/startup/mldr/commpage.c"
+s = open(p).read()
+old = "void commpage_setup(bool _64bit)"
+assert s.count(old) == 1
+s = s.replace(old, "#include <fcntl.h>\n#include <sched.h>\n" + HELPER % { "decls": "extern int sched_getaffinity(int pid, unsigned long size, void* mask);" } + "\n" + old, 1)
+assert s.count("sysconf(_SC_NPROCESSORS_CONF)") >= 1 and s.count("sysconf(_SC_NPROCESSORS_ONLN)") >= 1
+s = s.replace("sysconf(_SC_NPROCESSORS_CONF)", "usable_cpus()").replace("sysconf(_SC_NPROCESSORS_ONLN)", "usable_cpus()")
+s = s.replace("		count = (unsigned int) usable_cpus();\n", "		count = (unsigned int) sysconf(_SC_NPROCESSORS_ONLN);\n", 1)
+open(p, "w").write(s)
+PY
 cd "$D/build" && ninja system_loader system_kernel mldr darlingserver darling iokitd 2>&1 | grep -E "error|FAILED|warning: unused" | head -15
 # installed by rename: running processes keep the files they mapped
 put() { cp "$1" "$2.new" && mv "$2.new" "$2"; }
