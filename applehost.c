@@ -57,6 +57,8 @@ struct darling_applehost_interface
 	void (**thread_adopt)(void*, int);
 	void (*thread_exit)(void); // gives back the calling thread's alternate signal stack (sigexc_thread_exit)
 	int (*set_dyld_info)(unsigned long long address, unsigned long long length); // tells the server where dyld's image list is
+	int (*started_suspended)(bool* suspended); // was the process spawned to start suspended?
+	int (*get_tracer)(int* tracer);            // the process that traces this one, or 0
 };
 extern const struct darling_applehost_interface* __darling_applehost_interface(void);
 static const struct darling_applehost_interface* kernel;
@@ -5366,6 +5368,25 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 		return 71;
 	}
 	tell_image_list(dyld);
+#ifdef APPLEHOST_ONE_IMAGE
+	// What Darling's dyld did at its start: a process spawned to start suspended (POSIX_SPAWN_START_SUSPENDED) stops
+	// itself, until whoever spawned it lets it go; one that is traced already raises SIGTRAP for its tracer. Here,
+	// before the program's first instruction, and not before the server has been told where the image list is (just
+	// above): whoever holds a process stopped at its start looks at it first, its image list among the rest, and
+	// the server answers that only once it knows. (Stopped before that, xcodebuild's test runner stayed stopped:
+	// "The test runner hung before establishing connection".)
+	{
+		bool suspended = false;
+		int tracer = 0;
+		if (kernel->started_suspended(&suspended) == 0 && suspended)
+			linux_syscall(linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */), 19 /* SIGSTOP */, 0, 0, 0, 0, 129 /* kill */);
+		else if (kernel->get_tracer(&tracer) == 0 && tracer != 0)
+		{
+			long args[9] = { getpid(), 5 /* SIGTRAP */, 0 };
+			bsd(37 /* kill */, args);
+		}
+	}
+#endif
 	long tid = linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid);
 	struct thread_entry* t = thread_entry(tid, true);
 	t->native_tp = get_tp();
