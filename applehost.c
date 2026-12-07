@@ -3277,25 +3277,43 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 	case 29:  // recvfrom(fd, buffer, length, flags, address, address's length)
 	case 403: // recvfrom_nocancel
 	{
-		// The sender's address goes into the caller's memory: XNU answers EFAULT where that is not memory it may write.
-		// The emulation writes there itself, and a write to nothing ends the process. tools/calls/recv-fault.c
-		uint64_t name = 0, length = 0;
+		// The sender's address goes into the caller's memory. Where that is not memory it may write, a Mac hands over
+		// the datagram and leaves the address out (no EFAULT). The emulation writes there itself, and a write to
+		// nothing ends the process: such a call is made without the address. tools/calls/recv-fault.c
 		if ((nr == 27 || nr == 401) && args[1] && writable((uint64_t) args[1], 48))
 		{
-			name = ((const uint64_t*) args[1])[0];
-			length = ((const uint32_t*) args[1])[2];
+			uint64_t* header = (uint64_t*) args[1];
+			uint64_t name = header[0];
+			uint32_t length = (uint32_t) header[1];
+			if (name && length && !writable(name, length))
+			{
+				if (verbose)
+					LOG("applehost[%d]: bsd %ld: the place for the sender's address, 0x%llx (%u bytes), is not writable memory: left out\n",
+						trace_pid, nr, (unsigned long long) name, length);
+				uint64_t copy[6];
+				memcpy(copy, header, sizeof(copy));
+				copy[0] = 0;
+				copy[1] &= ~0xffffffffull;
+				long saved = args[1];
+				args[1] = (long) copy;
+				ret = bsd(nr, args);
+				args[1] = saved;
+				// (what the call gives back in the header: the control's length and the flags)
+				((uint32_t*) header)[10] = ((const uint32_t*) copy)[10];
+				((uint32_t*) header)[11] = ((const uint32_t*) copy)[11];
+				break;
+			}
 		}
-		else if ((nr == 29 || nr == 403) && args[4] && args[5] && writable((uint64_t) args[5], 4))
-		{
-			name = (uint64_t) args[4];
-			length = *(const uint32_t*) args[5];
-		}
-		if (name && length && !writable(name, length))
+		else if ((nr == 29 || nr == 403) && args[4] && args[5] && writable((uint64_t) args[5], 4)
+			&& *(const uint32_t*) args[5] && !writable((uint64_t) args[4], *(const uint32_t*) args[5]))
 		{
 			if (verbose)
-				LOG("applehost[%d]: bsd %ld: the address for the sender's name, 0x%llx (%llu bytes), is not writable memory: EFAULT\n",
-					trace_pid, nr, (unsigned long long) name, (unsigned long long) length);
-			ret = -14; // EFAULT
+				LOG("applehost[%d]: bsd %ld: the place for the sender's address, 0x%lx, is not writable memory: left out\n", trace_pid, nr, (long) args[4]);
+			long saved[2] = { args[4], args[5] };
+			args[4] = args[5] = 0;
+			ret = bsd(nr, args);
+			args[4] = saved[0];
+			args[5] = saved[1];
 			break;
 		}
 		ret = bsd(nr, args);

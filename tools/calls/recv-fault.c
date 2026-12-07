@@ -1,7 +1,7 @@
-// recvmsg and recvfrom with a place for the sender's address that is not writable memory: a Mac answers EFAULT.
-// The emulation wrote the address there itself, and the process ended on it:
-// netbiosd at every boot, once nothing of Darling's happened to be mapped where it pointed. This asks both calls
-// with an address that is no mapping, with one that is read-only, and then with a good one.
+// recvmsg and recvfrom with a place for the sender's address that is not writable memory: a Mac hands over the
+// datagram all the same, and the address is not written (no EFAULT; macOS 27.2). The emulation wrote the address
+// there itself, and the process ended on it. This asks both calls with an address that is no mapping, with one that
+// is read-only, and then with a good one.
 // xcrun clang -O1 -o recv-fault recv-fault.c && ./recv-fault     (exit status 0, five lines that end "right")
 #include <errno.h>
 #include <netinet/in.h>
@@ -47,7 +47,7 @@ int main(void)
 	length = sizeof(from);
 	errno = 0;
 	ssize_t n = recvfrom(receiver, data, sizeof(data), MSG_DONTWAIT, (struct sockaddr*) nothing, &length);
-	int ok = n == -1 && errno == EFAULT;
+	int ok = n == 3 && memcmp(data, "one", 3) == 0;
 	printf("recvfrom, the address a place that is no memory: %zd, errno %d: %s\n", n, errno, ok ? "right" : "WRONG");
 	wrong += !ok;
 
@@ -56,7 +56,7 @@ int main(void)
 	one_waiting("one");
 	errno = 0;
 	n = recvmsg(receiver, &message, MSG_DONTWAIT);
-	ok = n == -1 && errno == EFAULT;
+	ok = n == 3 && memcmp(data, "one", 3) == 0;
 	printf("recvmsg, the same: %zd, errno %d: %s\n", n, errno, ok ? "right" : "WRONG");
 	wrong += !ok;
 
@@ -64,7 +64,7 @@ int main(void)
 	one_waiting("one");
 	errno = 0;
 	n = recvmsg(receiver, &message, MSG_DONTWAIT);
-	ok = n == -1 && errno == EFAULT;
+	ok = n == 3 && memcmp(data, "one", 3) == 0;
 	printf("recvmsg, the address in memory that may only be read: %zd, errno %d: %s\n", n, errno, ok ? "right" : "WRONG");
 	wrong += !ok;
 

@@ -1191,8 +1191,8 @@ if "cntvct_el0" not in s:
 # 28), the cut one was not known for what it was and was copied as it stood, 20 bytes into a buffer of 16: netbiosd's
 # msghdr lay right behind its buffer, the pointer to the sender's name was 4 bytes of an address, and the name was
 # written to nothing (the process ended, at every boot, and launchd started it again). Linux gets room for what it
-# has to say, nothing is written past the caller's size (MSG_CTRUNC says so, as on a Mac), and the length given
-# back is what was written. tools/calls/recv-control.c
+# has to say, a message that does not fit the caller's size is left out (as on a Mac, which does not set MSG_CTRUNC
+# for it either), and the length given back is what was written. tools/calls/recv-control.c
 p = src + "/xnu_syscall/bsd/impl/network/recvmsg.c"
 s = open(p).read()
 if "room for what Linux" not in s:
@@ -1204,10 +1204,7 @@ if "room for what Linux" not in s:
     s = s.replace(old, old + """					if (lnext->cmsg_len < sizeof(struct linux_cmsghdr))
 						break;
 					if (bpos + BSD_CMSG_LEN(lnext->cmsg_len - sizeof(struct linux_cmsghdr)) > bcap)
-					{
-						msg->msg_flags |= BSD_MSG_CTRUNC; // (the caller's buffer is full)
-						break;
-					}
+						break; // (the caller's buffer is full: a Mac says nothing of it either, MSG_CTRUNC neither)
 """, 1)
     old = "				if (recvif || recvdst)\n					msg->msg_controllen = bpos;"
     assert s.count(old) == 1

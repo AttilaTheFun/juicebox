@@ -1,9 +1,9 @@
 // recvmsg's control messages in a buffer that is exactly as big as they are, and in one that is too small: nothing
-// is written behind the buffer, and MSG_CTRUNC says what did not fit.
+// is written behind the buffer, and a message that does not fit is left out (a Mac does not set MSG_CTRUNC for it).
 // The emulation asks Linux for IP_PKTINFO where a program asks for a datagram's destination (IP_RECVDSTADDR), gave
 // Linux too little room for it, and copied the message Linux had cut short as it stood: 20 bytes into the 16 a
 // program has for a destination. netbiosd's msghdr lay behind its buffer, and it ended at every boot.
-// xcrun clang -O1 -o recv-control recv-control.c && ./recv-control     (exit status 0, three lines that end "right")
+// xcrun clang -O1 -o recv-control recv-control.c && ./recv-control     (exit status 0, three lines that end "right"; so on a Mac, macOS 27.2)
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <stdint.h>
@@ -82,7 +82,7 @@ int main(void)
 	}
 	n = receive(CMSG_SPACE(sizeof(struct in_addr)), &message);
 	first = (struct cmsghdr*) message.msg_control;
-	ok = n == 3 && untouched() && message.msg_controllen <= CMSG_SPACE(sizeof(struct in_addr)) && (message.msg_flags & MSG_CTRUNC)
+	ok = n == 3 && untouched() && message.msg_controllen == CMSG_SPACE(sizeof(struct in_addr)) && !(message.msg_flags & MSG_CTRUNC)
 		&& first->cmsg_type == IP_RECVDSTADDR && memcmp(CMSG_DATA(first), &to.sin_addr, 4) == 0;
 	printf("the destination and the interface in 16 bytes: %zd, %u bytes of control, flags 0x%x, behind %s: %s\n", n,
 		message.msg_controllen, message.msg_flags, untouched() ? "untouched" : "WRITTEN", ok ? "right" : "WRONG");
