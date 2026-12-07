@@ -25,18 +25,23 @@ How a process is put together (`applehost.c` has the long version):
   `direct.bin` and runs as it did; bake it again to get it (`dscbake <root>/System/Volumes/Preboot/Cryptexes/OS/
   System/Library/dyld <root>/System/Library/dyld/baked`, keeping the `dyld` file that is there).
   `/private/var/db/applehost-no-direct` turns it off for the processes started while it exists.
-- **applehost as one image (`APPLEHOST_ONE_IMAGE=1 build-applehost.sh`; not the default yet).** applehost is a
-  program of Darling's: every start of every program of Apple's begins with Darling's dyld loading it and the 45
-  libraries of Darling's libSystem (their fixups, their initializers, their calls of the server), half the time of
-  a start. Built as one image, Darling's emulation is linked into it (the objects of libsystem_kernel and libkqueue
-  as Darling's build made them) with `applehost-libc.c` for the eighty-odd plain functions the two took from the
-  rest of libSystem, and mldr loads it as it is: 3,850 Linux calls a start where there were 5,750, and 22% less
-  time (both builds by turns in one boot). What Darling's dyld and libSystem did for the emulation at a start is in
-  `applehost-libc.c`'s last part, with why each piece is there. With it the system boots, the simulator runs, the
-  thread tests pass, Visor builds and its UI test passes. Known gap: a process spawned to start suspended
-  (`POSIX_SPAWN_START_SUSPENDED`) is not stopped at its start, which only Darling's dyld did. And netbiosd, which
-  passes recvmsg an address that is not mapped (it lay in one of Darling's libraries before, and was written to),
-  ends on it where it should be told EFAULT.
+- **applehost is one image.** It was a program of Darling's: every start of every program of Apple's began with
+  Darling's dyld loading it and the 45 libraries of Darling's libSystem (their fixups, their initializers, their
+  calls of the server), half the time of a start. Now Darling's emulation is linked into it (the objects of
+  libsystem_kernel and libkqueue as Darling's build made them) with `applehost-libc.c` for the eighty-odd plain
+  functions the two took from the rest of libSystem, and mldr loads it as it is. By turns with the old build in one
+  boot: 22% less time for a start (645, 705, 722 starts of `true` in 10 s against 570, 538, 510), 3,850 Linux calls
+  a start against 5,750, 89 calls of the server against 118; a clean build of Visor 204 and 233 s against 211 and
+  236 s, with 228 and 230 s of system CPU against 246 and 240 s. What Darling's dyld and libSystem did for the
+  emulation at a start is in `applehost-libc.c`'s last part, with why each piece is there.
+  The way back is one line: `APPLEHOST_DYNAMIC=1 bash build-applehost.sh` builds and installs the old one.
+  What the one image does not do: a process spawned to start suspended (`POSIX_SPAWN_START_SUSPENDED`) is not
+  stopped at its start, and one that is traced already does not raise SIGTRAP there; only Darling's dyld did both.
+  That is a program started under a debugger: `lldb -o run /bin/ls` runs the program through instead of stopping
+  it. (With the old build lldb gets no further either: "cannot get permission to debug processes". xcodebuild's
+  build, test and UI test do not depend on it and pass.) And netbiosd, which passes recvmsg an address that is not
+  mapped (it lay in one of Darling's libraries before, and was written to), ends on it where it should be told
+  EFAULT.
 - **Where dyld's list of images is, the server knows from a process's first moment**, as XNU does: applehost reads
   it from dyld's own file as it maps it (the section `__all_image_info`) and tells the server, and passes dyld's
   own later report on. `task_info(TASK_DYLD_INFO)` waits in the server until it has been told; before, Darling's

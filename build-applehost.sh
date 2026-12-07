@@ -1,14 +1,14 @@
 #!/bin/bash
 # Builds applehost, above 2^46 (the kernel side's code is there), with the Darling build's own SDK and ld64 (as
 # scripts/build-simhost-arm64.sh builds x86Sim's simhost).
-# As it has been: a program of Darling's, which Darling's dyld loads with Darling's libSystem (its libraries from
-# Darling's own tree, whatever root the process is in: LC_DYLD_ENVIRONMENT; dyld takes no DYLD_ROOT_PATH from a load
-# command).
-# With APPLEHOST_ONE_IMAGE=1: one image. In it are applehost.c, the objects of Darling's emulation as its build made
-# them for libsystem_kernel.dylib (the emulation, libsyscall, libkqueue), and applehost-libc.c for what those took
-# from the rest of Darling's libSystem. mldr loads it as it is: no dyld of Darling's runs and none of its libraries
-# is loaded (45 of them, at every start of every program, otherwise): 22% less time for a start. Not the default
-# yet: see the README (Xcode's actool waits for ever with it).
+# One image: applehost.c, the objects of Darling's emulation as its build made them for libsystem_kernel.dylib (the
+# emulation, libsyscall, libkqueue), and applehost-libc.c for what those took from the rest of Darling's libSystem.
+# mldr loads it as it is: no dyld of Darling's runs and none of its libraries is loaded (45 of them, at every start
+# of every program, before): 22% less time for a start.
+# APPLEHOST_DYNAMIC=1 builds it as it was until 2026-12-07 instead: a program of Darling's, which Darling's dyld loads
+# with Darling's libSystem (its libraries from Darling's own tree, whatever root the process is in:
+# LC_DYLD_ENVIRONMENT; dyld takes no DYLD_ROOT_PATH from a load command). The way back, should the one image fail
+# somewhere: `APPLEHOST_DYNAMIC=1 bash build-applehost.sh`, nothing else to rebuild.
 #   build-applehost.sh [darling checkout] [output]
 set -e
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -19,7 +19,7 @@ SDKB=$D/build/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
 LD=$D/build/src/external/cctools-port/cctools/ld64/src/aarch64-apple-darwin20-ld
 CFLAGS=(-target arm64-apple-macos11 -nostdinc -isystem "$(clang -print-resource-dir)/include" -isystem "$SDKB/usr/include" -isystem "$SDK/usr/include"
 	-O1 -Wall -Wno-deprecated-declarations -fno-stack-protector)
-if [ -z "$APPLEHOST_ONE_IMAGE" ]; then
+if [ -n "$APPLEHOST_DYNAMIC" ]; then
 	clang "${CFLAGS[@]}" --ld-path="$LD" -nostdlib -o "$OUT.new" "$HERE/applehost.c" \
 		-L/usr/local/libexec/darling/usr/lib -lSystem -Wl,-syslibroot,/usr/local/libexec/darling -Wl,-image_base,0x470000000000 \
 		-Wl,-dyld_env,DYLD_LIBRARY_PATH=/Volumes/SystemRoot/usr/local/libexec/darling/usr/lib/system:/Volumes/SystemRoot/usr/local/libexec/darling/usr/lib
