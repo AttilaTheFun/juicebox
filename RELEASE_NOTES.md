@@ -29,7 +29,7 @@ A script with no desktop and no daemons: `bash run-init.sh /root/macos2/root <sc
 
 - Xcode's command-line tools with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`: clang, swiftc, ld,
   libtool, codesign, actool, ibtool, momc, xcrun, xcodebuild (build, test and UI test of an iOS app in the
-  simulator), and Bazel builds of iOS apps.
+  simulator). Bazel's macOS build runs and builds iOS apps (it is not in the image: put it in `/usr/local/bin`).
 - The Metal compiler, called by path (`usr/bin/metal`, `usr/bin/metallib` in the toolchain above; `xcrun metal` does
   not find it). With `SDKROOT` set, a `.metallib` is byte for byte what a Mac makes.
 - The iOS simulator: `simctl boot "iPhone 17"` reaches the home screen in about two to three minutes; apps launch;
