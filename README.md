@@ -84,6 +84,18 @@ How a process is put together (`applehost.c` has the long version):
 | `make-user.py` | a local user written into such a root (`make-user.py <root> tester tester --admin --autologin`), logged in at boot where asked |
 | `run-init.sh`, `boot.sh` | a container on that root: a script, or Apple's launchd, as its first process |
 
+## The prebuilt image
+
+Nimbus keeps a prepared container as the image `juicebox`: this repository at a tag, built, with Apple's root,
+Xcode 27.2, the iOS 27.2 simulator runtime and Xcode's Metal toolchain already in it, and a user (`tester`).
+Lease it with `container_lease {image: "juicebox", disk_gb: 120}` and boot it as below (step 3); nothing has to be
+downloaded or copied first.
+
+**The image is private and is not to be redistributed.** It contains Apple's software. It stays in Nimbus' own
+store (or a private registry) and never goes to a public registry, a public asset, or anywhere outside. This
+repository holds none of Apple's files and stays that way; a container built from it by the steps below gets them
+from Apple's CDN and from a Nimbus macOS VM, inside the lease.
+
 ## From this branch to a simulator's screenshot
 
 Run from first to last on a fresh Nimbus container lease on 2026-12-01. Nothing of Apple's leaves the lease: the restore image comes from Apple's CDN, Xcode and
