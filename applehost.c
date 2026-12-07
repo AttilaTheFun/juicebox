@@ -57,8 +57,6 @@ struct darling_applehost_interface
 	void (**thread_adopt)(void*, int);
 	void (*thread_exit)(void); // gives back the calling thread's alternate signal stack (sigexc_thread_exit)
 	int (*set_dyld_info)(unsigned long long address, unsigned long long length); // tells the server where dyld's image list is
-	int (*started_suspended)(bool* suspended); // was the process spawned to start suspended?
-	int (*get_tracer)(int* tracer);            // the process that traces this one, or 0
 };
 extern const struct darling_applehost_interface* __darling_applehost_interface(void);
 static const struct darling_applehost_interface* kernel;
@@ -5143,19 +5141,6 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	kernel = __darling_applehost_interface();
 	darling_tsd_offset = 224;
 	uint64_t* first_tsd = kernel_identity(0, (uint64_t) first_block);
-	// What Darling's dyld did before it loaded anything: a process spawned to start suspended stops itself here,
-	// until whoever spawned it lets it go; one that is traced already raises SIGTRAP for its tracer.
-	{
-		bool suspended = false;
-		int tracer = 0;
-		if (kernel->started_suspended(&suspended) == 0 && suspended)
-			linux_syscall(linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */), 19 /* SIGSTOP */, 0, 0, 0, 0, 129 /* kill */);
-		else if (kernel->get_tracer(&tracer) == 0 && tracer != 0)
-		{
-			long args[9] = { getpid(), 5 /* SIGTRAP */, 0 };
-			bsd(37 /* kill */, args);
-		}
-	}
 #endif
 	for (const char** e = envp; *e; e++)
 		if (strncmp(*e, "APPLEHOST_VERBOSE=", 18) == 0)
