@@ -486,7 +486,7 @@ extern long write(int fd, const void* from, size_t n);
 
 static void say(const char* text) { write(2, text, strlen(text)); }
 
-// abort ends the process, by SIGABRT as Darling's did: a trap instruction only stops the thread that ran into it,
+// abort ends the process, as Darling's did: a trap instruction only stops the thread that ran into it,
 // for good and with what it held. libkqueue aborts when an event it was told of cannot be read after all; that is in
 // the thread that hands a workqueue's events on, with the queue's lock held: with a trap there, the process stayed
 // and was deaf (CoreSimulatorService never saw simdiskimaged's answer, and Xcode's actool waited for ever), where
@@ -494,10 +494,8 @@ static void say(const char* text) { write(2, text, strlen(text)); }
 void abort(void)
 {
 	say("applehost: abort\n");
-	unsigned long abort_signal = 1ul << (6 - 1);
-	linux_call(1 /* SIG_UNBLOCK */, (long) &abort_signal, 0, 8, 0, 0, 135 /* rt_sigprocmask */);
-	linux_call(linux_call(0, 0, 0, 0, 0, 0, LINUX_NR_getpid), 6 /* SIGABRT */, 0, 0, 0, 0, 129 /* kill */);
-	linux_call(134, 0, 0, 0, 0, 0, 94 /* exit_group */);
+	// (by SIGKILL in fact: SIGABRT would first go through the emulation's handlers, on this thread and in this state)
+	linux_call(linux_call(0, 0, 0, 0, 0, 0, LINUX_NR_getpid), 9 /* SIGKILL */, 0, 0, 0, 0, 129 /* kill */);
 	__builtin_trap();
 }
 
