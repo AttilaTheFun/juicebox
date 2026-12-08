@@ -189,3 +189,39 @@ decision on impersonation before anything else:
 
 Until one is chosen, the multi-worker server can't boot, and C's measurement can't start. The single-threaded server
 is unaffected (the regression of #63 is the proof); the TSan option itself changes nothing unless it is turned on.
+
+## Reading a TSan run (2026-12-08)
+
+How to run it: `cmake -DJUICEBOX_TSAN=ON -DDSERVER_SINGLE_THREADED=OFF` in the build directory, `ninja darlingserver`,
+install that server and boot as usual (`tools/harness/boot-run.sh`). Things to know before reading the output:
+
+- The reports go to the boot's log (`/tmp/macos-boot.*`, darlingserver's stderr), not to `TSAN_OPTIONS`' `log_path`.
+- A run can only be read until about 200 microthreads are alive. After that TSan's own runtime stops: each fiber
+  holds one of its fixed set of thread slots (256, as far as I know), and its global reset waits for fibers that are
+  parked and never run. Every worker then waits in `__tsan::SlotLock`. That is TSan, not the server.
+- A duct-tape `panic()` prints its stack in this build.
+
+**Known benign** (they stay; ignore them when reading a run). Counts are from one boot of the multi-worker server
+with #68's fixes:
+
+| reports | where | why it's benign |
+|---|---|---|
+| 1765 | `dtape_mutex_assert` (locks.c) reads `dtape_owner` without the queue lock, against `dtape_mutex_lock` / `_unlock` | it only compares the owner with the caller, which no other thread can make equal |
+| 817 | `ipc_kobject_server`: `kernel_task->messages_received++`, `messages_sent++` (and `ipc_kmsg_send`'s) | statistics counters, read by nothing that depends on them |
+| 212 | `io_reference` / `io_release`: a plain read of `io_references` beside `OSCompareAndSwap` | XNU's own pattern: the CAS decides, the plain read only feeds its first try and a sanity check |
+| ~15 | `x86sim_rpcstats_tick`, `x86sim_mstat_us` against the calls they count | our own statistics |
+| 1 | "unlock of an unlocked mutex" on a `pthread_rwlock_t` that a microthread's fiber unlocks after its worker's fiber locked it (the world lock of the impersonation-alone branch, if it is in) | TSan counts lock owners per fiber; glibc's rwlock counts them per OS thread, which is the same |
+
+**Fixed** (#68): a task's audit token copied torn (`task_set_info` against `task_info` and the trailers); psynch's
+shared hash mask rewritten by every process (`hashinit` against `_pth_proc_hashdelete`).
+
+**Not yet classified** (neither fixed nor known benign; to go through before more workers are trusted): the waitq
+and ltable free lists (`ltable_alloc_elem` / `_free_elem`, `wql_ensure_free_space`, `lt_elem_idx`),
+`waitq_assert_wait64_locked` against `waitq_irq_safe` and `waitq_wakeup64_thread`, `__mpsc_queue_append_update_prev`
+against `free`, `ipc_mqueue_post` against itself, `ipc_kmsg_send` and `dtape_sq_mqueue_send`,
+`ipc_mqueue_select_on_thread` against `sq_receive_node`, `ipc_object_validate` / `filt_machportdetach` against
+`ipc_port_clear_receiver` and `ipc_port_destroy`, `ipc_kobject_set_atomically`, `ipc_entry_grow_table` against
+`ipc_right_delta`, `ipc_port_impcount_delta` against `ipc_port_send_update_inheritor`, `thread_start` against
+`waitq_assert_wait64_locked`, and `pthread_cond_broadcast` against `pthread_cond_destroy`. Most are XNU structures
+that XNU guards with spinlocks and interrupt masking, which the emulation maps onto its own mutexes; each needs
+checking that the mapping really orders it.
