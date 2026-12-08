@@ -81,3 +81,25 @@ ThreadSanitizer.
 
 **Expected.** About +50% for a process start made alone (measured above); for parallel starts, more than today's
 2.9 times at eight loops, by how much step A measures. Step A is a day; B a few days; C a week, depending on B.
+
+## Step A: upstream's multi-worker mode, as it is (2026-12-08)
+
+darlingserver built with `DSERVER_SINGLE_THREADED=OFF` (no other change: six threads, the epoll thread and five
+workers) does not boot the container. Within seconds of the boot's start it stops answering: three Apple processes
+are up, launchd among them, and the server uses no processor time. Its threads (gdb):
+
+- one worker waits for the read side of a process's `_rwlock` (`Process::vchrootPath`, answering a `vchroot_path`
+  call);
+- the write side is held by another worker, which is idle, parked in the work queue waiting for work.
+
+So a microthread took a process's native lock (`std::shared_mutex`, a pthread rwlock), was suspended while holding
+it, and its worker went on to other work; the lock stays held until that microthread runs again, and the call that
+would let it run is the one waiting for the lock. With one thread this never shows: every microthread runs on the
+same thread, and the next one to want the lock finds it already held by its own thread. A candidate for the holder is
+`Process::notifyCheckin` (every process's first call), which keeps the write lock across the XNU emulation's task and
+thread creation, where a microthread can wait on the emulation's own locks.
+
+What this means for the plan: there is no measurement of several workers to be had before B. Upstream's mode
+deadlocks at the first process; making several workers safe starts with B, and its first item is the rule this
+breaks: **no native lock may be held across anything that can suspend a microthread.** B's audit lists every native
+lock in the server and every path that holds one across such a call.
