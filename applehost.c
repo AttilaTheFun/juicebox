@@ -5293,6 +5293,11 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	// (the root can ask too, for the processes launchd starts: it gives them an environment of their own and closes
 	// their descriptors. Their trace goes to a file of the host.)
 	bool by_root = !verbose && switch_file("verbose");
+#ifdef APPLEHOST_ONE_IMAGE
+	// (the emulation's own notes go to the server only where the root asks for them: patch-kernel.py)
+	extern int __darling_kprintf_on;
+	__darling_kprintf_on = switch_file("kprintf");
+#endif
 	if (by_root)
 		verbose = trace_terse = log_shared = true;
 	if (by_root)
@@ -5466,6 +5471,9 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	}
 	tell_image_list(dyld);
 #ifdef APPLEHOST_ONE_IMAGE
+	// (from here on the process is what it will be: what it asks the server about itself is known. patch-kernel.py)
+	extern int __darling_self_known;
+	__darling_self_known = 1;
 	// What Darling's dyld did at its start: a process spawned to start suspended (POSIX_SPAWN_START_SUSPENDED) stops
 	// itself, until whoever spawned it lets it go; one that is traced already raises SIGTRAP for its tracer. Here,
 	// before the program's first instruction, and not before the server has been told where the image list is (just
