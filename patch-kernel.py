@@ -1317,3 +1317,40 @@ static bool names_absent(const char* input, struct context* ctxt)
     assert s.count(old) == 1
     s = s.replace(old, "	if (!ctxt->unknown_component)\n	{\n		if (names_absent(input_path, ctxt))\n			return 0;\n		if (walk_whole(input_path, ctxt))\n			return 0;\n		input_path = walk_ahead(input_path, ctxt);\n	}\n", 1)
     open(p, "w").write(s)
+
+# A list of names is only kept for a directory on the root's own file system. What makes a kept list safe is that the
+# directory had not changed for more than a second when it was listed, by this system's clock: a later change then
+# gives it a time it did not have, and the list is dropped. A directory on another file system (a mount of the
+# host's, a network's) may be stamped by another clock, one that runs behind: a change a millisecond old could look
+# seconds old there, and a second change in the same tick of that clock would leave the time as the list knows it.
+p = src + "/linux_premigration/vchroot_userspace.c"
+s = open(p).read()
+if "names_own_device" not in s:
+    old = "	bool keep = (unsigned long long) now.tv_sec > st.st_mtime + 1;\n"
+    assert s.count(old) == 1
+    s = s.replace(old, """	// (unchanged for more than a second when it is listed, and on the root's own file system: see names_own_device)
+	bool keep = (unsigned long long) now.tv_sec > st.st_mtime + 1 && names_own_device(st.st_dev);
+""", 1)
+    old = "static unsigned int names_hash(const char* name, bool* ascii)\n"
+    assert s.count(old) == 1
+    s = s.replace(old, """// Is a device the one the root is on? (Its times are then this system's clock's.)
+static bool names_own_device(unsigned long long dev)
+{
+	static unsigned long long own;
+	static int known; // 1: yes, -1: it could not be asked
+	if (!known)
+	{
+		stat_t st;
+		if (prefix_path_len > 0 && LINUX_SYSCALL(__NR_newfstatat, LINUX_AT_FDCWD, prefix_path, &st, 0) == 0)
+		{
+			own = st.st_dev;
+			known = 1;
+		}
+		else
+			known = -1;
+	}
+	return known == 1 && dev == own;
+}
+
+""" + old, 1)
+    open(p, "w").write(s)

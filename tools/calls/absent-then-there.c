@@ -3,7 +3,7 @@
 // The path translation remembers which names a directory does not have (a start of any program asks for some 130
 // libraries that are not files); this checks that what it remembers never outlives a change of the directory.
 // (In /private/tmp as written: a path through a link, /tmp, is not remembered.)
-// xcrun clang -O1 -o absent-then-there absent-then-there.c && ./absent-then-there     (exit status 0; about 7 s)
+// xcrun clang -O1 -o absent-then-there absent-then-there.c && ./absent-then-there     (exit status 0; about 50 s)
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -77,6 +77,41 @@ int main(void)
 	say("a link made under the old name: there", there("OTHER"));
 	take("other");
 	take("library.dylib");
+	// The race: a name asked for and not there, and made in the same instant, many times over. A list of a
+	// directory's names that is remembered must not outlive a change made in the same tick of the clock it was
+	// listed in (a directory's time moves in ticks of a few milliseconds). Without a pause the directory has just
+	// changed each time; with one it has been quiet for two seconds, which is when a list is remembered.
+	int found = 0, absent_first = 0;
+	char name[32];
+	for (int i = 0; i < 3000; i++)
+	{
+		snprintf(name, sizeof(name), "fast%d", i);
+		absent_first += !there(name);
+		make(name);
+		found += there(name);
+		take(name);
+	}
+	say("made in the same instant as it was asked for, 3000 times: found each time", found == 3000 && absent_first == 3000);
+	found = absent_first = 0;
+	for (int i = 0; i < 20; i++)
+	{
+		sleep(2);
+		snprintf(name, sizeof(name), "quiet%d", i);
+		for (int j = 0; j < 50; j++)
+			absent_first += !there(name); // (listed, remembered, and answered from what is remembered)
+		make(name);
+		found += there(name);
+		for (int j = 0; j < 20; j++)
+		{
+			char other[32];
+			snprintf(other, sizeof(other), "burst%d-%d", i, j);
+			make(other);
+			found += there(other);
+			take(other);
+		}
+		take(name);
+	}
+	say("after two quiet seconds, 20 times: found at once, and 20 more made right behind it", found == 20 * 21 && absent_first == 20 * 50);
 	rmdir(directory);
 	return wrong != 0;
 }
