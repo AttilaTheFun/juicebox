@@ -82,13 +82,19 @@ child to check in. And **option 1 is worth more than estimated**: a start of a p
 round trips (the 18 of the fork, the 2 of the parent, the 78 of the start), so keeping each on one processor, at
 8 µs instead of 28 to 45, would take 2 to 4 ms off a start of 6 to 7 ms on its own.
 
-### Revised order (proposed 2026-12-08, for Manager)
+### Revised order (approved by Manager, 2026-12-08)
 
 1. Option 1, as experiments measured with the round-trip loop and the start-rate A/B: the client waiting briefly for
    its answer without sleeping; the server answering short calls on the client's processor; and the question to
    Nimbus about polling before idling.
 2. 2b, the single start-up call.
 3. 2a reduced to the parent not waiting for its child's check-in.
+
+Conditions on 1 (Manager): a spin-wait is bounded to a short window (about one round trip at best) and then sleeps;
+CPU time per start is reported beside the start rate, since a spin that wins wall time but burns processors slows a
+parallel build; anything that pins or answers on the client's processor is tested with the lease at 1, 2 and 8
+processors, idle and busy; the question about the lease kernel's idle polling goes to Manager first, with the exact
+setting and its expected effect, as it would change every container lease.
 
 ## Options
 
