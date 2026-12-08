@@ -1,0 +1,40 @@
+#!/bin/bash
+# A lease of the `juicebox` image made ready for the harness (about 10 minutes, most of it Bazel's first fetch):
+#   setup.sh             the juicebox checkout at a branch (BRANCH, default main) built and installed; the UI test
+#                        project and the test programs copied in for the user; Bazel and Visor's checkout in the root's
+#                        prefix for runs/visor-build.sh
+#   setup.sh receive <directory>   one tar stream from the lease's port 9099 into the directory (refs.sh sends one)
+set -e
+if [ "$1" = receive ]; then
+	mkdir -p "$2"
+	exec python3 -c '
+import socket, subprocess, sys
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("0.0.0.0", 9099)); s.listen(1)
+c, _ = s.accept(); p = subprocess.Popen(["tar", "-x", "-C", sys.argv[1]], stdin=subprocess.PIPE)
+while True:
+    b = c.recv(1 << 20)
+    if not b: break
+    p.stdin.write(b)
+p.stdin.close(); sys.exit(p.wait())' "$2"
+fi
+# compare.py reads the shots with numpy and Pillow, which the image does not have (apt's packages go with a restart)
+python3 -c "import numpy, PIL" 2>/dev/null || { apt-get -qq update && apt-get -qq install -y python3-numpy python3-pil > /dev/null; }
+J=${JUICEBOX:-/root/juicebox}; P=${DPREFIX:-/root/.macos-prefix}; T=$P/Users/tester
+cd "$J" && git fetch -q origin && git checkout -q -B run "origin/${BRANCH:-main}" && git log --oneline -1
+bash install.sh > /root/install.log 2>&1 || { echo "install.sh failed: /root/install.log"; exit 1; }
+! grep -q "AssertionError\|FAILED\|error:" /root/install.log || { echo "install.sh reported errors: /root/install.log"; exit 1; }
+mkdir -p "$T" /root/shots
+rm -rf "$T/uitest" && cp -R "$J/tools/uitest" "$T/uitest"
+cp "$J"/tools/threads/*.c "$J"/tools/calls/*.c "$J"/tools/signals/*.c "$T/"
+OWNER=$(stat -c %u:%g "$T")
+if [ ! -x "$P/usr/local/bin/bazel" ]; then
+	mkdir -p "$P/usr/local/bin"
+	curl -fsSL -o "$P/usr/local/bin/bazel" https://github.com/bazelbuild/bazel/releases/download/9.3.1/bazel-9.3.1-darwin-arm64
+	chmod +x "$P/usr/local/bin/bazel"
+fi
+if [ ! -d "$T/visor/.git" ]; then
+	git clone -q https://github.com/AttilaTheFun/visor.git "$T/visor"
+	git -C "$T/visor" checkout -q "${VISOR_COMMIT:-643d19aae8c69cad86a6f6f8d2354e5b901fc586}"
+fi
+chown -R "$OWNER" "$T/uitest" "$T/visor" "$T"/*.c
+echo "ready"
