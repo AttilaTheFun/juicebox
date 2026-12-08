@@ -1,0 +1,98 @@
+# Design: a faster process start
+
+Status: proposal, for review before anything is built (Manager, 2026-12-08).
+
+## Where we are
+
+Measured on 2026-12-08, the container held to its share of a Nimbus lease and a Nimbus Mac VM (`xcode_27_2`, 6
+processors), the same test program on both (`posix_spawn` or `fork` + `execve` of `/usr/bin/true`, then `waitpid`, 300
+times):
+
+| | Mac VM | container (main + #59) | ratio |
+|---|---|---|---|
+| `posix_spawn` + wait of `/usr/bin/true` | 0.60 ms | 6.0–7.5 ms | 10–12x |
+| `fork` + `execve` + wait | 0.81–0.92 ms | 5.9–7.2 ms | 7–8x |
+| `fork` + `_exit` + wait | 0.27 ms | 1.15–1.26 ms | 4–5x |
+| one round trip to the kernel (`mach_host_self` + `mach_port_deallocate`, a pair) | 0.2 µs | 57 µs | ~280x |
+| `getppid` (a plain call, answered by applehost) | 0.09 µs | 0.27 µs | 3x |
+
+Building, compiling and linking are at parity; a sandboxed Bazel action runs ten or more processes, so process start
+is where a build loses 25% against a Mac VM of the same size.
+
+A start of `/usr/bin/true` from a shell now makes 78 round trips to darlingserver (92 before #59): about 20 in the
+forked child before it execs (check-in, its thread's ports, special ports, five Mach messages, `mldr_path`,
+`checkout`), and about 58 after (`checkin`, `vchroot_path`, the code-signing registration, `set_dyld_info` three
+times, `set_executable_path`, `set_executable_uuid`, `uidgid`, `started_suspended`, `get_tracer`, `task_self_trap`
+and `mach_reply_port` seven times each, `mach_port_mod_refs` six, `mach_port_construct` five, 18 Mach messages).
+At 28 µs each that is about 2.2 ms of the 6–7 ms. The rest: creating and tearing down the Linux process (`fork` alone
+is 1.2 ms against 0.27), mldr loading applehost, page faults (9% of a start's samples), applehost's own code (10%),
+and Apple's start-up code (13%).
+
+## Options
+
+### 1. A cheaper round trip
+
+A round trip is a `sendmsg` on a Unix socket, the server waking on epoll, handing the call to a microthread of its
+XNU emulation, and the answer coming back the same way: 28 µs, where a Linux socket ping-pong between two processes
+on this machine is a few microseconds. Measure first where the 28 µs go (client side: the signal mask saved and
+restored, `gettid`; server side: the wake-up, the hand-over to the microthread, the reply). Then, for the calls
+that only look something up (`task_self_trap`, `thread_self_trap`, `host_self_trap`, `mach_reply_port`, `uidgid`,
+`vchroot_path`), answer them on the thread that received them without the hand-over, if the measurement says the
+hand-over is the cost.
+
+- Gain: up to about 1 ms a start if the round trip halves; it helps every Mach call, not only starts.
+- What can break: the server's locking (a call answered outside a microthread must not take locks that assume one).
+- Fallback: a call that cannot be answered on the fast path goes the way it goes today; nothing changes for the
+  client.
+
+### 2. Fewer round trips at a start
+
+**2a. A forked child that execs at once does not check in first.** Today the child of `fork` (and of
+`posix_spawn`, which forks) checks in with the server, makes its thread's ports and sends five Mach messages before
+it execs, after which all of it is thrown away and the new program checks in again: about 20 round trips, 0.5 ms.
+Instead the child's check-in is deferred: the server learns of the child at the fork (from the parent, which it
+already talks to) and registers it fully only when the child first makes a call that needs it, or at its exec.
+
+- Gain: about 0.5 ms a start from a shell, make, Bazel's process wrapper or xcrun.
+- What can break: anything that reaches the child between `fork` and `execve` by its pid (the parent's
+  `task_for_pid`, `kill`, `proc_info`, the special ports `posix_spawn` installs around the fork). Each must make the
+  server register the child on demand, as the check-in does now.
+- Fallback: any Mach call in a deferred child, and any query about it, performs the full check-in first. A switch
+  (`applehost-eager-checkin`) restores today's behaviour for a boot.
+
+**2b. One start-up call after exec.** The new program asks the server for the same things every time (its task,
+thread and host ports, a reply port, the vchroot path, the system configuration, its credentials, whether it starts
+suspended or traced) and tells it the same things (dyld's image list, its path, its UUID, its code-signing
+registration). One call that takes all of the latter and answers all of the former replaces about 15 to 20 round
+trips.
+
+- Gain: about 0.5 ms a start.
+- What can break: the order the server relies on today (the image list before anyone may ask for it: #50; the
+  stop for a suspended start after it: #52); port rights' reference counts (each answered port name must carry
+  exactly the references the separate calls gave, or a later `mach_port_deallocate` destroys a right early).
+- Fallback: a server without the call answers ENOSYS and the program makes the separate calls, as today. A test
+  program compares the process's port names and their references after a start, old way against new.
+
+Not proposed: keeping `task_self_trap` and `mach_reply_port` answers in the process. Each call gives the caller a
+reference it may later release; answering from a cache would leave the counts wrong.
+
+### 3. Starting from a process that is already initialised (not recommended now)
+
+A resident applehost process with the shared cache mapped and its check-in done, which the server forks on a
+`posix_spawn` and which then loads the requested program. It would skip mldr, applehost's start and most of the
+check-in: perhaps 2 to 3 ms. But the new process would be the child of that resident process, not of whoever
+spawned it, and Linux does not let a pid change parents: `waitpid`, `SIGCHLD`, process groups, sessions, the
+controlling terminal, resource limits, credentials and `ptrace` would all have to be faked by the server for every
+program, and any it missed would break programs in ways that are hard to see. It also cannot serve `fork` +
+`execve`, which keeps its pid. I would come back to it only if 1 and 2 leave process start the dominant cost.
+
+## Plan
+
+1. Measure where a round trip's 28 µs go and where `fork`'s 1.2 ms go (no code change; a day).
+2. Build 2a, then 2b, as separate PRs, each with the A/A and A/B start-rate method from #59, the port-reference
+   test above, and the full regression including xcodebuild's UI test (which starts processes suspended).
+3. Build 1 only if step 1 shows the hand-over is the cost.
+
+Together, if the estimates hold: a start from about 6.5 ms to about 4.5 ms, a third less, and builds a further
+5–10% faster. That still leaves process start several times a Mac VM's; the next costs after that are the Linux
+`fork` itself and the loading of applehost, which step 1's measurements will size.
