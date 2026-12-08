@@ -8,7 +8,7 @@ What every change here was checked with, kept in the repository so that a lease 
 ```sh
 cd /root/juicebox && git fetch -q origin && git checkout -q origin/main -- tools/harness   # (an older image's checkout)
 BRANCH=<branch> bash tools/harness/setup.sh        # build and install the branch; the UI test, Bazel, Visor
-bash tools/harness/setup.sh receive /root/ref &     # then, on a Mac VM: zsh refs.sh <the lease's forwarded port>
+bash tools/harness/setup.sh receive /root/ref &     # then, on a Mac VM: bash refs.sh <the lease's forwarded port>
 ```
 
 **Booting**: `boot-run.sh <run script> <seconds> [marker]` puts a run script where the root runs it once at boot

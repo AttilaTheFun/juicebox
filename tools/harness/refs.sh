@@ -1,4 +1,4 @@
-#!/bin/zsh
+#!/bin/bash
 # On a Nimbus Mac VM (xcode_27_2): the reference screens compare.py measures the container's against, taken the way
 # runs/screens.sh takes the container's, and sent to the container's forwarded port (lease it with ports: [9099]):
 #   refs.sh <host:port as the lease printed it, reached from the VM as 192.168.64.1:<port>>
@@ -6,7 +6,7 @@
 # has `receive`), or `bash setup.sh receive /root/ref`.
 PORT=${1:?usage: refs.sh <forwarded port>}
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-S="xcrun simctl"; O=$(mktemp -d)
+S="xcrun simctl"; O=$(mktemp -d) # (bash: zsh would not split "$S")
 $S boot "iPhone 17" 2>/dev/null; $S bootstatus "iPhone 17" > /dev/null
 $S status_bar booted override --time 9:41 --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --operatorName "" --batteryState charged --batteryLevel 100
 sleep 60
