@@ -298,6 +298,11 @@ endif()
 """
     open(p, "w").write(s)
 PY
+# darlingserver under ThreadSanitizer, for the multi-worker server: a debug build, compiled out unless asked for
+# (cmake -DJUICEBOX_TSAN=ON -DDSERVER_SINGLE_THREADED=OFF in the build directory, then ninja darlingserver; it needs
+# apt's libclang-rt-18-dev). darlingserver/tsan.py says what it changes; docs/per-processor-server.md, B (iii), what it
+# found, and which of its reports are known to be benign.
+python3 "$HERE/darlingserver/tsan.py" "$D/src/external/darlingserver" > /dev/null
 # darling (the launcher): a prefix over another root (DARLING_LOWER_PATH) starts empty. Darling's own skeleton (a real
 # /var, its passwd and group files) would lie over Apple's files: /var is a link to private/var there.
 grep -q "a prefix over another root" "$D/src/startup/darling.c" || python3 - "$D/src/startup/darling.c" <<'PY'
