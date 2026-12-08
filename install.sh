@@ -630,6 +630,99 @@ s = s.replace(old, """	u_long mask;
 """, 1)
 open(p, "w").write(s)
 PY
+# darlingserver: the real user and group IDs a process keeps while they differ from the effective ones (seteuid(), a
+# set-user-ID exec) are the server's, per task, so that a fork and an exec keep them as on a Mac (sudo, run by a user,
+# is root by its effective ID and knows its caller by the real one). They were the process's own memory, which an exec
+# replaces (patch-kernel.py). A new call, real_ids, last in the list, so no call's number moves: `set` 0 reads them,
+# 1 sets both; -1 is "none kept". Each file is edited where its part is missing.
+python3 - "$D/src/external/darlingserver" <<'PY'
+import sys
+d = sys.argv[1]
+
+def edit(path, check, pairs):
+    p = d + path
+    s = open(p).read()
+    if check in s:
+        return
+    for old, new in pairs:
+        assert s.count(old) == 1, (path, old, s.count(old))
+        s = s.replace(old, new, 1)
+    open(p, "w").write(s)
+
+edit("/scripts/generate-rpc-wrappers.py", "'real_ids'", [
+    ("""	], [], XNU_TRAP_CALL | XNU_TRAP_NOPREFIX | XNU_TRAP_NOSUFFIX | XNU_TRAP_NO_DTAPE_DEF | ALLOW_INTERRUPTIONS),
+]
+
+ALLOWED_PRIVATE_TYPES = [""", """	], [], XNU_TRAP_CALL | XNU_TRAP_NOPREFIX | XNU_TRAP_NOSUFFIX | XNU_TRAP_NO_DTAPE_DEF | ALLOW_INTERRUPTIONS),
+
+	# (juicebox) the real user and group IDs kept while they differ from the effective ones; -1 is none kept.
+	# `set` 0 only reads them; 1 sets both
+	('real_ids', [
+		('set', 'int32_t'),
+		('real_uid', 'int32_t'),
+		('real_gid', 'int32_t'),
+	], [
+		('kept_uid', 'int32_t'),
+		('kept_gid', 'int32_t'),
+	]),
+]
+
+ALLOWED_PRIVATE_TYPES = ["""),
+])
+edit("/duct-tape/internal-include/darlingserver/duct-tape/task.h", "kept_real_uid", [
+    ("	uint32_t audit_token_seq;\n",
+     "	uint32_t audit_token_seq;\n	// the real IDs kept while they differ from the effective ones (-1: none), under the task lock\n	int32_t kept_real_uid;\n	int32_t kept_real_gid;\n"),
+])
+edit("/duct-tape/src/task.c", "dtape_task_real_ids", [
+    ("	task->audit_token_seq = 0;\n",
+     "	task->audit_token_seq = 0;\n	task->kept_real_uid = parent_task ? parent_task->kept_real_uid : -1;\n	task->kept_real_gid = parent_task ? parent_task->kept_real_gid : -1;\n"),
+    ("void dtape_task_uidgid(dtape_task_t* task, int new_uid, int new_gid, int* old_uid, int* old_gid) {\n",
+     """void dtape_task_real_ids(dtape_task_t* task, int set, int real_uid, int real_gid, int* kept_uid, int* kept_gid) {
+	task_lock(&task->xnu_task);
+	if (set) {
+		task->kept_real_uid = real_uid;
+		task->kept_real_gid = real_gid;
+	}
+	if (kept_uid) {
+		*kept_uid = task->kept_real_uid;
+	}
+	if (kept_gid) {
+		*kept_gid = task->kept_real_gid;
+	}
+	task_unlock(&task->xnu_task);
+};
+
+void dtape_task_uidgid(dtape_task_t* task, int new_uid, int new_gid, int* old_uid, int* old_gid) {
+"""),
+])
+edit("/duct-tape/include/darlingserver/duct-tape.h", "dtape_task_real_ids", [
+    ("void dtape_task_uidgid(dtape_task_t* task, int new_uid, int new_gid, int* old_uid, int* old_gid);\n",
+     "void dtape_task_uidgid(dtape_task_t* task, int new_uid, int new_gid, int* old_uid, int* old_gid);\nvoid dtape_task_real_ids(dtape_task_t* task, int set, int real_uid, int real_gid, int* kept_uid, int* kept_gid);\n"),
+])
+edit("/src/call.cpp", "RealIds::processCall", [
+    ("void DarlingServer::Call::Uidgid::processCall() {\n",
+     """void DarlingServer::Call::RealIds::processCall() {
+	int code = 0;
+	int uid = -1;
+	int gid = -1;
+
+	if (auto thread = _thread.lock()) {
+		if (auto process = thread->process()) {
+			dtape_task_real_ids(process->_dtapeTask, _body.set, _body.real_uid, _body.real_gid, &uid, &gid);
+		} else {
+			code = -ESRCH;
+		}
+	} else {
+		code = -ESRCH;
+	}
+
+	_sendReply(code, uid, gid);
+};
+
+void DarlingServer::Call::Uidgid::processCall() {
+"""),
+])
+PY
 # darlingserver's XNU: mach_ports_register takes a port whose receive right is immovable, as today's XNU does
 # (launchd makes its bootstrap port so, then registers it; the older check refused it and launchd aborted)
 sed -i 's/if (IP_VALID(ports\[i\]) \&\& (ports\[i\]->ip_immovable_receive || ports\[i\]->ip_immovable_send)) {/if (IP_VALID(ports[i]) \&\& ports[i]->ip_immovable_send) {/' "$D/src/external/darlingserver/duct-tape/xnu/osfmk/kern/ipc_tt.c"

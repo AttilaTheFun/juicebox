@@ -644,6 +644,130 @@ for name, call in (("seteuid", "__seteuid_keeping_real(euid)"), ("setuid", "__se
         old = "	return __setuidgid(" + ("euid" if name == "seteuid" else "uid") + ", -1);\n"
         assert old in s
         open(p, "w").write(s.replace(old, "	return " + call + ";\n", 1))
+# The real IDs kept while they differ from the effective ones are the server's now (install.sh, real_ids), so a fork
+# and an exec keep them as on a Mac; above they were this process's memory, which an exec replaces. The functions keep
+# their names (seteuid.c and setuid.c call them); getgid, setgid and setegid keep a real group ID the same way. Each
+# file is edited where its part is missing.
+p = src + "/xnu_syscall/bsd/impl/unistd/getuid.c"
+s = open(p).read()
+if "__getrealids" not in s:
+    old = "// the real user ID, while it is not the effective one (which is the one the server has)\nstatic int real_uid_kept;\nstatic int32_t real_uid;\n"
+    assert old in s
+    s = s.replace(old, """// the real user and group IDs while they differ from the effective ones, as the server keeps them (it did keep them
+// here, real_uid_kept, until an exec had to keep them too): -1 none kept, -2 not fetched yet
+static int32_t kept_uid = -2;
+static int32_t kept_gid = -2;
+""", 1)
+    a = s.index("long __seteuid_keeping_real(int32_t euid) {")
+    b = s.index("long sys_getuid(void)")
+    s = s[:a] + """void __getrealids(int32_t* uid, int32_t* gid) {
+	libsimple_rwlock_lock_write(&uidgid_rwlock);
+	if (kept_uid == -2) {
+		if (dserver_rpc_real_ids(0, -1, -1, &kept_uid, &kept_gid) < 0) {
+			kept_uid = kept_gid = -1;
+		}
+	}
+	if (uid) {
+		*uid = kept_uid;
+	}
+	if (gid) {
+		*gid = kept_gid;
+	}
+	libsimple_rwlock_unlock_write(&uidgid_rwlock);
+};
+
+long __setrealids(int32_t uid, int32_t gid) {
+	int32_t old_uid, old_gid;
+	libsimple_rwlock_lock_write(&uidgid_rwlock);
+	int ret = dserver_rpc_real_ids(1, uid, gid, &old_uid, &old_gid);
+	if (ret == 0) {
+		kept_uid = uid;
+		kept_gid = gid;
+	}
+	libsimple_rwlock_unlock_write(&uidgid_rwlock);
+	return ret < 0 ? errno_linux_to_bsd(ret) : 0;
+};
+
+long __seteuid_keeping_real(int32_t euid) {
+	int32_t now = -1, real_kept = -1, gid_kept = -1;
+	__getuidgid(&now, NULL);
+	__getrealids(&real_kept, &gid_kept);
+	int32_t real = real_kept != -1 ? real_kept : now;
+	long ret = __setuidgid(euid, -1);
+	if (ret == 0) {
+		__setrealids(real != euid ? real : -1, gid_kept);
+	}
+	return ret;
+};
+
+long __setuid_real_too(int32_t uid) {
+	long ret = __setuidgid(uid, -1);
+	if (ret == 0) {
+		int32_t gid_kept = -1;
+		__getrealids(NULL, &gid_kept);
+		__setrealids(-1, gid_kept);
+	}
+	return ret;
+};
+
+""" + s[b:]
+    old = "long sys_getuid(void)\n{\n	int32_t uid;\n	if (real_uid_kept)\n		return (uint32_t) real_uid;\n"
+    assert old in s, "getuid.c: sys_getuid is not as expected"
+    s = s.replace(old, "long sys_getuid(void)\n{\n	int32_t uid, real_kept = -1;\n	__getrealids(&real_kept, NULL);\n	if (real_kept != -1)\n		return (uint32_t) real_kept;\n", 1)
+    open(p, "w").write(s)
+p = src + "/../include/xnu_syscall/bsd/impl/unistd/getuid.h"
+s = open(p).read()
+if "__getrealids" not in s:
+    old = "long __setuid_real_too(int32_t uid);\n"
+    assert old in s
+    open(p, "w").write(s.replace(old, old + "void __getrealids(int32_t* uid, int32_t* gid);\nlong __setrealids(int32_t uid, int32_t gid);\n", 1))
+p = src + "/xnu_syscall/bsd/impl/unistd/getgid.c"
+s = open(p).read()
+if "__getrealids" not in s:
+    old = "	int32_t gid;\n	__getuidgid(NULL, &gid);\n"
+    assert old in s
+    open(p, "w").write(s.replace(old, "	int32_t gid, real_kept = -1;\n	__getrealids(NULL, &real_kept);\n	if (real_kept != -1)\n		return (uint32_t) real_kept;\n	__getuidgid(NULL, &gid);\n", 1))
+p = src + "/xnu_syscall/bsd/impl/unistd/setgid.c"
+s = open(p).read()
+if "__getrealids" not in s:
+    old = "	return __setuidgid(-1, gid);\n"
+    assert old in s
+    open(p, "w").write(s.replace(old, "	long ret = __setuidgid(-1, gid);\n	if (ret == 0) {\n		int32_t uid_kept = -1;\n		__getrealids(&uid_kept, NULL);\n		__setrealids(uid_kept, -1);\n	}\n	return ret;\n", 1))
+p = src + "/xnu_syscall/bsd/impl/unistd/setegid.c"
+s = open(p).read()
+if "__getrealids" not in s:
+    old = "	return __setuidgid(-1, egid);\n"
+    assert old in s
+    open(p, "w").write(s.replace(old, """	int32_t now = -1, uid_kept = -1, real_kept = -1;
+	__getuidgid(NULL, &now);
+	__getrealids(&uid_kept, &real_kept);
+	int32_t real = real_kept != -1 ? real_kept : now;
+	long ret = __setuidgid(-1, egid);
+	if (ret == 0) {
+		__setrealids(uid_kept, real != egid ? real : -1);
+	}
+	return ret;
+""", 1))
+# "In the container, everything is owned by us": a file's owner (stat), clonefile's check, and the IDs proc_info and
+# sysctl report are the calling process's IDs. They were getuid()'s, which was always the effective ID; now that the
+# real one can differ (a set-user-ID program, seteuid()), they are the effective ones, as a Mac's file ownership and
+# permission checks are: sudo, root by its effective ID, finds its own files root's ("/var/db/sudo/ts is owned by uid
+# 501, should be 0" otherwise). Each file is edited where its part is missing.
+for name, gids in (("conversion/stat/common.c", True), ("xnu_syscall/bsd/impl/misc/proc_info.c", True),
+                   ("xnu_syscall/bsd/helper/misc/sysctl_proc.c", True), ("xnu_syscall/bsd/impl/misc/clonefile.c", False)):
+    p = src + "/" + name
+    s = open(p).read()
+    if "unistd/geteuid.h" not in s:
+        assert "sys_getuid()" in s, name
+        s = s.replace("sys_getuid()", "sys_geteuid()")
+        incl = "#include <darling/emulation/xnu_syscall/bsd/impl/unistd/geteuid.h>\n"
+        if gids:
+            s = s.replace("sys_getgid()", "sys_getegid()")
+            incl += "#include <darling/emulation/xnu_syscall/bsd/impl/unistd/getegid.h>\n"
+        old = "#include <darling/emulation/xnu_syscall/bsd/impl/unistd/getuid.h>\n"
+        assert s.count(old) == 1, name
+        s = s.replace(old, old + incl, 1)
+        open(p, "w").write(s)
 # fcntl(F_SETNOSIGPIPE) and F_GETNOSIGPIPE: XNU's per-descriptor form of SO_NOSIGPIPE. The emulation had the socket
 # option only and answered EINVAL here. Xcode's test harness sets it on each socket it talks to the test daemon
 # through ("Unable to disable SIGPIPE for FD 68: 22", from xcodebuild and from testmanagerd; a Mac logs neither).
@@ -1476,3 +1600,45 @@ for name in ("xnu_syscall/bsd/impl/misc/csops.c", "xnu_syscall/bsd/impl/misc/pro
         assert s.count(old) >= 1, name
         s = s.replace(old, old + "extern int __darling_own_task_is_64_bit(int pid, bool* is_64_bit);\nextern int __darling_own_executable_path(int pid, char* buffer, uint64_t size, uint64_t* length);\n", 1)
         open(p, "w").write(s)
+
+# A set-user-ID (set-group-ID) program runs with its file's owner (group) as its effective user (group), as on a Mac:
+# sudo, su, login. The emulation ignored the bits, so a user's `sudo` ran as that user and refused ("sudo must be
+# owned by uid 0 and have the setuid bit set"). At execve (posix_spawn comes here too), a Mach-O with the bit gives
+# the server the new effective ID before the exec, and the old one back if the exec fails. Scripts' bits are ignored,
+# as on a Mac. The caller's real IDs stay the real ones: the server keeps them through the exec (install.sh, real_ids).
+p = src + "/xnu_syscall/bsd/impl/process/execve.c"
+s = open(p).read()
+if "set-user-ID" not in s:
+    old = "#include <darlingserver/rpc.h>\n"
+    assert s.count(old) == 1
+    s = s.replace(old, old + "#include <darling/emulation/conversion/stat/common.h>\n#include <darling/emulation/xnu_syscall/bsd/impl/unistd/getuid.h>\n", 1)
+    old = "	// let xtrace inject itself into the execve, if necessary\n"
+    assert s.count(old) == 1
+    s = s.replace(old, """	// a set-user-ID or set-group-ID program (a Mach-O; a script's bits are ignored, as on a Mac) runs with its file's
+	// owner or group as the effective one: the server is told before the exec, and told back if it fails
+	int32_t setid_euid = -1, setid_egid = -1, setid_real_uid = -1, setid_real_gid = -1;
+	bool setid = false;
+	if (is_macho) {
+		struct linux_stat st;
+		if (LINUX_SYSCALL(__NR_newfstatat, LINUX_AT_FDCWD, vc.path, &st, 0) == 0 && (st.st_mode & 06000)) {
+			__getuidgid(&setid_euid, &setid_egid);
+			__getrealids(&setid_real_uid, &setid_real_gid);
+			int32_t new_uid = (st.st_mode & 04000) && (int32_t) st.st_uid != setid_euid ? (int32_t) st.st_uid : -1;
+			int32_t new_gid = (st.st_mode & 02000) && (int32_t) st.st_gid != setid_egid ? (int32_t) st.st_gid : -1;
+			if ((new_uid != -1 || new_gid != -1) && __setuidgid(new_uid, new_gid) == 0) {
+				setid = true;
+				// the caller's real IDs stay the real ones (the server keeps them through the exec)
+				int32_t real_uid = setid_real_uid != -1 ? setid_real_uid : setid_euid;
+				int32_t real_gid = setid_real_gid != -1 ? setid_real_gid : setid_egid;
+				int32_t euid = new_uid != -1 ? new_uid : setid_euid;
+				int32_t egid = new_gid != -1 ? new_gid : setid_egid;
+				__setrealids(real_uid != euid ? real_uid : -1, real_gid != egid ? real_gid : -1);
+			}
+		}
+	}
+
+""" + old, 1)
+    old = "	// the execve failed; write to the write end of the pipe.\n"
+    assert s.count(old) == 1
+    s = s.replace(old, "	// (a set-user-ID program's IDs go back)\n	if (setid) {\n		__setuidgid(setid_euid, setid_egid);\n		__setrealids(setid_real_uid, setid_real_gid);\n	}\n\n" + old, 1)
+    open(p, "w").write(s)
