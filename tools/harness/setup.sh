@@ -17,6 +17,8 @@ while True:
     p.stdin.write(b)
 p.stdin.close(); sys.exit(p.wait())' "$2"
 fi
+# compare.py reads the shots with numpy and Pillow, which the image does not have (apt's packages go with a restart)
+python3 -c "import numpy, PIL" 2>/dev/null || { apt-get -qq update && apt-get -qq install -y python3-numpy python3-pil > /dev/null; }
 J=${JUICEBOX:-/root/juicebox}; P=${DPREFIX:-/root/.macos-prefix}; T=$P/Users/tester
 cd "$J" && git fetch -q origin && git checkout -q -B run "origin/${BRANCH:-main}" && git log --oneline -1
 bash install.sh > /root/install.log 2>&1 || { echo "install.sh failed: /root/install.log"; exit 1; }
