@@ -38,3 +38,29 @@ container lease; the container's clean build from it took **14 s (Bazel: 12.7 s,
 292 s without: `1649 processes: 863 disk cache hit, 744 internal, 42 darwin-sandbox`. So 863 of the 905 actions that
 run a program (95%) were the Mac's, and the 42 left ran in the container. A container builds what CI's Macs have
 built in seconds, and the other way round.
+
+## Where the container's time goes
+
+- **Not darlingserver.** Sampled through a clean build, the server used 53 s of the container's 1,327 CPU-seconds
+  (4%): a median of 0.11 of a CPU, above 0.8 of one only 3% of the time. The single-threaded server isn't what a
+  build waits on, so making it multi-worker (parked) would have bought builds little.
+- **Bazel's darwin-sandbox.** The same clean build with `--spawn_strategy=local` took **202 s** (Bazel: 201 s,
+  critical path 158 s) where it takes 247-292 s sandboxed, about the Mac VM's own time with its sandbox. Its CPU fell
+  less (1,148 s, of it system 328 s), so the sandbox costs mostly waiting: it makes a tree of links for each action, and
+  every path goes through the emulation's path translation. (One run; clean builds here vary by about 25 s.)
+- What's left is the build's own processes: 13,400-15,500 processes a clean build, and twice the Mac's system CPU.
+
+## Cheap wins, measured, none touching the server's threading
+
+| | what | measured | cost |
+|---|---|---|---|
+| 1 | **One Bazel cache for CI's Macs and the containers** | a container's clean build from a Mac VM's cache: 292 s to **14 s**, 95% of actions hit | point the containers' Bazel at the cache CI already fills (its address and key in the image's or the job's bazelrc); a container needs to reach it |
+| 2 | **No darwin-sandbox in containers** (`build --spawn_strategy=local` in the image's bazelrc) | clean build 247-292 s to **202 s** (n=1) | a lease is already a throwaway sandbox; what's lost is Bazel catching undeclared inputs, which CI's Mac builds (sandboxed) still catch |
+| 3 | a cache in the lease (`--disk_cache`) where there's no shared one | a clean rebuild 292 s to 5-10 s | disk (560 MB for Visor) |
+
+With 1 and 2, a container build is the Mac VM's speed when it's new work and seconds when CI has built it.
+
+## Found on the way
+
+- Bazel's JVM crashed once in about five builds: SIGSEGV in `Thread.start0` while making a thread, at a pc in Darling's
+  high region with the stack pointer off the thread's stack (the emulation's thread creation). To look into.
