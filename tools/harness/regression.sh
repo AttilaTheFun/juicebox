@@ -3,20 +3,23 @@
 # screens against the Mac VM's (compare.py; refs in /root/ref), a clean Visor build, and tools/uitest's XCUITest.
 # One summary line per check goes to standard output; everything else to /root/shots.
 H=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-ROOT=${ROOT:-/root/macos2/root}; T=${DPREFIX:-/root/.macos-prefix}/Users/tester
+ROOT=${ROOT:-/root/macos2/root}; P=${DPREFIX:-/root/.macos-prefix}; T=$P/Users/tester
+# The tests run as tester, who cannot sudo (a setuid program does not raise a user's privileges here), so the switch
+# to trapped calls is made from Linux, in the prefix, between two boots: one direct, one trapped.
+NO_DIRECT=$P/private/var/db/applehost-no-direct
 cat > "$T/xloop.sh" <<'X'
 cd /Users/tester
 for t in churn own-stack small-stack depth interrupt; do /usr/bin/xcrun clang -O1 -o $t $t.c 2>&1 | /usr/bin/head -3; done
-for mode in direct trapped; do
-  echo "== $mode"
-  if [ $mode = trapped ]; then /usr/bin/sudo /usr/bin/touch /private/var/db/applehost-no-direct; fi
-  ./churn | /usr/bin/tail -1; ./churn quiet | /usr/bin/tail -1; ./own-stack | /usr/bin/tail -1
-  ./small-stack | /usr/bin/tail -1; ./depth | /usr/bin/tail -2; ./interrupt | /usr/bin/tail -1
-  /usr/bin/sudo /bin/rm -f /private/var/db/applehost-no-direct
-done
+if [ -e /private/var/db/applehost-no-direct ]; then echo "== trapped"; else echo "== direct"; fi
+./churn | /usr/bin/tail -1; ./churn quiet | /usr/bin/tail -1; ./own-stack | /usr/bin/tail -1
+./small-stack | /usr/bin/tail -1; ./depth | /usr/bin/tail -2; ./interrupt | /usr/bin/tail -1
 X
-bash "$H/boot-run.sh" "$H/runs/xloop.sh" 600 || echo "the thread tests did not finish"
-grep -v "posix_spawn\|^start$\|^done$" /root/shots/xloop.txt
+for mode in direct trapped; do
+  if [ $mode = trapped ]; then touch "$NO_DIRECT"; else rm -f "$NO_DIRECT"; fi
+  bash "$H/boot-run.sh" "$H/runs/xloop.sh" 600 || echo "the thread tests ($mode) did not finish"
+  grep -v "posix_spawn\|^start$\|^done$" /root/shots/xloop.txt
+done
+rm -f "$NO_DIRECT"
 bash "$H/boot-run.sh" "$H/runs/screens.sh" 1000 || echo "the screens did not finish"
 grep "boot \|home after" /tmp/agent-sim-run.out
 python3 "$H/compare.py" /root/ref /root/shots

@@ -629,14 +629,18 @@ long __setuid_real_too(int32_t uid) {
 
 """ + old + "	if (real_uid_kept)\n		return (uint32_t) real_uid;\n", 1)
     open(p, "w").write(s)
-    p = src + "/../include/xnu_syscall/bsd/impl/unistd/getuid.h"
-    s = open(p).read()
+# (each of the other three files checked for its own part: once all four were skipped when getuid.c had its part, so
+# a file put back by itself kept the old code)
+p = src + "/../include/xnu_syscall/bsd/impl/unistd/getuid.h"
+s = open(p).read()
+if "__seteuid_keeping_real" not in s:
     old = "long __setuidgid(int32_t uid, int32_t gid);\n"
     assert old in s
     open(p, "w").write(s.replace(old, old + "long __seteuid_keeping_real(int32_t euid);\nlong __setuid_real_too(int32_t uid);\n", 1))
-    for name, call in (("seteuid", "__seteuid_keeping_real(euid)"), ("setuid", "__setuid_real_too(uid)")):
-        p = src + "/xnu_syscall/bsd/impl/unistd/" + name + ".c"
-        s = open(p).read()
+for name, call in (("seteuid", "__seteuid_keeping_real(euid)"), ("setuid", "__setuid_real_too(uid)")):
+    p = src + "/xnu_syscall/bsd/impl/unistd/" + name + ".c"
+    s = open(p).read()
+    if call not in s:
         old = "	return __setuidgid(" + ("euid" if name == "seteuid" else "uid") + ", -1);\n"
         assert old in s
         open(p, "w").write(s.replace(old, "	return " + call + ";\n", 1))
