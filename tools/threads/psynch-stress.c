@@ -2,7 +2,9 @@
 // five builds: SIGSEGV in the emulation's ksyn_cvsignal, a queued waiter's element with no thread) happen often:
 // waiters with short timeouts on a few shared condition variables, signallers (one of them targeted at a thread,
 // pthread_cond_signal_thread_np), SIGUSR2 sent to waiters whose handler waits on a condition variable itself (a
-// wait inside a wait), and threads made and ended all the time. It prints its counts and exits 0 after the seconds
+// wait inside a wait), threads made and ended all the time, and HotSpot's thread start: a condition variable of the
+// new thread's own, malloc'd, the parent and the child waiting on it in turn, then destroyed and freed (its address
+// reused by the next). It prints its counts and exits 0 after the seconds
 // asked for; a crash is the failure.
 //   xcrun clang -O1 -o psynch-stress psynch-stress.c && ./psynch-stress 60
 #include <pthread.h>
@@ -20,7 +22,7 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cv[CVS] = { PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER };
 static pthread_t waiter[WAITERS];
 static atomic_int stop;
-static atomic_long waits, signals, kills, made, handled;
+static atomic_long waits, signals, kills, made, handled, started;
 
 static void wait_briefly(int which, long ns)
 {
@@ -112,6 +114,48 @@ static void* making(void* arg)
 	return NULL;
 }
 
+// HotSpot's os::create_thread / os::start_thread: the parent waits until the child is initialized, the child waits
+// until the parent lets it run; the condition variable is the thread's own and goes with it
+struct start { pthread_mutex_t m; pthread_cond_t c; int state; };
+
+static void* started_child(void* arg)
+{
+	struct start* s = arg;
+	pthread_mutex_lock(&s->m);
+	s->state = 1;
+	pthread_cond_broadcast(&s->c);
+	while (s->state == 1)
+		pthread_cond_wait(&s->c, &s->m);
+	pthread_mutex_unlock(&s->m);
+	wait_briefly(rand() % CVS, 50000);
+	return NULL;
+}
+
+static void* starting(void* arg)
+{
+	(void) arg;
+	while (!stop) {
+		struct start* s = malloc(sizeof(*s));
+		pthread_mutex_init(&s->m, NULL);
+		pthread_cond_init(&s->c, NULL);
+		s->state = 0;
+		pthread_t t;
+		pthread_create(&t, NULL, started_child, s);
+		pthread_mutex_lock(&s->m);
+		while (s->state == 0)
+			pthread_cond_wait(&s->c, &s->m);
+		s->state = 2;
+		pthread_cond_signal(&s->c);
+		pthread_mutex_unlock(&s->m);
+		pthread_join(t, NULL);
+		pthread_cond_destroy(&s->c);
+		pthread_mutex_destroy(&s->m);
+		free(s);
+		started++;
+	}
+	return NULL;
+}
+
 int main(int argc, char** argv)
 {
 	int seconds = argc > 1 ? atoi(argv[1]) : 60;
@@ -119,7 +163,7 @@ int main(int argc, char** argv)
 	sa.sa_handler = on_usr2;
 	sigaction(SIGUSR2, &sa, NULL);
 
-	pthread_t others[5];
+	pthread_t others[9];
 	for (long i = 0; i < WAITERS; i++)
 		pthread_create(&waiter[i], NULL, waiting, (void*) i);
 	pthread_create(&others[0], NULL, signalling, NULL);
@@ -127,9 +171,11 @@ int main(int argc, char** argv)
 	pthread_create(&others[2], NULL, interrupting, NULL);
 	pthread_create(&others[3], NULL, making, NULL);
 	pthread_create(&others[4], NULL, making, NULL);
+	for (int i = 5; i < 9; i++)
+		pthread_create(&others[i], NULL, starting, NULL);
 	sleep(seconds);
 	stop = 1;
-	for (int i = 0; i < 5; i++)
+	for (int i = 0; i < 9; i++)
 		pthread_join(others[i], NULL);
 	pthread_mutex_lock(&lock);
 	for (int i = 0; i < CVS; i++)
@@ -137,7 +183,7 @@ int main(int argc, char** argv)
 	pthread_mutex_unlock(&lock);
 	for (int i = 0; i < WAITERS; i++)
 		pthread_join(waiter[i], NULL);
-	printf("%d s: %ld waits, %ld signals, %ld SIGUSR2 (%ld handled), %ld threads made: no crash\n", seconds,
-		(long) waits, (long) signals, (long) kills, (long) handled, (long) made);
+	printf("%d s: %ld waits, %ld signals, %ld SIGUSR2 (%ld handled), %ld threads made, %ld started as HotSpot does: no crash\n",
+		seconds, (long) waits, (long) signals, (long) kills, (long) handled, (long) made, (long) started);
 	return 0;
 }
