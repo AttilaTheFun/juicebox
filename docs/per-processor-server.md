@@ -225,3 +225,106 @@ against `free`, `ipc_mqueue_post` against itself, `ipc_kmsg_send` and `dtape_sq_
 `waitq_assert_wait64_locked`, and `pthread_cond_broadcast` against `pthread_cond_destroy`. Most are XNU structures
 that XNU guards with spinlocks and interrupt masking, which the emulation maps onto its own mutexes; each needs
 checking that the mapping really orders it.
+
+## Option 2: the audit before any code (2026-12-08)
+
+Option 2 (Manager's decision): while a microthread impersonates another thread, it lends that thread's *task* (its
+identity: address space, IPC space, audit token), and every wait belongs to the microthread that really runs. Today
+impersonation swaps the whole thread: `dtape_hook_current_thread` returns the impersonated thread's duct-taped
+thread, so the impersonator's waits are made as that thread, and their wakeups go to it (step B (iii)).
+
+**Where impersonation happens.** Only in `Kqchan::MachPort`: `_modify` (`dtape_kqchan_mach_port_modify`), the read
+(`dtape_kqchan_mach_port_fill`, `_has_events`) and `_notify`'s `_processInline` (`_fill`). From there the emulation
+reaches `filt_machportprocess`, `mach_msg_receive_results`, `ipc_kmsg_copyout*`, `ipc_mqueue_*`, the right and
+object code they call, the trailers, and copyout into the client's memory.
+
+**How the emulation finds the current task.** In this XNU, `current_task()` is `current_thread()->task`,
+`current_map()` is `current_thread()->map`, and `current_space()` is `current_task()->itk_space`
+(`kern/task.h`, `vm/vm_map.h`, `ipc/ipc_space.h`). So option 2 is:
+
+1. `current_thread()` returns the running microthread's own duct-taped thread (the impersonator's, a kernel
+   thread's), always.
+2. `current_task()`, `current_map()` and `current_space()` stop going through the thread: they become the task
+   being impersonated, if there is one (the server already has `dtape_hook_current_task`, which knows), and
+   otherwise the thread's.
+3. Every place that reaches the task through a thread variable holding `current_thread()` changes to
+   `current_task()` / `current_map()`, and every place that keeps state on "the current thread" that has to
+   outlive one run is decided: the impersonator's, or the impersonated thread's.
+
+**The sites** (all of the compiled duct-tape: 140 `current_thread()` calls in 31 files, 206 reads of a field through
+it; found with `/root/ct-audit.py` and `/root/dt-audit.py` on the lease, both short scans):
+
+*A. Identity reached through the thread: change to the task (about 20 sites).*
+- the trailers: `ipc_kmsg.c:2052-2053`, `mach_msg.c:323-324`, `ipc_mig.c:707-708` (`->task->sec_token`, the
+  audit token);
+- `memory.c:2745`: `vm_map_copy_overwrite(current_thread()->map, …)`, the copyout into the client's memory;
+- `mach_port.c:2514` (`t->task->task_exc_guard`), `ipc_tt.c:1252` (`thread->task`), `exception.c:582-585`
+  (`thread->task->map`, a debug check and its message), `task.c:1586-1587` (`task_findtid`: `self->thread_id`,
+  `self->task`, an assert);
+- `ipc_port.c:1764-1802` (`self->thread_group`), `thread_call.c:1743-1745` (`self->t_ledger`): accounting of the
+  thread itself; on the impersonator they're right as they are (kernel thread groups and ledgers).
+
+*B. Per-wait and per-receive state: the running microthread's, which option 2 makes them (no change).*
+- XNU's receive scratch on the thread: `ith_state` (18 reads), `ith_knote` (9), `ith_receiver_name`,
+  `ith_continuation`, `ith_option`, `ith_msg_addr`, `ith_rpc_reply`, `ith_msize`, `ith_kmsg`, `ith_object`,
+  `ith_rsize`, `ith_seqno`, `ith_assertions`, `ith_messages`, `ith_ppriority`, `ith_qos_override` (about 100
+  reads). Each receive runs from start to end in one microthread, so whichever thread it is, it's the same one
+  throughout.
+- semaphore waits (`sth_*`), turnstiles and inheritors (`turnstile`, `inheritor`, `inheritor_flags`,
+  `handoff_thread`, `options`), `wait_result`, `rwlock_count`, `sched_flags`, `base_pri`, `active`, `inspection`,
+  `ast`: the waiter's state.
+- the duct-tape's own: `thread_block_parameter` (`block_suspend_gate`, `wakeup_pending`, `context`), the mutex and
+  condition variable queues (`locks.c`, `condvar.c`: `mutex_link`, `context`), `waitq_held` (`misc.c`).
+
+*C. State that outlives a run: decided one by one.*
+- `dtape_thread_reserve_region` / `_take_reserved_region` (`memory.c:990`, `1030`): user memory reserved "by an
+  earlier attempt to receive the same message", kept on the thread so that a retried receive finds it. Kqchan's
+  handlers run on a pool of kernel threads (`kernelAsync`), so a retry may run on another one: these must stay
+  with the impersonated thread (looked up through it, not through `current_thread()`).
+- `kqchan.c:85` (`dtape_kqchan_mach_port_fill`): sets the thread's `kevent_ctx` (the buffer for the event) and
+  `filt_machportprocess` reads it back in the same call. Same run, so the impersonator's is right, but both ends
+  have to use the same thread; they will, through `current_thread()`.
+- `mach_msg_receive_results` (`mach_msg.c:404`, `481`): `receive_restart_allowed` and `pending_receive_*`, a
+  message held for a restarted receive. Only a client's own restartable `mach_msg` sets these up; Kqchan's fill
+  doesn't, so on the impersonator they stay unused.
+- `mach_sq.c:1498` (`sq_local_wait`), `psynch.c` (`current_uthread`, `_sleep_continue`, `shim_current_map`,
+  `shim_psynch_wait_prepare`, `shim___pthread_testcancel`), `thread.c` (`load/save_state`, `act_get/set_state`,
+  `thread_info`, `thread_set_mach_voucher`, `thread_wire`, `thread_suspend`, `thread_terminate_self`,
+  `wait_while_user_suspended`): a client thread's own calls, never reached while impersonating. Nothing changes;
+  an assert that no microthread is impersonating there would catch a mistake.
+- `ith_special_reply_port` (`mach_msg.c:846`, `ipc_tt.c:1314-1351`, `mach_debug.c:743-752`) and
+  `ith_voucher`/`ith_voucher_name` (`ipc_kmsg.c:2319`): thread-bound in XNU (a thread's special reply port, its
+  voucher). Reached from a client's send and from `thread_get_special_reply_port`, not from Kqchan's receive; same
+  assert.
+
+**Size.** Code: the hook change (1), the three macros (1 header), about 12 identity sites in A, the reserved-region
+lookup in C, and asserts for C's client-only paths; about half a day. Then the multi-worker boot, the regression on
+both servers, and TSan: about half a day if nothing new turns up. So about a day, at the time box. The risk is in what
+a scan can't see: state XNU keeps on the thread across calls through a path I haven't read. The boot is the test of
+that; if it still stalls after these changes, I stop there and report, as agreed.
+
+### Option 2, the result (2026-12-08, same day)
+
+Done as the audit says (`darlingserver/option2.py`, branch `option2-impl`, not applied by install.sh): the current
+thread is the running microthread, `current_task()` / `current_map()` follow the impersonated thread
+(`juicebox_identity_thread()`), the trailers, the copyout map and the port-guard check use the task, and reserved
+receive memory stays with the impersonated thread. With the TSan option off it compiles without changes elsewhere.
+
+- **Single-threaded server:** unchanged behaviour. The screens match main's against the Mac VM's references:
+  home 87.4%, Settings 100.0%, Safari 100.0% within 2 (main: 87.3 / 100.0 / 100.0).
+- **Multi-worker server:** the impersonation stall is gone (with TSan the boot passed 90 processes and kept going,
+  where it used to stop at 58-85). The plain build now **panics** early in the boot, in a client thread's own call,
+  not near impersonation. Caught with gdb, two forms:
+  - `semaphore_block`, in a client's `semaphore_timedwait`: the thread (ns 283, not impersonated) blocks with
+    `TH_WAIT` already clear but still on the semaphore's wait queue, with `wait_result` still `THREAD_WAITING`.
+  - "thread already waiting", in a client's `mach_msg` receive: a new wait is asserted on a thread still on a wait
+    queue.
+
+  Both are a thread's wait state left half-updated. Its duct-taped thread looks as if a wakeup from one wait landed in
+  the next, or as if a path cleared the wait flag without setting a result. `thread_lock` is a real (emulated) mutex,
+  so this isn't an obviously missing lock. It is a new multi-worker race in the wait/wakeup state, under the
+  impersonation one, and finding it is a new investigation.
+
+Per the agreed time box, I stopped here. Option 2 is sound for impersonation and harmless with one worker. The
+multi-worker server has at least one more race in thread wait state before it can boot, and I can't say how many
+after that.
