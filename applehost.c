@@ -5470,6 +5470,9 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 		return 71;
 	}
 	tell_image_list(dyld);
+	// (from here on the process is what it will be: what it asks the server about itself is known. patch-kernel.py)
+	extern int __darling_self_known;
+	__darling_self_known = 1;
 #ifdef APPLEHOST_ONE_IMAGE
 	// What Darling's dyld did at its start: a process spawned to start suspended (POSIX_SPAWN_START_SUSPENDED) stops
 	// itself, until whoever spawned it lets it go; one that is traced already raises SIGTRAP for its tracer. Here,

@@ -1398,3 +1398,74 @@ if "__darling_kprintf_on" not in s:
     assert s.count(old) == 1
     s = s.replace(old, "__attribute__ ((visibility (\"default\")))\nint __darling_kprintf_on = 0; // (the emulation's notes go to the server only when this is set)\n\n" + old, 1)
     open(p, "w").write(s)
+
+# - What a process asks the server about itself: whether it is 64-bit (it is: three times a start) and where its
+#   program is (three times a start: csops and proc_info, for dyld and libSystem). The first is answered here; the
+#   second is kept from the first answer. Only once applehost says the process is set up (__darling_self_known, set
+#   where it hands over to dyld: mldr names the program to the server before that), and only for the process's own
+#   pid; a fork's child has its parent's program until it execs, which starts afresh.
+p = src + "/common/simple.c"
+s = open(p).read()
+if "__darling_self_known" not in s:
+    s += """
+
+__attribute__ ((visibility ("default")))
+int __darling_self_known = 0; // (set by applehost once the process is what it will be)
+
+int __darling_own_task_is_64_bit(int pid, bool* is_64_bit)
+{
+	if (__darling_self_known && pid == (int) LINUX_SYSCALL0(__NR_getpid))
+	{
+		*is_64_bit = true;
+		return 0;
+	}
+	return dserver_rpc_task_is_64_bit(pid, is_64_bit);
+}
+
+int __darling_own_executable_path(int pid, char* buffer, uint64_t size, uint64_t* length)
+{
+	static char path[1024];
+	static unsigned long long path_length;
+	static int kept, lock;
+	if (!__darling_self_known || pid != (int) LINUX_SYSCALL0(__NR_getpid))
+		return dserver_rpc_get_executable_path(pid, buffer, size, length);
+	if (__atomic_load_n(&kept, __ATOMIC_ACQUIRE) && path_length < size)
+	{
+		for (unsigned long long i = 0; i <= path_length; i++)
+			buffer[i] = path[i];
+		if (length)
+			*length = path_length;
+		return 0;
+	}
+	uint64_t full = 0;
+	int result = dserver_rpc_get_executable_path(pid, buffer, size, &full);
+	if (length)
+		*length = full;
+	if (result == 0 && full < sizeof(path) && full < size && !__atomic_exchange_n(&lock, 1, __ATOMIC_ACQUIRE))
+	{
+		if (!kept)
+		{
+			for (unsigned long long i = 0; i < full; i++)
+				path[i] = buffer[i];
+			path[full] = 0;
+			path_length = full;
+			__atomic_store_n(&kept, 1, __ATOMIC_RELEASE);
+		}
+		__atomic_store_n(&lock, 0, __ATOMIC_RELEASE);
+	}
+	return result;
+}
+"""
+    open(p, "w").write(s)
+for name in ("xnu_syscall/bsd/impl/misc/csops.c", "xnu_syscall/bsd/impl/misc/proc_info.c", "xnu_syscall/bsd/helper/misc/sysctl_proc.c",
+             "xnu_syscall/bsd/helper/misc/sysctl_sysctl.c"):
+    p = src + "/" + name
+    s = open(p).read()
+    if "__darling_own_" not in s:
+        n = s.count("dserver_rpc_task_is_64_bit(") + s.count("dserver_rpc_get_executable_path(")
+        assert n >= 1, name
+        s = s.replace("dserver_rpc_task_is_64_bit(", "__darling_own_task_is_64_bit(").replace("dserver_rpc_get_executable_path(", "__darling_own_executable_path(")
+        old = "#include <darlingserver/rpc.h>\n"
+        assert s.count(old) >= 1, name
+        s = s.replace(old, old + "extern int __darling_own_task_is_64_bit(int pid, bool* is_64_bit);\nextern int __darling_own_executable_path(int pid, char* buffer, uint64_t size, uint64_t* length);\n", 1)
+        open(p, "w").write(s)
