@@ -298,6 +298,119 @@ endif()
 """
     open(p, "w").write(s)
 PY
+# darlingserver, more than one worker: an impersonation runs alone. Kqchan's handlers impersonate the thread a
+# request is for and may wait in the emulation as that thread; that wait's wakeup goes to the impersonated thread,
+# not to them (with one duct-taped thread there's one wait), and with other workers running beside them such waits
+# happen at once: the multi-worker boot stalled with launchd's thread impersonated (docs/per-processor-server.md,
+# B (iii), option 3). Each worker holds a shared "world" lock while it runs a microthread and an exclusive one while
+# that microthread impersonates, released whenever the microthread leaves it (never across a suspension). So nothing
+# else runs beside an impersonation, as with one worker; everything else runs in parallel. Writers are preferred, so
+# an impersonation waits for the runs in progress only. With one worker it changes nothing.
+grep -q juiceboxWorldEnter "$D/src/external/darlingserver/src/thread.cpp" || python3 - "$D/src/external/darlingserver/src/thread.cpp" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+def once(old, new, within=None):
+    global s
+    a, b = within if within else (0, len(s))
+    part = s[a:b]
+    assert part.count(old) == 1, ("thread.cpp", old, part.count(old))
+    s = s[:a] + part.replace(old, new, 1) + s[b:]
+
+old = "static thread_local std::shared_ptr<DarlingServer::Thread> currentThreadVar = nullptr;\n"
+once(old, old + """
+// (juicebox) the world lock: shared while a worker runs a microthread, exclusive while that microthread impersonates
+// another thread (see install.sh). Held by the worker, not the microthread: the lock check doesn't count it.
+#if JUICEBOX_LOCKCHECK
+extern "C" int __real_pthread_rwlock_rdlock(pthread_rwlock_t*);
+extern "C" int __real_pthread_rwlock_wrlock(pthread_rwlock_t*);
+extern "C" int __real_pthread_rwlock_unlock(pthread_rwlock_t*);
+#define JUICEBOX_WORLD_RD __real_pthread_rwlock_rdlock
+#define JUICEBOX_WORLD_WR __real_pthread_rwlock_wrlock
+#define JUICEBOX_WORLD_UNLOCK __real_pthread_rwlock_unlock
+#else
+#define JUICEBOX_WORLD_RD pthread_rwlock_rdlock
+#define JUICEBOX_WORLD_WR pthread_rwlock_wrlock
+#define JUICEBOX_WORLD_UNLOCK pthread_rwlock_unlock
+#endif
+static pthread_rwlock_t juiceboxWorld;
+static bool juiceboxWorldMade = []() {
+	pthread_rwlockattr_t attributes;
+	pthread_rwlockattr_init(&attributes);
+	pthread_rwlockattr_setkind_np(&attributes, PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP);
+	pthread_rwlock_init(&juiceboxWorld, &attributes);
+	pthread_rwlockattr_destroy(&attributes);
+	return true;
+}();
+static thread_local int juiceboxWorldHeld = 0; // 0, 1 (shared) or 2 (exclusive), by this worker
+
+[[gnu::noinline]] static void juiceboxWorldEnter(bool exclusive) {
+	(exclusive ? JUICEBOX_WORLD_WR : JUICEBOX_WORLD_RD)(&juiceboxWorld);
+	juiceboxWorldHeld = exclusive ? 2 : 1;
+};
+
+[[gnu::noinline]] static void juiceboxWorldLeave() {
+	if (juiceboxWorldHeld != 0) {
+		juiceboxWorldHeld = 0;
+		JUICEBOX_WORLD_UNLOCK(&juiceboxWorld);
+	}
+};
+
+// (no upgrade in place: the shared hold is given up first, so two that want it alone can't wait for each other)
+[[gnu::noinline]] static void juiceboxWorldAlone(bool alone) {
+	if (juiceboxWorldHeld != 0 && (juiceboxWorldHeld == 2) != alone) {
+		juiceboxWorldLeave();
+		juiceboxWorldEnter(alone);
+	}
+};
+""")
+
+a = s.index("void DarlingServer::Thread::doWork() {")
+b = s.index("doneWorking:", a)
+once("""	_rwlock.lock();
+
+	// x86Sim (willi/darlingserver#13)""", """	// (juicebox) the world lock (see juiceboxWorld), before _rwlock: alone if it is still impersonating
+	juiceboxWorldEnter(_impersonatingRaw.load(std::memory_order_acquire) != nullptr);
+
+	_rwlock.lock();
+
+	// x86Sim (willi/darlingserver#13)""", (a, b))
+b = s.index("doneWorking:", a)
+part = s[a:b]
+n = part.count("		_rwlock.unlock();\n		return;\n")
+assert n == 2, ("doWork's early returns", n)
+s = s[:a] + part.replace("		_rwlock.unlock();\n		return;\n", "		_rwlock.unlock();\n		juiceboxWorldLeave();\n		return;\n") + s[b:]
+c = s.index("doneWorking:")
+d = s.index("\n};\n", c)
+once("""	if (unlockMe) {
+		libsimple_lock_unlock(unlockMe);
+	}
+	_runningCondvar.notify_all();
+""", """	juiceboxWorldLeave(); // (juicebox) it has left this worker
+	if (unlockMe) {
+		libsimple_lock_unlock(unlockMe);
+	}
+	_runningCondvar.notify_all();
+""", (c, d))
+
+a = s.index("void DarlingServer::Thread::impersonate(std::shared_ptr<Thread> thread) {")
+b = s.index("\n};\n", a)
+once("""	std::shared_ptr<Thread> oldThread;
+""", """	std::shared_ptr<Thread> oldThread;
+
+	// (juicebox) an impersonation runs alone (see juiceboxWorld)
+	if (thread) {
+		juiceboxWorldAlone(true);
+	}
+""", (a, b))
+b = s.index("\n};\n", a)
+s = s[:b] + """
+	if (!thread) {
+		juiceboxWorldAlone(false);
+	}""" + s[b:]
+open(p, "w").write(s)
+print("world: in place")
+PY
 # darling (the launcher): a prefix over another root (DARLING_LOWER_PATH) starts empty. Darling's own skeleton (a real
 # /var, its passwd and group files) would lie over Apple's files: /var is a link to private/var there.
 grep -q "a prefix over another root" "$D/src/startup/darling.c" || python3 - "$D/src/startup/darling.c" <<'PY'
