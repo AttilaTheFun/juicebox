@@ -214,6 +214,90 @@ if "#include <stddef.h>" not in s:
     s = "#include <stddef.h>\n" + s
 open(p, "w").write(s)
 PY
+# darlingserver: no native lock across a microthread suspend (darlingserver/lockcheck.cpp says why). A process's
+# check-in held its lock across the emulation's task, thread and semaphore creation and destruction at an exec, and a
+# fork child's held its parent's across raising the parent's fork-wait semaphore: with more than one worker the boot
+# deadlocked at its first process (docs/per-processor-server.md). Both now do the emulation's part without the lock.
+# The check itself is a debug build: cmake -DJUICEBOX_LOCKCHECK=ON in the build directory, then ninja darlingserver.
+cp "$HERE/darlingserver/lockcheck.cpp" "$D/src/external/darlingserver/src/juicebox-lockcheck.cpp"
+python3 - "$D/src/external/darlingserver" <<'PY'
+import sys
+d = sys.argv[1]
+OLD_EXEC = "\t\t// replace the old task with a new task that inherits from it\n\t\tauto oldTask = _dtapeTask;\n\t\tauto newTask = dtape_task_create(oldTask, _nspid, this, static_cast<dserver_rpc_architecture_t>(_architecture));\n\t\t_dtapeTask = newTask;\n\n\t\t// now replace the main thread's duct-taped thread with a new one\n\t\tauto oldThread = mainThread->_dtapeThread;\n\t\tauto newThread = dtape_thread_create(_dtapeTask, mainThread->_nstid, mainThread.get());\n\t\tmainThread->_dtapeThread = newThread;\n\n\t\t// the cancel flag's TSD slot belonged to the old image;\n\t\t// the new image registers its own when its libpthread initializes\n\t\tmainThread->_cancelMarkedAddress = 0;\n\n\t\t// the loader reports the new image's UUID once it has parsed the image\n\t\t_executableUuid = {};\n\n\t\t// destroy the main thread's old S2C semaphores\n\t\tdtape_semaphore_destroy(mainThread->_s2cPerformSempahore);\n\t\tmainThread->_s2cPerformSempahore = nullptr;\n\t\tdtape_semaphore_destroy(mainThread->_s2cReplySempahore);\n\t\tmainThread->_s2cReplySempahore = nullptr;\n\t\tdtape_semaphore_destroy(mainThread->_s2cInterruptEnterSemaphore);\n\t\tmainThread->_s2cInterruptEnterSemaphore = nullptr;\n\t\tdtape_semaphore_destroy(mainThread->_s2cInterruptExitSemaphore);\n\t\tmainThread->_s2cInterruptExitSemaphore = nullptr;\n\n\t\t// destroy the fork-wait semaphore\n\t\tdtape_semaphore_destroy(_dtapeForkWaitSemaphore);\n\t\t_dtapeForkWaitSemaphore = nullptr;\n\n\t\t// release the main thread's old duct-taped thread\n\t\tdtape_thread_release(oldThread);\n\n\t\t// release the old task\n\t\tdtape_task_release(oldTask);\n\n\t\t// create a new fork-wait semaphore for the new task\n\t\t_dtapeForkWaitSemaphore = dtape_semaphore_create(_dtapeTask, 0);\n\n\t\t// create new S2C semaphores for the main thread\n\t\tmainThread->_s2cPerformSempahore = dtape_semaphore_create(_dtapeTask, 1);\n\t\tmainThread->_s2cReplySempahore = dtape_semaphore_create(_dtapeTask, 0);\n\t\tmainThread->_s2cInterruptEnterSemaphore = dtape_semaphore_create(_dtapeTask, 0);\n\t\tmainThread->_s2cInterruptExitSemaphore = dtape_semaphore_create(_dtapeTask, 0);\n"
+NEW_EXEC = "\t\t// (juicebox) the emulation's part is done without this process's lock: creating and destroying tasks, threads\n\t\t// and semaphores can suspend the microthread, and no native lock may be held across that (lockcheck.cpp). The\n\t\t// new task, thread and semaphores are made first, put in place under the lock, and the old ones destroyed after.\n\t\t// What the window without the lock can meet: the process's death (Process::_notifyDead's kernel microthread\n\t\t// releases `_dtapeTask` and clears it, without this lock). The old task is held by a reference of our own across\n\t\t// the window, and the new objects go in only if the process is not dead and still has that task; otherwise its\n\t\t// death has the old task, and the new objects are given back.\n\t\tauto oldTask = _dtapeTask;\n\t\tconst auto newArchitecture = _architecture; // (the check-in's, set above under the lock)\n\t\tdtape_task_retain(oldTask);\n\t\tlock.unlock();\n\t\tauto newTask = dtape_task_create(oldTask, _nspid, this, static_cast<dserver_rpc_architecture_t>(newArchitecture));\n\t\tauto newThread = dtape_thread_create(newTask, mainThread->_nstid, mainThread.get());\n\t\tauto newForkWaitSemaphore = dtape_semaphore_create(newTask, 0);\n\t\tdtape_semaphore_t* newS2C[4] = { dtape_semaphore_create(newTask, 1), dtape_semaphore_create(newTask, 0),\n\t\t\tdtape_semaphore_create(newTask, 0), dtape_semaphore_create(newTask, 0) };\n\t\tlock.lock();\n\n\t\tif (_dead || _dtapeTask != oldTask) {\n\t\t\tlock.unlock();\n\t\t\tfor (auto semaphore : newS2C)\n\t\t\t\tdtape_semaphore_destroy(semaphore);\n\t\t\tdtape_semaphore_destroy(newForkWaitSemaphore);\n\t\t\tdtape_thread_release(newThread);\n\t\t\tdtape_task_release(newTask);\n\t\t\tdtape_task_release(oldTask); // (our own reference)\n\t\t\tlock.lock();\n\t\t} else {\n\t\t\t_dtapeTask = newTask;\n\t\t\tauto oldThread = std::exchange(mainThread->_dtapeThread, newThread);\n\n\t\t\t// the cancel flag's TSD slot belonged to the old image;\n\t\t\t// the new image registers its own when its libpthread initializes\n\t\t\tmainThread->_cancelMarkedAddress = 0;\n\n\t\t\t// the loader reports the new image's UUID once it has parsed the image\n\t\t\t_executableUuid = {};\n\n\t\t\tdtape_semaphore_t* oldS2C[4] = {\n\t\t\t\tstd::exchange(mainThread->_s2cPerformSempahore, newS2C[0]),\n\t\t\t\tstd::exchange(mainThread->_s2cReplySempahore, newS2C[1]),\n\t\t\t\tstd::exchange(mainThread->_s2cInterruptEnterSemaphore, newS2C[2]),\n\t\t\t\tstd::exchange(mainThread->_s2cInterruptExitSemaphore, newS2C[3]),\n\t\t\t};\n\t\t\tauto oldForkWaitSemaphore = std::exchange(_dtapeForkWaitSemaphore, newForkWaitSemaphore);\n\n\t\t\t// the old image's semaphores, thread and task, without the lock\n\t\t\tlock.unlock();\n\t\t\tfor (auto semaphore : oldS2C)\n\t\t\t\tdtape_semaphore_destroy(semaphore);\n\t\t\tdtape_semaphore_destroy(oldForkWaitSemaphore);\n\t\t\tdtape_thread_release(oldThread);\n\t\t\tdtape_task_release(oldTask); // (the process's reference)\n\t\t\tdtape_task_release(oldTask); // (our own)\n\t\t\tlock.lock();\n\t\t}\n"
+OLD_FORK = "\t\t\t{\n\t\t\t\t// the parent may have died (or be dying) before we checked in;\n\t\t\t\t// its fork-wait semaphore is gone then and there's no one left to wake up\n\t\t\t\tstd::shared_lock parentLock(parent->_rwlock);\n\t\t\t\tif (parent->_dtapeForkWaitSemaphore) {\n\t\t\t\t\tdtape_semaphore_up(parent->_dtapeForkWaitSemaphore);\n\t\t\t\t}\n\t\t\t}\n"
+NEW_FORK = "\t\t\t{\n\t\t\t\t// the parent may have died (or be dying) before we checked in;\n\t\t\t\t// its fork-wait semaphore is gone then and there's no one left to wake up\n\t\t\t\t// (juicebox: a reference taken under the parent's lock, the semaphore raised without it: lockcheck.cpp)\n\t\t\t\tdtape_semaphore_t* forkWaitSemaphore = nullptr;\n\t\t\t\t{\n\t\t\t\t\tstd::shared_lock parentLock(parent->_rwlock);\n\t\t\t\t\tforkWaitSemaphore = parent->_dtapeForkWaitSemaphore;\n\t\t\t\t\tif (forkWaitSemaphore)\n\t\t\t\t\t\tdtape_semaphore_retain(forkWaitSemaphore);\n\t\t\t\t}\n\t\t\t\tif (forkWaitSemaphore) {\n\t\t\t\t\tdtape_semaphore_up(forkWaitSemaphore);\n\t\t\t\t\tdtape_semaphore_release(forkWaitSemaphore);\n\t\t\t\t}\n\t\t\t}\n"
+p = d + "/src/process.cpp"
+s = open(p).read()
+if "the emulation's part is done without this process's lock" not in s:
+    assert s.count(OLD_EXEC) == 1, "process.cpp: notifyCheckin's exec branch is not as expected"
+    s = s.replace(OLD_EXEC, NEW_EXEC, 1)
+if "a reference taken under the parent's lock" not in s:
+    assert s.count(OLD_FORK) == 1, "process.cpp: notifyCheckin's fork branch is not as expected"
+    s = s.replace(OLD_FORK, NEW_FORK, 1)
+if "#include <utility>" not in s:
+    s = "#include <utility>\n" + s
+open(p, "w").write(s)
+p = d + "/src/thread.cpp"
+s = open(p).read()
+if "juicebox_current_microthread" not in s:
+    old = "static thread_local std::shared_ptr<DarlingServer::Thread> currentThreadVar = nullptr;\n"
+    assert s.count(old) == 1, "thread.cpp: currentThreadVar is not as expected"
+    s = s.replace(old, old + """#if JUICEBOX_LOCKCHECK
+// (juicebox-lockcheck.cpp: the rule, no native lock across a microthread suspend, and its check)
+extern "C" void* juicebox_current_microthread(void) { return currentThreadVar.get(); }
+extern "C" void juicebox_check_no_locks(void);
+#endif
+""", 1)
+    old = """	if (interruptDisableCount > 0) {
+		throw std::runtime_error("Attempt to suspend thread while interrupts disabled");
+	}
+"""
+    assert s.count(old) == 1, "thread.cpp: Thread::suspend is not as expected"
+    s = s.replace(old, old + """
+	// No native lock (std::mutex, std::shared_mutex) may be held here: see juicebox-lockcheck.cpp.
+#if JUICEBOX_LOCKCHECK
+	juicebox_check_no_locks();
+#endif
+""", 1)
+    open(p, "w").write(s)
+for name, heads in (("locks.c", ["void dtape_mutex_lock(dtape_mutex_t* mutex) {\n"]),
+                    ("semaphore.c", ["dtape_semaphore_wait_result_t dtape_semaphore_down(dtape_semaphore_t* semaphore) {\n",
+                                     "bool dtape_semaphore_down_simple(dtape_semaphore_t* semaphore) {\n"]),
+                    ("condvar.c", ["void dtape_condvar_wait(dtape_condvar_t* condvar, dtape_mutex_t* mutex) {\n"])):
+    p = d + "/duct-tape/src/" + name
+    s = open(p).read()
+    if "juicebox_check_no_locks" in s:
+        continue
+    for head in heads:
+        assert s.count(head) == 1, (name, head)
+        s = s.replace(head, head + "#if JUICEBOX_LOCKCHECK\n\tjuicebox_check_no_locks(); // (a call that can suspend the microthread)\n#endif\n", 1)
+    s = "#if JUICEBOX_LOCKCHECK\nvoid juicebox_check_no_locks(void);\n#endif\n" + s
+    open(p, "w").write(s)
+p = d + "/CMakeLists.txt"
+s = open(p).read()
+if "JUICEBOX_LOCKCHECK" not in s:
+    old = "option(DSERVER_SINGLE_THREADED \"Only use a single thread per workqueue in darlingserver\" ON)\n"
+    assert s.count(old) == 1, "darlingserver's CMakeLists.txt: DSERVER_SINGLE_THREADED is not as expected"
+    s = s.replace(old, old + """
+# (juicebox) the check of the rule "no native lock across a microthread suspend" (src/juicebox-lockcheck.cpp)
+option(JUICEBOX_LOCKCHECK "Log where a microthread can suspend while holding a native lock" OFF)
+if (JUICEBOX_LOCKCHECK)
+	add_compile_definitions(JUICEBOX_LOCKCHECK=1)
+else()
+	add_compile_definitions(JUICEBOX_LOCKCHECK=0)
+endif()
+""", 1)
+    s += """
+if (JUICEBOX_LOCKCHECK)
+	target_sources(darlingserver PRIVATE src/juicebox-lockcheck.cpp)
+	target_link_options(darlingserver PRIVATE -Wl,--wrap=pthread_mutex_lock -Wl,--wrap=pthread_mutex_trylock
+		-Wl,--wrap=pthread_mutex_unlock -Wl,--wrap=pthread_rwlock_rdlock -Wl,--wrap=pthread_rwlock_wrlock
+		-Wl,--wrap=pthread_rwlock_tryrdlock -Wl,--wrap=pthread_rwlock_trywrlock -Wl,--wrap=pthread_rwlock_unlock)
+endif()
+"""
+    open(p, "w").write(s)
+PY
 # darling (the launcher): a prefix over another root (DARLING_LOWER_PATH) starts empty. Darling's own skeleton (a real
 # /var, its passwd and group files) would lie over Apple's files: /var is a link to private/var there.
 grep -q "a prefix over another root" "$D/src/startup/darling.c" || python3 - "$D/src/startup/darling.c" <<'PY'
