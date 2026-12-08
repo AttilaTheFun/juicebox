@@ -57,7 +57,38 @@ before idling (the `haltpoll` cpuidle governor), which would take the idle part 
 not only these. Each is measured with the loop above before anything is proposed. Spinners themselves are not a
 fix: they burn the host's processors.
 
-Still to measure for step 1: where `fork`'s 1.2 ms go.
+### Where a `fork` goes
+
+A program that forks a child which `_exit`s at once, and waits for it, in a loop (strace on it for 2 s, 181 forks;
+perf over the machine for 5 s): about 2 ms a fork while traced, 1.2 ms untraced, against 0.27 ms on the Mac VM.
+
+- **The machine is 85% idle during the loop.** A fork is not slow for want of processor time but because of what it
+  waits for.
+- **The child makes 18 round trips to the server before it can `_exit`**: its check-in (`checkin`,
+  `set_thread_handles`), then Apple's libSystem re-initialising Mach in the child as it does on a Mac (`task_self_trap`
+  twice, `mach_reply_port`, `thread_self_trap`, `host_self_trap`, `mach_sq_attach`, `mach_port_construct` twice,
+  `set_thread_handles`, five Mach messages, `mach_port_deallocate`, `mach_port_mod_refs`). On a Mac each of these is a
+  tenth of a microsecond; here each is a round trip of 20 to 45 µs.
+- **The parent makes two**: one Mach message, and `fork_wait_for_child`, in which it blocks until the child has
+  checked in (so that the child takes the parent's special ports as they were at the fork).
+- In the child's 234 Linux calls, the round trips' own calls (`sendmsg`, `recvmsg`, `gettid`, `rt_sigprocmask`,
+  `getpid`, `rt_sigreturn`) are 164.
+
+What this changes: **2a as written saves little.** Only two of a forked child's 18 round trips are the check-in; the
+other 16 are Apple's own post-fork code, which runs whether or not the child execs next and which this design
+cannot skip without changing what a fork does. What 2a can still remove is the parent's wait: if the parent tells the
+server about the child as it forks (the server takes the special ports then), the parent need not wait for the
+child to check in. And **option 1 is worth more than estimated**: a start of a program from a shell is about 100
+round trips (the 18 of the fork, the 2 of the parent, the 78 of the start), so keeping each on one processor, at
+8 µs instead of 28 to 45, would take 2 to 4 ms off a start of 6 to 7 ms on its own.
+
+### Revised order (proposed 2026-12-08, for Manager)
+
+1. Option 1, as experiments measured with the round-trip loop and the start-rate A/B: the client waiting briefly for
+   its answer without sleeping; the server answering short calls on the client's processor; and the question to
+   Nimbus about polling before idling.
+2. 2b, the single start-up call.
+3. 2a reduced to the parent not waiting for its child's check-in.
 
 ## Options
 
