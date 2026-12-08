@@ -5293,6 +5293,11 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	// (the root can ask too, for the processes launchd starts: it gives them an environment of their own and closes
 	// their descriptors. Their trace goes to a file of the host.)
 	bool by_root = !verbose && switch_file("verbose");
+#ifdef APPLEHOST_ONE_IMAGE
+	// (the emulation's own notes go to the server only where the root asks for them: patch-kernel.py)
+	extern int __darling_kprintf_on;
+	__darling_kprintf_on = switch_file("kprintf");
+#endif
 	if (by_root)
 		verbose = trace_terse = log_shared = true;
 	if (by_root)

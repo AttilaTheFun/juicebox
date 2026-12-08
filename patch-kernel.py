@@ -1354,3 +1354,47 @@ static bool names_own_device(unsigned long long dev)
 
 """ + old, 1)
     open(p, "w").write(s)
+
+# Fewer round trips to the server at a start, the first two kinds (a start of /usr/bin/true made 92):
+# - The system's configuration (what System Integrity Protection allows) was fetched at every csrctl call, seven a
+#   start (dyld's, libSystem's). It does not change while a system is up: fetched once a process.
+# - The emulation's own notes ("dtype for fd 3 -> ...", "execve expand ...", "darling_sigexc_self()") each went to
+#   the server, which read the text out of the process's memory and, unless its log is set to show them, dropped it.
+#   They are not sent unless they are wanted: __darling_kprintf_on, which applehost sets where the root has the
+#   switch applehost-kprintf (show them with DSERVER_LOG_CATEGORIES=kprintf DSERVER_LOG_LEVEL=info in boot.sh).
+p = src + "/xnu_syscall/bsd/impl/misc/csrctl.c"
+s = open(p).read()
+if "config_known" not in s:
+    old = """	dserver_system_config_t system_config;
+	int ret = dserver_rpc_get_system_config(&system_config, sizeof(system_config));
+	if (ret < 0)
+		return errno_linux_to_bsd(ret);
+	*config = system_config.csr_active_config;
+	return 0;
+"""
+    assert s.count(old) == 1
+    s = s.replace(old, """	static uint32_t known_config;
+	static int config_known;
+	if (!__atomic_load_n(&config_known, __ATOMIC_ACQUIRE))
+	{
+		dserver_system_config_t system_config;
+		int ret = dserver_rpc_get_system_config(&system_config, sizeof(system_config));
+		if (ret < 0)
+			return errno_linux_to_bsd(ret);
+		known_config = system_config.csr_active_config;
+		__atomic_store_n(&config_known, 1, __ATOMIC_RELEASE);
+	}
+	*config = known_config;
+	return 0;
+""", 1)
+    open(p, "w").write(s)
+p = src + "/common/simple.c"
+s = open(p).read()
+if "__darling_kprintf_on" not in s:
+    old = "void __simple_vkprintf(const char* format, va_list args)\n{\n	char buffer[512];\n"
+    assert s.count(old) == 1
+    s = s.replace(old, "void __simple_vkprintf(const char* format, va_list args)\n{\n	if (!__darling_kprintf_on)\n		return;\n	char buffer[512];\n", 1)
+    old = "__attribute__ ((visibility (\"default\")))\nvoid __simple_kprintf("
+    assert s.count(old) == 1
+    s = s.replace(old, "__attribute__ ((visibility (\"default\")))\nint __darling_kprintf_on = 0; // (the emulation's notes go to the server only when this is set)\n\n" + old, 1)
+    open(p, "w").write(s)
