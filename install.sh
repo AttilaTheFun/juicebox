@@ -494,6 +494,142 @@ edit("/duct-tape/src/memory.c", """	if (region_info.shared && count != 0) {
 	if (region_info.shared && count != 0) {
 		// x86Sim: a MAP_SHARED mapping that is none of our memfds (a file mapping): any entry here is""")
 PY
+# darlingserver: a task's audit token is read whole, never torn. It changes while the task runs (task_set_info's audit
+# session and user, flavor 'AUDT', from launchd; a uid or gid change), and was copied without the task lock by
+# task_info(TASK_AUDIT_TOKEN), each message's trailer (ipc_kmsg, mach_msg, ipc_mig) and the shared message queue's
+# token history: with more than one worker (docs/per-processor-server.md, B (iii)), such a copy could take half of the
+# old token and half of the new. The writers (under the task lock already) mark a change with a sequence number, and
+# readers copy it as a sequence lock's data. Each file is edited where its part is missing.
+python3 - "$D/src/external/darlingserver/duct-tape" <<'PY'
+import sys
+d = sys.argv[1]
+
+def edit(path, check, pairs):
+    p = d + path
+    s = open(p).read()
+    if check in s:
+        return
+    for old, new in pairs:
+        assert s.count(old) == 1, (path, old)
+        s = s.replace(old, new, 1)
+    open(p, "w").write(s)
+
+edit("/internal-include/darlingserver/duct-tape/task.h", "audit_token_seq", [
+    ("	struct dtape_sq_region* sq_region;\n	struct task xnu_task;\n",
+     "	struct dtape_sq_region* sq_region;\n	// odd while the audit token changes (see dtape_task_audit_token())\n	uint32_t audit_token_seq;\n	struct task xnu_task;\n"),
+    ("void dtape_task_init(void);\n",
+     """// The task's audit token, whole. It can change while another worker reads it, so it's read as a sequence lock's data:
+// writers hold the task lock and bracket a change with dtape_task_audit_token_change_begin()/_end().
+static inline audit_token_t dtape_task_audit_token(task_t xnu_task) {
+	dtape_task_t* task = dtape_task_for_xnu_task(xnu_task);
+	audit_token_t token;
+	uint32_t before, after;
+	do {
+		before = __atomic_load_n(&task->audit_token_seq, __ATOMIC_ACQUIRE);
+		for (int i = 0; i < 8; ++i) {
+			token.val[i] = __atomic_load_n(&xnu_task->audit_token.val[i], __ATOMIC_RELAXED);
+		}
+		__atomic_thread_fence(__ATOMIC_ACQUIRE);
+		after = __atomic_load_n(&task->audit_token_seq, __ATOMIC_RELAXED);
+	} while ((before & 1) || before != after);
+	return token;
+};
+
+static inline void dtape_task_audit_token_change_begin(task_t xnu_task) {
+	dtape_task_t* task = dtape_task_for_xnu_task(xnu_task);
+	__atomic_store_n(&task->audit_token_seq, task->audit_token_seq + 1, __ATOMIC_RELAXED);
+	__atomic_thread_fence(__ATOMIC_RELEASE);
+};
+
+static inline void dtape_task_audit_token_set(task_t xnu_task, int index, unsigned int value) {
+	__atomic_store_n(&xnu_task->audit_token.val[index], value, __ATOMIC_RELAXED);
+};
+
+static inline void dtape_task_audit_token_change_end(task_t xnu_task) {
+	dtape_task_t* task = dtape_task_for_xnu_task(xnu_task);
+	__atomic_store_n(&task->audit_token_seq, task->audit_token_seq + 1, __ATOMIC_RELEASE);
+};
+
+void dtape_task_init(void);
+"""),
+])
+edit("/src/task.c", "dtape_task_audit_token(", [
+    ("	task->sq_region = NULL;\n", "	task->sq_region = NULL;\n	task->audit_token_seq = 0;\n"),
+    ("		task->xnu_task.audit_token = parent_task->xnu_task.audit_token;\n",
+     "		task->xnu_task.audit_token = dtape_task_audit_token(&parent_task->xnu_task);\n"),
+    ("""	if (new_uid != -1) {
+		task->xnu_task.audit_token.val[1] = new_uid;
+	}
+	if (new_gid != -1) {
+		task->xnu_task.audit_token.val[2] = new_gid;
+	}
+""", """	dtape_task_audit_token_change_begin(&task->xnu_task);
+	if (new_uid != -1) {
+		dtape_task_audit_token_set(&task->xnu_task, 1, new_uid);
+	}
+	if (new_gid != -1) {
+		dtape_task_audit_token_set(&task->xnu_task, 2, new_gid);
+	}
+	dtape_task_audit_token_change_end(&task->xnu_task);
+"""),
+    ("			*audit_token_p = task->xnu_task.audit_token;\n",
+     "			*audit_token_p = dtape_task_audit_token(&task->xnu_task);\n"),
+    ("""		task->audit_token.val[6] = (unsigned int) task_info_in[0];
+		task->audit_token.val[0] = (unsigned int) task_info_in[1];
+""", """		dtape_task_audit_token_change_begin(task);
+		dtape_task_audit_token_set(task, 6, (unsigned int) task_info_in[0]);
+		dtape_task_audit_token_set(task, 0, (unsigned int) task_info_in[1]);
+		dtape_task_audit_token_change_end(task);
+"""),
+])
+edit("/xnu/osfmk/ipc/ipc_kmsg.c", "dtape_task_audit_token(", [
+    ("	trailer->msgh_audit = current_thread()->task->audit_token;\n",
+     "	trailer->msgh_audit = dtape_task_audit_token(current_thread()->task);\n"),
+])
+edit("/src/mach_sq.c", "dtape_task_audit_token(", [
+    ("""	e->audit_token = task->audit_token;
+	dsq_tokens_push(&region->view, (const uint32_t*) &task->sec_token, (const uint32_t*) &task->audit_token);
+""", """	e->audit_token = dtape_task_audit_token(task);
+	dsq_tokens_push(&region->view, (const uint32_t*) &task->sec_token, (const uint32_t*) &e->audit_token);
+"""),
+])
+edit("/xnu/osfmk/ipc/mach_msg.c", "dtape_task_audit_token(", [
+    ("	trailer->msgh_audit = current_thread()->task->audit_token;\n",
+     "	trailer->msgh_audit = dtape_task_audit_token(current_thread()->task);\n"),
+])
+edit("/xnu/osfmk/kern/ipc_mig.c", "dtape_task_audit_token(", [
+    ("#include <libkern/OSAtomic.h>\n", "#include <libkern/OSAtomic.h>\n#include <darlingserver/duct-tape/task.h>\n"),
+    ("		max_trailer->msgh_audit = current_thread()->task->audit_token;\n",
+     "		max_trailer->msgh_audit = dtape_task_audit_token(current_thread()->task);\n"),
+])
+print("audit token: in place")
+PY
+# darlingserver: psynch's hash mask is written once. Every process's table is made with the same size, and each made
+# wrote the shared mask (pthhash) again, while another worker read it (a process's table deleted, a lookup):
+# docs/per-processor-server.md, B (iii). It's set by the first process's table now, before anything can read it for one.
+grep -q "the mask is set once" "$D/src/external/darlingserver/duct-tape/pthread/kern_synch.c" || python3 - "$D/src/external/darlingserver/duct-tape/pthread/kern_synch.c" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = """	void *ptr = hashinit(PTH_HASHSIZE, M_PCB, &pthhash);
+	if (ptr == NULL) {
+		panic("pth_proc_hashinit: hash init returned 0\\n");
+	}
+"""
+assert s.count(old) == 1, "kern_synch.c: _pth_proc_hashinit is not as expected"
+s = s.replace(old, """	u_long mask;
+	void *ptr = hashinit(PTH_HASHSIZE, M_PCB, &mask);
+	if (ptr == NULL) {
+		panic("pth_proc_hashinit: hash init returned 0\\n");
+	}
+	// (juicebox) every process's table has this size, so the mask is set once, by the first: written by each, it was
+	// written while another worker read it
+	if (pthhash != mask) {
+		pthhash = mask;
+	}
+""", 1)
+open(p, "w").write(s)
+PY
 # darlingserver's XNU: mach_ports_register takes a port whose receive right is immovable, as today's XNU does
 # (launchd makes its bootstrap port so, then registers it; the older check refused it and launchd aborted)
 sed -i 's/if (IP_VALID(ports\[i\]) \&\& (ports\[i\]->ip_immovable_receive || ports\[i\]->ip_immovable_send)) {/if (IP_VALID(ports[i]) \&\& ports[i]->ip_immovable_send) {/' "$D/src/external/darlingserver/duct-tape/xnu/osfmk/kern/ipc_tt.c"
