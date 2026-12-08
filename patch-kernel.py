@@ -1642,3 +1642,19 @@ if "set-user-ID" not in s:
     assert s.count(old) == 1
     s = s.replace(old, "	// (a set-user-ID program's IDs go back)\n	if (setid) {\n		__setuidgid(setid_euid, setid_egid);\n		__setrealids(setid_real_uid, setid_real_gid);\n	}\n\n" + old, 1)
     open(p, "w").write(s)
+
+# A set-user-ID program's IDs are not taken, as on a Mac (XNU's exec), by a traced process (a debugger attached to it
+# must not gain them) or from a file on a nosuid mount: the exec runs without the ID change.
+p = src + "/xnu_syscall/bsd/impl/process/execve.c"
+s = open(p).read()
+if "ST_NOSUID" not in s:
+    old = "		if (LINUX_SYSCALL(__NR_newfstatat, LINUX_AT_FDCWD, vc.path, &st, 0) == 0 && (st.st_mode & 06000)) {\n"
+    assert s.count(old) == 1, "execve.c: the set-user-ID check is not as expected"
+    s = s.replace(old, """		struct linux_statfs64 sfs;
+		int32_t tracer = 0;
+		if (LINUX_SYSCALL(__NR_newfstatat, LINUX_AT_FDCWD, vc.path, &st, 0) == 0 && (st.st_mode & 06000)
+			// (not for a traced process, nor from a nosuid mount)
+			&& !(LINUX_SYSCALL(__NR_statfs, vc.path, &sfs) == 0 && (sfs.f_flags & 0x0002 /* ST_NOSUID */))
+			&& dserver_rpc_get_tracer(&tracer) == 0 && tracer == 0) {
+""", 1)
+    open(p, "w").write(s)
