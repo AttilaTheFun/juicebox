@@ -748,6 +748,26 @@ if "__getrealids" not in s:
 	}
 	return ret;
 """, 1))
+# "In the container, everything is owned by us": a file's owner (stat), clonefile's check, and the IDs proc_info and
+# sysctl report are the calling process's IDs. They were getuid()'s, which was always the effective ID; now that the
+# real one can differ (a set-user-ID program, seteuid()), they are the effective ones, as a Mac's file ownership and
+# permission checks are: sudo, root by its effective ID, finds its own files root's ("/var/db/sudo/ts is owned by uid
+# 501, should be 0" otherwise). Each file is edited where its part is missing.
+for name, gids in (("conversion/stat/common.c", True), ("xnu_syscall/bsd/impl/misc/proc_info.c", True),
+                   ("xnu_syscall/bsd/helper/misc/sysctl_proc.c", True), ("xnu_syscall/bsd/impl/misc/clonefile.c", False)):
+    p = src + "/" + name
+    s = open(p).read()
+    if "unistd/geteuid.h" not in s:
+        assert "sys_getuid()" in s, name
+        s = s.replace("sys_getuid()", "sys_geteuid()")
+        incl = "#include <darling/emulation/xnu_syscall/bsd/impl/unistd/geteuid.h>\n"
+        if gids:
+            s = s.replace("sys_getgid()", "sys_getegid()")
+            incl += "#include <darling/emulation/xnu_syscall/bsd/impl/unistd/getegid.h>\n"
+        old = "#include <darling/emulation/xnu_syscall/bsd/impl/unistd/getuid.h>\n"
+        assert s.count(old) == 1, name
+        s = s.replace(old, old + incl, 1)
+        open(p, "w").write(s)
 # fcntl(F_SETNOSIGPIPE) and F_GETNOSIGPIPE: XNU's per-descriptor form of SO_NOSIGPIPE. The emulation had the socket
 # option only and answered EINVAL here. Xcode's test harness sets it on each socket it talks to the test daemon
 # through ("Unable to disable SIGPIPE for FD 68: 22", from xcodebuild and from testmanagerd; a Mac logs neither).
