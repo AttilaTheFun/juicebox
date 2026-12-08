@@ -11,6 +11,10 @@ BRANCH=<branch> bash tools/harness/setup.sh        # build and install the branc
 bash tools/harness/setup.sh receive /root/ref &     # then, on a Mac VM: bash refs.sh <the lease's forwarded port>
 ```
 
+**The references** are a Mac VM's screenshots of the same simulator screens. They are not kept in this repository
+(they show Apple's interface); `refs.sh` takes them again in about five minutes, and a private copy may be kept in
+Nimbus' storage.
+
 **Booting**: `boot-run.sh <run script> <seconds> [marker]` puts a run script where the root runs it once at boot
 (`runs/`: `screens.sh`, `xloop.sh` for `/Users/tester/xloop.sh`, `uitest.sh`, `visor-build.sh`) and waits for it.
 `TASKSET=0-5` holds the boot to those processors.

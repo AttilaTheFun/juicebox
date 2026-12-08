@@ -15,4 +15,4 @@ $S launch booted com.apple.Preferences > /dev/null; sleep 45; $S io booted scree
 $S launch booted com.apple.mobilesafari > /dev/null; sleep 75; $S io booted screenshot $O/safari.png > /dev/null 2>&1
 $S terminate booted com.apple.mobilesafari; $S terminate booted com.apple.Preferences
 ls -la $O
-(cd $O && tar -cf - home.png settings.png safari.png | nc 192.168.64.1 $PORT)
+(cd $O && COPYFILE_DISABLE=1 tar -cf - home.png settings.png safari.png | nc 192.168.64.1 $PORT) # (without macOS's ._ files)
