@@ -1394,9 +1394,12 @@ if "__darling_kprintf_on" not in s:
     old = "void __simple_vkprintf(const char* format, va_list args)\n{\n	char buffer[512];\n"
     assert s.count(old) == 1
     s = s.replace(old, "void __simple_vkprintf(const char* format, va_list args)\n{\n	if (!__darling_kprintf_on)\n		return;\n	char buffer[512];\n", 1)
-    old = "__attribute__ ((visibility (\"default\")))\nvoid __simple_kprintf("
+    # (defined at the end, where no other change to this file looks: one that is put before __simple_kprintf breaks
+    # the check above of what __simple_printf writes, the next time this runs)
+    s += "\n__attribute__ ((visibility (\"default\")))\nint __darling_kprintf_on = 0; // (the emulation's notes go to the server only when this is set)\n"
+    old = "#include <darlingserver/rpc.h>\n"
     assert s.count(old) == 1
-    s = s.replace(old, "__attribute__ ((visibility (\"default\")))\nint __darling_kprintf_on = 0; // (the emulation's notes go to the server only when this is set)\n\n" + old, 1)
+    s = s.replace(old, old + "extern int __darling_kprintf_on;\n", 1)
     open(p, "w").write(s)
 
 # - What a process asks the server about itself: whether it is 64-bit (it is: three times a start) and where its
