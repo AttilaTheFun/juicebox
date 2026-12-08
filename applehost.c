@@ -5297,6 +5297,29 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	// (the emulation's own notes go to the server only where the root asks for them: patch-kernel.py)
 	extern int __darling_kprintf_on;
 	__darling_kprintf_on = switch_file("kprintf");
+	// (how long a call to the server asks for its answer without sleeping first: patch-kernel.py. Microseconds from
+	// the root's applehost-rpc-spin, 0 for none; 10 without it; none where this process may run on one processor.)
+	{
+		extern unsigned long __darling_rpc_spin_ticks;
+		unsigned long microseconds = 10;
+		if (switch_file("rpc-spin"))
+		{
+			char text[16] = "";
+			int fd = open("/private/var/db/applehost-rpc-spin", O_RDONLY);
+			long n = fd >= 0 ? read(fd, text, sizeof(text) - 1) : 0;
+			if (fd >= 0)
+				close(fd);
+			microseconds = 0;
+			for (long i = 0; i < n && text[i] >= '0' && text[i] <= '9'; i++)
+				microseconds = microseconds * 10 + (unsigned long) (text[i] - '0');
+		}
+		unsigned long mask[16] = { 0 }, processors = 0, frequency;
+		if (linux_syscall(0, sizeof(mask), (long) mask, 0, 0, 0, 123 /* sched_getaffinity */) > 0)
+			for (int i = 0; i < 16; i++)
+				processors += (unsigned long) __builtin_popcountl(mask[i]);
+		__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
+		__darling_rpc_spin_ticks = processors > 1 && microseconds <= 1000 ? microseconds * frequency / 1000000 : 0;
+	}
 #endif
 	if (by_root)
 		verbose = trace_terse = log_shared = true;

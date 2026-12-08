@@ -59,6 +59,10 @@ How a process is put together (`applehost.c` has the long version):
   darlingserver's `host_info` and processor list and in mldr's commpage). Not how many there are, because something
   still goes by Linux's number of the processor a thread is on, and is not found yet: with a count of 8 and threads
   on processor 8 the simulator's SpringBoard ended soon after the home screen.
+- **A call to the server asks for its answer without sleeping for a moment first** (10 µs). On a lease's 8
+  processors that is 5% more process starts, on 2 processors 10%, for the same processor time (docs/process-start.md).
+  The window is a setting, since it depends on the machine's processors: `<root>/private/var/db/applehost-rpc-spin`
+  holds it in microseconds, and `0` there turns it off. Where a process may run on only one processor it is off.
 - **Where dyld's list of images is, the server knows from a process's first moment**, as XNU does: applehost reads
   it from dyld's own file as it maps it (the section `__all_image_info`) and tells the server, and passes dyld's
   own later report on. `task_info(TASK_DYLD_INFO)` waits in the server until it has been told; before, Darling's

@@ -210,6 +210,85 @@ if "#include <stddef.h>" not in s:
     s = "#include <stddef.h>\n" + s
 open(p, "w").write(s)
 PY
+# mldr: its own calls to the server ask for their answer without sleeping for a moment first, as the emulation's do
+# (patch-kernel.py, where the numbers are): the window from the root's applehost-rpc-spin (microseconds, 0 for none;
+# 10 without it), none where mldr may run on one processor. It is known once mldr knows where the root is; its
+# first calls (the check-in, the root's path) sleep as before.
+grep -q mldr_rpc_spin_ticks "$D/src/startup/mldr/resources/dserver-rpc-defs.h" || python3 - "$D/src/startup/mldr" <<'PY'
+import sys
+d = sys.argv[1]
+p = d + "/resources/dserver-rpc-defs.h"
+s = open(p).read()
+old = """static long int dserver_rpc_hooks_receive_message(int socket, dserver_rpc_hooks_msghdr_t* out_message) {
+	ssize_t ret = recvmsg(socket, out_message, 0);
+"""
+assert s.count(old) == 1, "mldr's dserver-rpc-defs.h: the receive is not as expected"
+s = s.replace(old, """extern unsigned long mldr_rpc_spin_ticks;
+
+static long int dserver_rpc_hooks_receive_message(int socket, dserver_rpc_hooks_msghdr_t* out_message) {
+	ssize_t ret;
+#if defined(__aarch64__)
+	if (mldr_rpc_spin_ticks)
+	{
+		unsigned long start, now;
+		__asm__ volatile("mrs %0, cntvct_el0" : "=r"(start));
+		do
+		{
+			ret = recvmsg(socket, out_message, MSG_DONTWAIT);
+			if (ret >= 0 || errno != EAGAIN)
+				goto received;
+			__asm__ volatile("mrs %0, cntvct_el0" : "=r"(now));
+		} while (now - start < mldr_rpc_spin_ticks);
+	}
+#endif
+	ret = recvmsg(socket, out_message, 0);
+#if defined(__aarch64__)
+received:
+#endif
+""", 1)
+open(p, "w").write(s)
+p = d + "/mldr.c"
+s = open(p).read()
+old = """			lr->root_path = vchroot_buffer;
+			lr->root_path_length = vchroot_path_length;
+		}
+	}
+};
+"""
+assert s.count(old) == 1, "mldr.c: where the root's path is learnt is not as expected"
+s = s.replace(old, """			lr->root_path = vchroot_buffer;
+			lr->root_path_length = vchroot_path_length;
+		}
+	}
+
+#if defined(__aarch64__)
+	// (the window for asking the server for an answer without sleeping: resources/dserver-rpc-defs.h)
+	{
+		extern unsigned long mldr_rpc_spin_ticks;
+		unsigned long microseconds = 10, frequency;
+		char path[4200];
+		snprintf(path, sizeof(path), "%s/private/var/db/applehost-rpc-spin", lr->root_path ? lr->root_path : "");
+		FILE* f = lr->root_path ? fopen(path, "r") : NULL;
+		if (f)
+		{
+			unsigned long value = 0;
+			microseconds = fscanf(f, "%lu", &value) == 1 ? value : 0;
+			fclose(f);
+		}
+		cpu_set_t set;
+		const int processors = sched_getaffinity(0, sizeof(set), &set) == 0 ? CPU_COUNT(&set) : 1;
+		__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
+		mldr_rpc_spin_ticks = processors > 1 && microseconds <= 1000 ? microseconds * frequency / 1000000 : 0;
+	}
+#endif
+};
+
+unsigned long mldr_rpc_spin_ticks = 0;
+""", 1)
+if "#include <sched.h>" not in s:
+    s = "#include <sched.h>\n" + s
+open(p, "w").write(s)
+PY
 # darling (the launcher): a prefix over another root (DARLING_LOWER_PATH) starts empty. Darling's own skeleton (a real
 # /var, its passwd and group files) would lie over Apple's files: /var is a link to private/var there.
 grep -q "a prefix over another root" "$D/src/startup/darling.c" || python3 - "$D/src/startup/darling.c" <<'PY'

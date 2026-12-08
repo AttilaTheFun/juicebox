@@ -1472,3 +1472,62 @@ for name in ("xnu_syscall/bsd/impl/misc/csops.c", "xnu_syscall/bsd/impl/misc/pro
         assert s.count(old) >= 1, name
         s = s.replace(old, old + "extern int __darling_own_task_is_64_bit(int pid, bool* is_64_bit);\nextern int __darling_own_executable_path(int pid, char* buffer, uint64_t size, uint64_t* length);\n", 1)
         open(p, "w").write(s)
+
+# A round trip to the server without sleeping for its answer, for a moment. The client sends its call and waits in
+# recvmsg; the server, woken on another processor, answers some 7 µs later, and the client's processor, gone idle
+# meanwhile, has to be woken in turn: 44 µs a pair of round trips (mach_host_self and its deallocation), where the
+# two on one processor take 8. Asking without waiting (MSG_DONTWAIT) for a few microseconds first keeps this
+# processor running this thread when the answer comes: 24 µs a pair, 5% more process starts on 8 processors and 10%
+# on 2, the container's processor time per start within 2% (docs/process-start.md). Shorter than the answer's 7 µs
+# it is worse than nothing (it asks, then sleeps all the same), and with one processor the client's asking keeps the
+# server from running: applehost sets the window (__darling_rpc_spin_ticks, in ticks of the counter), 0 for one
+# processor and as the root says (applehost-rpc-spin: microseconds, 0 off; 10 without it). mldr does the same for its
+# own calls (install.sh).
+p = src + "/../include/linux_premigration/resources/dserver-rpc-defs.h"
+s = open(p).read()
+if "__darling_rpc_spin_ticks" not in s:
+    old = """retry:
+	out_message->msg_controllen = controllen;
+#ifdef __NR_socketcall
+	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_RECVMSG, ((long[6]) { socket, out_message, 0 }));
+#else
+	ret = LINUX_SYSCALL(__NR_recvmsg, socket, out_message, 0);
+#endif
+"""
+    assert s.count(old) == 1, "dserver-rpc-defs.h: the receive is not as expected"
+    s = s.replace(old, """retry:
+	out_message->msg_controllen = controllen;
+#if defined(__aarch64__) && !defined(__NR_socketcall)
+	{
+		extern unsigned long __darling_rpc_spin_ticks;
+		const unsigned long window = __darling_rpc_spin_ticks;
+		if (window)
+		{
+			unsigned long start, now;
+			__asm__ volatile("mrs %0, cntvct_el0" : "=r"(start));
+			do
+			{
+				ret = LINUX_SYSCALL(__NR_recvmsg, socket, out_message, 0x40 /* MSG_DONTWAIT */);
+				if (ret != -11 /* EAGAIN */)
+					goto received;
+				out_message->msg_controllen = controllen;
+				__asm__ volatile("mrs %0, cntvct_el0" : "=r"(now));
+			} while (now - start < window);
+		}
+	}
+#endif
+#ifdef __NR_socketcall
+	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_RECVMSG, ((long[6]) { socket, out_message, 0 }));
+#else
+	ret = LINUX_SYSCALL(__NR_recvmsg, socket, out_message, 0);
+#endif
+#if defined(__aarch64__) && !defined(__NR_socketcall)
+received:
+#endif
+""", 1)
+    open(p, "w").write(s)
+p = src + "/common/simple.c"
+s = open(p).read()
+if "__darling_rpc_spin_ticks" not in s:
+    s += "\n__attribute__ ((visibility (\"default\")))\nunsigned long __darling_rpc_spin_ticks = 0; // (applehost sets it: the window to ask the server for an answer without sleeping)\n"
+    open(p, "w").write(s)
