@@ -81,7 +81,7 @@ How a process is put together (`applehost.c` has the long version):
 | `tools/surface-picture.py` | a surface dumped by iokitd (`IOKITD_DUMP_SURFACES`, `IOKITD_DUMP_DISPLAY_ONLY`) as a picture: the composed desktop is the RGBA16Float one of the display's size |
 | `tools/still-wallpaper.py` | the logged-in user's wallpaper set to the still picture (the default is a video, not drawn yet): run on the lease after a first boot |
 | `tools/stacks.py` | every thread's stack of a Linux process that runs Darling's or Apple's code, with names (gdb for the registers; symbols from the Mach-O images in its memory): `python3 tools/stacks.py <linux pid>`. What a hung program waits in, when `sample` names nothing |
-| `make-user.py` | a local user written into such a root (`make-user.py <root> tester tester --admin --autologin`), logged in at boot where asked |
+| `make-user.py` | a local user written into such a root (`make-user.py <root> tester tester --admin --autologin --sudo-nopasswd`), logged in at boot where asked, its sudo asking nothing where asked (as a Nimbus Mac VM's runner's) |
 | `run-init.sh`, `boot.sh` | a container on that root: a script, or Apple's launchd, as its first process |
 
 ## The prebuilt image
@@ -111,7 +111,7 @@ fix ships, no other size). The disk ends about 95 GB full. Run everything as roo
 git clone https://github.com/AttilaTheFun/juicebox /root/juicebox && cd /root/juicebox
 bash rebuild.sh /root/macos2          # progress in ~/rebuild.log; the root is /root/macos2/root
 rm -rf /root/macos2/fs /root/macos2/cache   # what the root was made from: 22 GB
-python3 make-user.py /root/macos2/root tester tester --admin --autologin
+python3 make-user.py /root/macos2/root tester tester --admin --autologin --sudo-nopasswd
 ```
 
 After a change here, `bash install.sh` rebuilds what changed (a minute); `build-applehost.sh` alone

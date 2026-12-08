@@ -20,6 +20,10 @@ fi
 # compare.py reads the shots with numpy and Pillow, which the image does not have (apt's packages go with a restart)
 python3 -c "import numpy, PIL" 2>/dev/null || { apt-get -qq update && apt-get -qq install -y python3-numpy python3-pil > /dev/null; }
 J=${JUICEBOX:-/root/juicebox}; P=${DPREFIX:-/root/.macos-prefix}; T=$P/Users/tester
+# tester's sudo asks nothing, as a Nimbus Mac VM's runner's (make-user.py --sudo-nopasswd does it in a new root;
+# this, in a root made before that)
+SUDOERS=${ROOT:-/root/macos2/root}/private/etc/sudoers.d/tester
+[ -f "$SUDOERS" ] || { mkdir -p "$(dirname "$SUDOERS")" && echo "tester ALL=(ALL) NOPASSWD: ALL" > "$SUDOERS" && chown 0:0 "$SUDOERS" && chmod 440 "$SUDOERS"; }
 cd "$J" && git fetch -q origin && git checkout -q -B run "origin/${BRANCH:-main}" && git log --oneline -1
 bash install.sh > /root/install.log 2>&1 || { echo "install.sh failed: /root/install.log"; exit 1; }
 ! grep -q "AssertionError\|FAILED\|error:" /root/install.log || { echo "install.sh reported errors: /root/install.log"; exit 1; }
