@@ -342,11 +342,16 @@ sed -i 's/^\(\t*\)dtape_semaphore_up(_s2cPerformSempahore);/\1if (_s2cPerformSem
 # memory entry from the Mac's side, so a surface the GPU drew into stayed as it was when it was handed over, zeros.
 # The simulator's icon service draws each icon into one, found "a fully transparent image" and showed its
 # placeholder grid.
-grep -q memfd_shared "$D/src/external/darlingserver/duct-tape/src/memory.c" || python3 - "$D/src/external/darlingserver" <<'PY'
+# Each edit is made where it is missing, file by file: the block once skipped as a whole when memory.c had its part,
+# so a process.cpp put back by itself (git checkout) lost its lines for good, built without a word, and the icons
+# drew blank again.
+python3 - "$D/src/external/darlingserver" <<'PY'
 import sys
 d = sys.argv[1]
 def edit(path, old, new, count=1):
     s = open(d + path).read()
+    if s.count(new) == count:
+        return
     assert s.count(old) == count, (path, old, s.count(old))
     open(d + path, "w").write(s.replace(old, new))
 edit("/duct-tape/include/darlingserver/duct-tape/types.h", "	bool anon_shared; // x86Sim: MAP_SHARED|MAP_ANON memory (not a file)\n",
