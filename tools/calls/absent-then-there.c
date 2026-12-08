@@ -2,6 +2,7 @@
 // spelling and under another case (the file system does not tell cases apart), and gone again when it is removed.
 // The path translation remembers which names a directory does not have (a start of any program asks for some 130
 // libraries that are not files); this checks that what it remembers never outlives a change of the directory.
+// (In /private/tmp as written: a path through a link, /tmp, is not remembered.)
 // xcrun clang -O1 -o absent-then-there absent-then-there.c && ./absent-then-there     (exit status 0; about 7 s)
 #include <errno.h>
 #include <fcntl.h>
@@ -43,7 +44,7 @@ static void say(const char* what, int ok)
 
 int main(void)
 {
-	snprintf(directory, sizeof(directory), "/tmp/absent.%d", (int) getpid());
+	snprintf(directory, sizeof(directory), "/private/tmp/absent.%d", (int) getpid());
 	mkdir(directory, 0755);
 	make("other");
 	sleep(2); // (a directory changed within the last second is not remembered)
