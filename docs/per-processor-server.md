@@ -1,0 +1,83 @@
+# Design: darlingserver answering on the caller's processor
+
+Status: proposal, for review before darlingserver is changed (Manager, 2026-12-08). Follows docs/process-start.md
+(#60).
+
+## Why
+
+darlingserver answers every call of every Apple process on one thread: its epoll loop runs each call itself (the
+"inline" mode x86Sim added; upstream Darling's default is one worker thread). A call from a process on another
+processor costs two cross-processor wake-ups. Measured on 2026-12-08 in a Nimbus lease (8 processors):
+
+| | free (today) | the caller and the server held to one processor |
+|---|---|---|
+| a round trip (pair of calls) | 43–48 µs | 8–11 µs |
+| starts of `/usr/bin/true`, one loop of fresh shells | baseline | **+55%**, and 27–29% less processor time a start |
+
+That is the largest single gain found for process start. Linux's scheduler will not bring the two together on its
+own: when a client wakes the server and sleeps, it places the server on an idle processor rather than the waker's
+(the lease's processors share their caches, so this is not a topology problem, and the scheduler's features cannot
+be changed from inside a container).
+
+The server is also becoming a bottleneck: with several start loops at once it used 23% of a processor for one loop,
+59% for four, 78% for eight, and eight loops started only 2.9 times as many processes as one.
+
+## The cheaper middle steps, and why they do not do it
+
+Both keep one server thread. Measured with 1, 4 and 8 start loops running at once (starts a second, all loops
+together, against everything free):
+
+| loops at once | everything on the server's processor | the server alone held to one processor |
+|---|---|---|
+| 1 | **+55%** | −0.4% |
+| 4 | −55% | −1.7% |
+| 8 | −67% | −12% |
+
+- **Clients moving to the server's processor** for their calls is the first column: it wins only while a single
+  process is making calls. A build starts many at once, and they then queue on one processor. Moving for each call
+  separately would also cost two `sched_setaffinity` calls and a migration a call, and the server, still on one
+  processor, would serve every client from there.
+- **The server moving to each caller's processor** gives the one-caller case at best; with several callers the server
+  migrates at every call, which is the cost it is meant to avoid. The second column shows what holding the server
+  still does without bringing clients to it: nothing, or worse. It also cannot learn a caller's processor without a
+  change to the call's header.
+
+So the gain for a parallel build needs a server thread on each processor, each answering the processes that run
+there.
+
+## The design
+
+1. **One worker thread per processor the container may use** (the count #54 settled), each held to its processor,
+   with its own epoll loop and its own socket (`.darlingserver.sock.<n>`), running calls inline as today's single
+   thread does. The existing socket stays, served by any worker.
+2. **A client sends each call to the socket of the processor it is on.** The emulation already reads the current
+   processor cheaply from the thread's rseq area (patch-kernel.py, `getcpu`). The answer comes back on the client's
+   own socket, as today, from whichever worker answered.
+3. **Shared state.** Upstream darlingserver has a multi-worker mode (`DSERVER_SINGLE_THREADED=OFF`: as many workers
+   as processors), and its XNU emulation's locks (`duct-tape/src/locks.c`: microthread mutexes over native queue
+   locks) were written for it. What has not run with several workers is what x86Sim and juicebox added since: the
+   inline mode, the outbox, kqchan, IOSurfaces, memory entries, the process registry's changes, code signing, the
+   processor-count and timebase changes. Each needs reading for state touched without a lock.
+
+## Plan
+
+A. **Measure upstream's multi-worker mode as it is**: one socket and N workers (a build option, no new code), with
+   the start-rate method at 1, 4 and 8 loops and the full regression. It answers two questions before anything is
+   written: is the server safe with several workers today, and how much of the gain do several workers give alone
+   (the bottleneck), without the per-processor sockets (the wake-ups)?
+B. **Audit** x86Sim's and juicebox's additions to the server for shared state, and build darlingserver once with
+   ThreadSanitizer (it is a Linux program) to run the regression under it.
+C. **Per-processor sockets and pinned workers** (1 and 2 above), as a PR, if A and B say the server can be made safe.
+
+**Fallback.** A boot switch keeps today's single inline thread; a client whose processor has no socket of its own
+(a server without the feature, or a processor added since it started) sends to the existing socket.
+
+**What can break.** Races in state nobody locked because nobody had to (B is for those); deadlocks between the
+emulation's locks and the server's own; the order of a thread's calls and its server-to-client calls (they stay on
+the thread's own socket, but may be sent by different workers); fairness when one processor's worker is busy.
+Tests, beyond the full regression and the A/A + A/B start rate at 1, 4 and 8 loops: the thread churn tests, a start
+storm (eight loops for ten minutes), the port reference test from docs/process-start.md, and the regression under
+ThreadSanitizer.
+
+**Expected.** About +50% for a process start made alone (measured above); for parallel starts, more than today's
+2.9 times at eight loops, by how much step A measures. Step A is a day; B a few days; C a week, depending on B.
