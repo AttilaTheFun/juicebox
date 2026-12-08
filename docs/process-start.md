@@ -165,3 +165,18 @@ program, and any it missed would break programs in ways that are hard to see. It
 Together, if the estimates hold: a start from about 6.5 ms to about 4.5 ms, a third less, and builds a further
 5–10% faster. That still leaves process start several times a Mac VM's; the next costs after that are the Linux
 `fork` itself and the loading of applehost, which step 1's measurements will size.
+
+## 2b, as built (2026-12-08): the small part only
+
+Sorting a start's 58 round trips after exec by who makes them: about 16 are Darling's and juicebox's own
+bookkeeping (the check-in, the root's path twice, code signing's state and registration, dyld's image list three
+times, the program's path and UUID, the system's configuration, credentials, the start-suspended and tracer
+questions), and about 42 are Apple's own Mach calls (task, thread and reply ports, port references, Mach messages),
+which a combined call cannot take over without changing their reference counts. So a single start-up call could save
+at most about 10 round trips, about 0.2 ms of a 7 ms start: **a ceiling of about 3%**. **It is not built** (Manager,
+2026-12-08), and should not be proposed again unless round trips become far dearer than they are.
+
+The part that needs no new call (the program taking from mldr the root's path and the system's configuration,
+which mldr had already asked for) was built and measured, and is not kept either: it saved 2 round trips a start (78
+to 76), and the start rate moved +0.9% against an A/A of −0.6%, nothing measurable, for two more members in the table
+mldr and the emulation share (#62, its first version).

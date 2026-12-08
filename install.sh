@@ -106,15 +106,18 @@ PY
 # the emulation: applehost's interface to it, and its signal handlers' hooks
 python3 "$HERE/patch-kernel.py" "$EMU/src"
 # mldr: the commpage's read-only page (macOS 14 and later read the page sizes and other fixed fields from a second
-# page, 32K below the first), and the main thread's stack below it instead of over it
-grep -q "read-only commpage" "$D/src/startup/mldr/commpage.c" || python3 - "$D/src/startup/mldr" <<'PY'
+# page, 32K below the first), and the main thread's stack below it instead of over it. (Each file is checked for its
+# own change: with only commpage.c asked, an mldr.c put back by itself kept its stack over the read-only page, and no
+# program started: "Failed to allocate stack of 65536 bytes: 17 (File exists)".)
+{ grep -q "read-only commpage" "$D/src/startup/mldr/commpage.c" && grep -q "below the read-only commpage" "$D/src/startup/mldr/mldr.c"; } || python3 - "$D/src/startup/mldr" <<'PY'
 import sys
 d = sys.argv[1]
 p = d + "/commpage.c"
 s = open(p).read()
 old = """	// The commpage is only written here; guest code only reads it. Darling"""
-assert old in s
-s = s.replace(old, """#if defined(__aarch64__)
+assert "read-only commpage" in s or old in s
+if "read-only commpage" not in s:
+  s = s.replace(old, """#if defined(__aarch64__)
 	if (_64bit)
 	{
 		// the read-only commpage: the same fields at the same offsets (the page shifts above all), at 0xFFFFF4000
@@ -131,17 +134,18 @@ s = s.replace(old, """#if defined(__aarch64__)
 	}
 #endif
 """ + old, 1)
-open(p, "w").write(s)
+  open(p, "w").write(s)
 p = d + "/mldr.c"
 s = open(p).read()
 old = """#if __x86_64__ || __aarch64__
 	lr->stack_top = commpage_address(true);"""
-assert old in s
-s = s.replace(old, """#if __aarch64__
+assert "below the read-only commpage" in s or old in s
+if "below the read-only commpage" not in s:
+  s = s.replace(old, """#if __aarch64__
 	lr->stack_top = 0xFFFFF4000UL; // below the read-only commpage
 #elif __x86_64__
 	lr->stack_top = commpage_address(true);""", 1)
-open(p, "w").write(s)
+  open(p, "w").write(s)
 PY
 # mldr: mach_absolute_time without a system call. Apple's mach_absolute_time reads the commpage's "user timebase"
 # byte: with 0 there it asks the kernel (trap -3, which here is a seccomp trap, a signal, applehost's handler and a
