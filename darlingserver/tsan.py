@@ -30,8 +30,8 @@ endif()
 edit("/CMakeLists.txt", "JUICEBOX_TSAN", cmake)
 
 def header(s):
-    old = "		void* _asanOldFakeStack = nullptr;\n"
-    assert s.count(old) == 1, "thread.hpp: _asanOldFakeStack is not as expected"
+    old = "		StackPool::Stack _stack;\n"
+    assert s.count(old) == 1, "thread.hpp: _stack is not as expected"
     return s.replace(old, old + "#if JUICEBOX_TSAN\n		void* _tsanFiber = nullptr; // this microthread's\n		void* _tsanTopFiber = nullptr; // the worker's it runs on\n#endif\n", 1)
 edit("/internal-include/darlingserver/thread.hpp", "_tsanFiber", header)
 
