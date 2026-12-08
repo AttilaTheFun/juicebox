@@ -113,12 +113,12 @@ emulation semaphore or condition variable, or `Thread::suspend` itself. (With on
 real, which is why nothing shows; with several workers, any one of them can deadlock as step A did.)
 
 Over a boot and the full regression (the thread tests, the three simulator screens, Visor's clean build, the
-`xcodebuild` UI test; all passed with this server): **429 distinct stacks, all from two places.**
+`xcodebuild` UI test; all passed with this server): **429 distinct stacks, all from one function, `Process::notifyCheckin`** (first grouped as two; the full stacks put the second inside the first).
 
 | where the native lock is held | stacks | what it calls with the lock held |
 |---|---|---|
 | `Process::notifyCheckin`, the process's `_rwlock` for writing (every process's first call) | 421 | the emulation's task and thread destruction at an exec (`dtape_task_destroy` 217, `dtape_thread_destroy` 52, `dtape_semaphore_destroy` 60, `ipc_importance_disconnect_task` 8) and creation (`dtape_task_create` 56, `dtape_semaphore_create` 20, `dtape_thread_create` 8, `dtape_semaphore_up` 8) |
-| `Kqchan::MachPort::_notify` (x86Sim's kqueue channel), its `_notificationMutex` | 8 | `Thread::kernelAsync` → `dtape_semaphore_up` → the emulation's `semaphore_signal` |
+| (also `notifyCheckin`: first read as x86Sim's kqueue channel, `Kqchan::MachPort::_notify`, but reached from the old task's IPC teardown in `dtape_task_destroy`) | 8 | `Thread::kernelAsync` → `dtape_semaphore_up` |
 
 The first is step A's deadlock. Both can be fixed by doing the emulation's work outside the native lock: in
 `notifyCheckin`, take what has to be destroyed out of the process under the lock and destroy it after, and create the
@@ -130,3 +130,15 @@ This covers the paths the regression runs, not every path. Still to do in B: Thr
 microthreads with `getcontext`/`setcontext`, which ThreadSanitizer only follows if each switch is announced to it
 (`__tsan_create_fiber`, `__tsan_switch_to_fiber`); without that it reports nonsense. So the TSan build needs those
 annotations in the microthread switch first.
+
+## Step B (i) and (ii), 2026-12-08
+
+**(i)** #63: `notifyCheckin` does the emulation's work without the process's lock (exec) and without the parent's
+(fork), and the check stays as a debug build (`-DJUICEBOX_LOCKCHECK=ON`). The full regression under the check build
+logs nothing; the plain build passes it too.
+
+**(ii)** Upstream's multi-worker mode on top of (i), with the check: it no longer deadlocks on a held lock, and the
+check logs nothing; but the boot still stops, about 50 s in, at 58 processes. 55 of them wait in `recvmsg` for the
+server's answer, and the server is idle: its epoll thread waits for messages and its workers for work. So answers
+are lost, or microthreads are suspended with nothing left to resume them: a wake-up lost between workers, which is
+the kind of race (iii), ThreadSanitizer, is for. No measurement of several workers is possible before that is found.
