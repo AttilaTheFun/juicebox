@@ -29,6 +29,17 @@ endif()
 """, 1)
 edit("/CMakeLists.txt", "JUICEBOX_TSAN", cmake)
 
+# libsimple's locks (the duct-tape's mutexes take its queue lock, and a microthread's suspension hands one over) are
+# C11 atomics TSan follows only when they are instrumented too: without, every access under them reads as a race
+def libsimple(s):
+    old = "	target_compile_definitions(libsimple_darlingserver PRIVATE\n		LIBSIMPLE_LINUX=1\n	)\n"
+    assert s.count(old) == 1, "libsimple's CMakeLists.txt: libsimple_darlingserver is not as expected"
+    return s.replace(old, old + """	if (JUICEBOX_TSAN) # (juicebox: darlingserver's ThreadSanitizer build)
+		target_compile_options(libsimple_darlingserver PRIVATE -fsanitize=thread -g)
+	endif()
+""", 1)
+edit("/../../libsimple/CMakeLists.txt", "JUICEBOX_TSAN", libsimple)
+
 def header(s):
     old = "		StackPool::Stack _stack;\n"
     assert s.count(old) == 1, "thread.hpp: _stack is not as expected"
