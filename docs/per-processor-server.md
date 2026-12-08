@@ -103,3 +103,30 @@ What this means for the plan: there is no measurement of several workers to be h
 deadlocks at the first process; making several workers safe starts with B, and its first item is the rule this
 breaks: **no native lock may be held across anything that can suspend a microthread.** B's audit lists every native
 lock in the server and every path that holds one across such a call.
+
+## Step B, first part: native locks held where a microthread can suspend (2026-12-08)
+
+A lease-only build of today's single-threaded darlingserver counted, per microthread, the native locks (pthread
+mutexes and rwlocks, wrapped at link time) its own code held, and logged a backtrace, once for each distinct stack,
+whenever a microthread with any held made a call that can suspend it: taking an emulation mutex, waiting on an
+emulation semaphore or condition variable, or `Thread::suspend` itself. (With one thread these rarely suspend for
+real, which is why nothing shows; with several workers, any one of them can deadlock as step A did.)
+
+Over a boot and the full regression (the thread tests, the three simulator screens, Visor's clean build, the
+`xcodebuild` UI test; all passed with this server): **429 distinct stacks, all from two places.**
+
+| where the native lock is held | stacks | what it calls with the lock held |
+|---|---|---|
+| `Process::notifyCheckin`, the process's `_rwlock` for writing (every process's first call) | 421 | the emulation's task and thread destruction at an exec (`dtape_task_destroy` 217, `dtape_thread_destroy` 52, `dtape_semaphore_destroy` 60, `ipc_importance_disconnect_task` 8) and creation (`dtape_task_create` 56, `dtape_semaphore_create` 20, `dtape_thread_create` 8, `dtape_semaphore_up` 8) |
+| `Kqchan::MachPort::_notify` (x86Sim's kqueue channel), its `_notificationMutex` | 8 | `Thread::kernelAsync` → `dtape_semaphore_up` → the emulation's `semaphore_signal` |
+
+The first is step A's deadlock. Both can be fixed by doing the emulation's work outside the native lock: in
+`notifyCheckin`, take what has to be destroyed out of the process under the lock and destroy it after, and create the
+new task and thread before taking the lock to install them; in `_notify`, decide under the mutex and signal after
+releasing it. Both are needed with one thread too only for clarity, not for correctness, so their regression is the
+proof they change nothing there.
+
+This covers the paths the regression runs, not every path. Still to do in B: ThreadSanitizer. darlingserver switches
+microthreads with `getcontext`/`setcontext`, which ThreadSanitizer only follows if each switch is announced to it
+(`__tsan_create_fiber`, `__tsan_switch_to_fiber`); without that it reports nonsense. So the TSan build needs those
+annotations in the microthread switch first.
