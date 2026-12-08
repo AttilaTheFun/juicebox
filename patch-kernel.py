@@ -1227,3 +1227,130 @@ if "room for what Linux" not in s:
     assert s.count(old) == 1
     s = s.replace(old, "				msg->msg_controllen = bpos > bcap ? bcap : bpos;", 1)
     open(p, "w").write(s)
+
+# A name that is not there, for one call. dyld asks at every start of every program whether each library of the
+# shared cache has a file of its own (some 130 paths under /usr/lib/system that are not there), and a name that is
+# missing cost six Linux calls: the whole path asked for, its directory asked for and closed, the name asked for,
+# the directory's times for the list of its names, and then the program's own call. The list of a directory's
+# names (above) now remembers the path it was listed under, which is the directory's own, with no link in it. A
+# path whose directory, as written, is such a path and still has the identity and times it was listed with, and
+# whose last name is not among its names, is answered at once: one stat of the directory.
+p = src + "/linux_premigration/vchroot_userspace.c"
+s = open(p).read()
+if "names_absent" not in s:
+    old = "	unsigned int hashes[1024];\n};\n"
+    assert s.count(old) == 1
+    s = s.replace(old, "	unsigned int hashes[1024];\n	char path[224]; // (the directory's own path, as it was listed; empty: too long to keep)\n};\n", 1)
+    old = "	d->ino = 0;\n	d->count = 0;\n"
+    assert s.count(old) == 1
+    s = s.replace(old, old + "	d->path[0] = 0;\n", 1)
+    old = "		d->ino = st.st_ino;\n	}\n	__atomic_store_n(&names_lock, 0, __ATOMIC_RELEASE);\n	return found == -2 ? 0 : found;\n}\n"
+    assert s.count(old) == 1
+    s = s.replace(old, """		d->ino = st.st_ino;
+		if (strlen(dir) < sizeof(d->path))
+			strcpy(d->path, dir);
+	}
+	__atomic_store_n(&names_lock, 0, __ATOMIC_RELEASE);
+	return found == -2 ? 0 : found;
+}
+
+// Is the last name of an absolute path, plainly written, known not to be in its directory? Then the walk's answer
+// is the path as written, with its last part unknown, as the walk itself would leave it.
+static bool names_absent(const char* input, struct context* ctxt)
+{
+	if (*input != '/' || ctxt->symlink_depth != 0)
+		return false;
+	int length = 0, slash = -1;
+	for (; input[length]; length++)
+		if (input[length] == '/')
+		{
+			const char* next = input + length + 1;
+			if (*next == '/' || *next == 0 || (next[0] == '.' && (next[1] == '/' || next[1] == 0
+				|| (next[1] == '.' && (next[2] == '/' || next[2] == 0)))))
+				return false;
+			slash = length;
+		}
+	if (slash <= 0 || length > 1000 || strncasecmp_l(input, EXIT_PATH, sizeof(EXIT_PATH) - 1, LC_C_LOCALE) == 0)
+		return false;
+	char dir[224];
+	const int root = ctxt->current_root_len;
+	if (root + slash >= (int) sizeof(dir))
+		return false;
+	memcpy(dir, ctxt->current_root, root);
+	memcpy(dir + root, input, slash);
+	dir[root + slash] = 0;
+	bool ascii = true;
+	const unsigned int wanted = names_hash(input + slash + 1, &ascii);
+	if (!ascii || __atomic_exchange_n(&names_lock, 1, __ATOMIC_ACQUIRE))
+		return false;
+	bool absent = false;
+	for (int i = 0; i < 24; i++)
+	{
+		const struct names_dir* d = &names_dirs[i];
+		if (d->ino == 0 || strcmp(d->path, dir) != 0)
+			continue;
+		stat_t st;
+		if (LINUX_SYSCALL(__NR_newfstatat, LINUX_AT_FDCWD, dir, &st, 0) == 0 && st.st_ino == d->ino && st.st_dev == d->dev
+			&& st.st_mtime == d->mtime && st.st_mtime_nsec == d->mtime_nsec)
+		{
+			absent = true;
+			for (unsigned int j = 0; j < d->count; j++)
+				if (d->hashes[j] == wanted)
+				{
+					absent = false;
+					break;
+				}
+		}
+		break;
+	}
+	__atomic_store_n(&names_lock, 0, __ATOMIC_RELEASE);
+	if (!absent)
+		return false;
+	memcpy(ctxt->current_path, dir, root + slash);
+	strcpy(ctxt->current_path + root + slash, input + slash);
+	ctxt->current_path_len = root + length;
+	ctxt->unknown_component = true;
+	return true;
+}
+""", 1)
+    old = "	if (!ctxt->unknown_component)\n	{\n		if (walk_whole(input_path, ctxt))\n			return 0;\n		input_path = walk_ahead(input_path, ctxt);\n	}\n"
+    assert s.count(old) == 1
+    s = s.replace(old, "	if (!ctxt->unknown_component)\n	{\n		if (names_absent(input_path, ctxt))\n			return 0;\n		if (walk_whole(input_path, ctxt))\n			return 0;\n		input_path = walk_ahead(input_path, ctxt);\n	}\n", 1)
+    open(p, "w").write(s)
+
+# A list of names is only kept for a directory on the root's own file system. What makes a kept list safe is that the
+# directory had not changed for more than a second when it was listed, by this system's clock: a later change then
+# gives it a time it did not have, and the list is dropped. A directory on another file system (a mount of the
+# host's, a network's) may be stamped by another clock, one that runs behind: a change a millisecond old could look
+# seconds old there, and a second change in the same tick of that clock would leave the time as the list knows it.
+p = src + "/linux_premigration/vchroot_userspace.c"
+s = open(p).read()
+if "names_own_device" not in s:
+    old = "	bool keep = (unsigned long long) now.tv_sec > st.st_mtime + 1;\n"
+    assert s.count(old) == 1
+    s = s.replace(old, """	// (unchanged for more than a second when it is listed, and on the root's own file system: see names_own_device)
+	bool keep = (unsigned long long) now.tv_sec > st.st_mtime + 1 && names_own_device(st.st_dev);
+""", 1)
+    old = "static unsigned int names_hash(const char* name, bool* ascii)\n"
+    assert s.count(old) == 1
+    s = s.replace(old, """// Is a device the one the root is on? (Its times are then this system's clock's.)
+static bool names_own_device(unsigned long long dev)
+{
+	static unsigned long long own;
+	static int known; // 1: yes, -1: it could not be asked
+	if (!known)
+	{
+		stat_t st;
+		if (prefix_path_len > 0 && LINUX_SYSCALL(__NR_newfstatat, LINUX_AT_FDCWD, prefix_path, &st, 0) == 0)
+		{
+			own = st.st_dev;
+			known = 1;
+		}
+		else
+			known = -1;
+	}
+	return known == 1 && dev == own;
+}
+
+""" + old, 1)
+    open(p, "w").write(s)
