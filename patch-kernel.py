@@ -1476,3 +1476,41 @@ for name in ("xnu_syscall/bsd/impl/misc/csops.c", "xnu_syscall/bsd/impl/misc/pro
         assert s.count(old) >= 1, name
         s = s.replace(old, old + "extern int __darling_own_task_is_64_bit(int pid, bool* is_64_bit);\nextern int __darling_own_executable_path(int pid, char* buffer, uint64_t size, uint64_t* length);\n", 1)
         open(p, "w").write(s)
+
+# A set-user-ID (set-group-ID) program runs with its file's owner (group) as its effective user (group), as on a Mac:
+# sudo, su, login. The emulation ignored the bits, so a user's `sudo` ran as that user and refused ("sudo must be
+# owned by uid 0 and have the setuid bit set"). At execve (posix_spawn comes here too), a Mach-O with the bit gives
+# the server the new effective ID before the exec, and the old one back if the exec fails. Scripts' bits are ignored,
+# as on a Mac. Not yet: the real ID across the exec (patch above keeps it in the process, which the exec replaces),
+# so the new program's getuid() answers the effective ID too.
+p = src + "/xnu_syscall/bsd/impl/process/execve.c"
+s = open(p).read()
+if "set-user-ID" not in s:
+    old = "#include <darlingserver/rpc.h>\n"
+    assert s.count(old) == 1
+    s = s.replace(old, old + "#include <darling/emulation/conversion/stat/common.h>\n#include <darling/emulation/xnu_syscall/bsd/impl/unistd/getuid.h>\n", 1)
+    old = "	// let xtrace inject itself into the execve, if necessary\n"
+    assert s.count(old) == 1
+    s = s.replace(old, """	// a set-user-ID or set-group-ID program (a Mach-O; a script's bits are ignored, as on a Mac) runs with its file's
+	// owner or group as the effective one: the server is told before the exec, and told back if it fails
+	int32_t setid_old_uid = -1, setid_old_gid = -1;
+	bool setid = false;
+	if (is_macho) {
+		struct linux_stat st;
+		if (LINUX_SYSCALL(__NR_newfstatat, LINUX_AT_FDCWD, vc.path, &st, 0) == 0 && (st.st_mode & 06000)) {
+			__getuidgid(&setid_old_uid, &setid_old_gid);
+			int32_t new_uid = (st.st_mode & 04000) && (int32_t) st.st_uid != setid_old_uid ? (int32_t) st.st_uid : -1;
+			int32_t new_gid = (st.st_mode & 02000) && (int32_t) st.st_gid != setid_old_gid ? (int32_t) st.st_gid : -1;
+			if ((new_uid != -1 || new_gid != -1) && __setuidgid(new_uid, new_gid) == 0) {
+				setid = true;
+				setid_old_uid = new_uid != -1 ? setid_old_uid : -1;
+				setid_old_gid = new_gid != -1 ? setid_old_gid : -1;
+			}
+		}
+	}
+
+""" + old, 1)
+    old = "	// the execve failed; write to the write end of the pipe.\n"
+    assert s.count(old) == 1
+    s = s.replace(old, "	// (a set-user-ID program's IDs go back)\n	if (setid)\n		__setuidgid(setid_old_uid, setid_old_gid);\n\n" + old, 1)
+    open(p, "w").write(s)
