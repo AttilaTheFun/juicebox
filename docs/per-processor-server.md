@@ -302,3 +302,29 @@ lookup in C, and asserts for C's client-only paths; about half a day. Then the m
 both servers, and TSan: about half a day if nothing new turns up. So about a day, at the time box. The risk is in what
 a scan can't see: state XNU keeps on the thread across calls through a path I haven't read. The boot is the test of
 that; if it still stalls after these changes, I stop there and report, as agreed.
+
+### Option 2, the result (2026-12-08, same day)
+
+Done as the audit says (`darlingserver/option2.py`, branch `option2-impl`, not applied by install.sh): the current
+thread is the running microthread, `current_task()` / `current_map()` follow the impersonated thread
+(`juicebox_identity_thread()`), the trailers, the copyout map and the port-guard check use the task, and reserved
+receive memory stays with the impersonated thread. With the TSan option off it compiles without changes elsewhere.
+
+- **Single-threaded server:** unchanged behaviour. The screens match main's against the Mac VM's references:
+  home 87.4%, Settings 100.0%, Safari 100.0% within 2 (main: 87.3 / 100.0 / 100.0).
+- **Multi-worker server:** the impersonation stall is gone (with TSan the boot passed 90 processes and kept going,
+  where it used to stop at 58-85). The plain build now **panics** early in the boot, in a client thread's own call,
+  not near impersonation. Caught with gdb, two forms:
+  - `semaphore_block`, in a client's `semaphore_timedwait`: the thread (ns 283, not impersonated) blocks with
+    `TH_WAIT` already clear but still on the semaphore's wait queue, with `wait_result` still `THREAD_WAITING`.
+  - "thread already waiting", in a client's `mach_msg` receive: a new wait is asserted on a thread still on a wait
+    queue.
+
+  Both are a thread's wait state left half-updated. Its duct-taped thread looks as if a wakeup from one wait landed in
+  the next, or as if a path cleared the wait flag without setting a result. `thread_lock` is a real (emulated) mutex,
+  so this isn't an obviously missing lock. It is a new multi-worker race in the wait/wakeup state, under the
+  impersonation one, and finding it is a new investigation.
+
+Per the agreed time box, I stopped here. Option 2 is sound for impersonation and harmless with one worker. The
+multi-worker server has at least one more race in thread wait state before it can boot, and I can't say how many
+after that.
