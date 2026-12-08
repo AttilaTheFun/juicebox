@@ -1,6 +1,6 @@
 # Design: a faster process start
 
-Status: proposal, for review before anything is built (Manager, 2026-12-08).
+Status: approved by Manager on 2026-12-08 as written (step 1's results are below); the work follows the plan.
 
 ## Where we are
 
@@ -27,6 +27,37 @@ and `mach_reply_port` seven times each, `mach_port_mod_refs` six, `mach_port_con
 At 28 µs each that is about 2.2 ms of the 6–7 ms. The rest: creating and tearing down the Linux process (`fork` alone
 is 1.2 ms against 0.27), mldr loading applehost, page faults (9% of a start's samples), applehost's own code (10%),
 and Apple's start-up code (13%).
+
+## Step 1: where a round trip's time goes (measured 2026-12-08)
+
+A program that asks the server for the host port and gives it back, in a loop, timed each second (`mach_host_self` +
+`mach_port_deallocate`: two round trips), while the client and the server were moved between processors with
+`taskset`:
+
+| client and server | µs a pair |
+|---|---|
+| free to run anywhere (as always) | 43–48 |
+| held to two different processors | 43–44 |
+| **held to the same processor** | **8–11** |
+| free, with an idle-priority spinner on every processor (no processor ever idle) | 32–36 |
+
+So about four fifths of a round trip is the two processes being on different processors: the wake-up of the other
+side, and the move of the work between processors. About a quarter of that is waking a processor that had gone idle
+(the spinners keep them all awake, and take 12 µs off); the rest stays even with every processor awake. What the
+server does for the call, and the client's nine Linux calls around it (`sendmsg`, `recvmsg`, three `rt_sigprocmask`,
+two `gettid`, `getpid`, the trap's `rt_sigreturn`), together fit in the 8 µs that remain on one processor. In a
+profile of the loop, the kernel's wake-up (`__wake_up_sync_key`) is the largest single cost on both sides (11% and
+10% of samples).
+
+What this changes in the options below: option 1 is no longer "a cheaper call in the server" but "keep a call and
+its answer on one processor". Ways to try, cheapest first: let the client wait for the answer briefly without
+sleeping, so that the processor it is on is still running it when the server replies; have the server answer a
+client's short calls on a thread kept on that client's processor; and ask Nimbus whether its lease kernel can poll
+before idling (the `haltpoll` cpuidle governor), which would take the idle part off every wake-up in the container,
+not only these. Each is measured with the loop above before anything is proposed. Spinners themselves are not a
+fix: they burn the host's processors.
+
+Still to measure for step 1: where `fork`'s 1.2 ms go.
 
 ## Options
 
@@ -91,7 +122,8 @@ program, and any it missed would break programs in ways that are hard to see. It
 1. Measure where a round trip's 28 µs go and where `fork`'s 1.2 ms go (no code change; a day).
 2. Build 2a, then 2b, as separate PRs, each with the A/A and A/B start-rate method from #59, the port-reference
    test above, and the full regression including xcodebuild's UI test (which starts processes suspended).
-3. Build 1 only if step 1 shows the hand-over is the cost.
+3. Build 1 only if step 1 shows the hand-over is the cost. (It shows the cost is the move between processors: see
+   "Step 1" above for what that changes.)
 
 Together, if the estimates hold: a start from about 6.5 ms to about 4.5 ms, a third less, and builds a further
 5–10% faster. That still leaves process start several times a Mac VM's; the next costs after that are the Linux
