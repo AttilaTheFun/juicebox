@@ -78,4 +78,11 @@ def thread(s):
     s = s.replace(old, old + "#if JUICEBOX_TSAN\n	if (_tsanFiber) __tsan_destroy_fiber(_tsanFiber);\n#endif\n", 1)
     return s
 edit("/src/thread.cpp", "JUICEBOX_TSAN_INTO", thread)
+
+# a duct-tape panic prints where it came from (TSan's symbolized stack; nothing in other builds, the symbol is weak)
+def stubs(s):
+    old = '	printf("\\n");\n	fflush(stdout);\n	abort();\n};\n'
+    assert s.count(old) == 1, "stubs.c: panic() is not as expected"
+    return s.replace(old, '	printf("\\n");\n	fflush(stdout);\n	{ extern void __sanitizer_print_stack_trace(void) __attribute__((weak)); if (__sanitizer_print_stack_trace) { __sanitizer_print_stack_trace(); } }\n	abort();\n};\n', 1)
+edit("/duct-tape/src/stubs.c", "__sanitizer_print_stack_trace", stubs)
 print("tsan: in place")
