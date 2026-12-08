@@ -48,5 +48,7 @@ Bazel build) take about a quarter longer than in a Mac VM of the same size.
 - If `/root/.macos-prefix` (the writable layer) is deleted for a clean system, the first boot afterwards ends by
   itself after about 80 seconds. Boot again; then accept Xcode's licence again (`xcodebuild -license accept`).
 - A boot is ended by stopping its processes, not by an orderly shutdown.
-- The simulator's first launch of an app after a boot can take a minute or two.
+- A simulator app is fully drawn about 5 to 7 seconds after `simctl launch` (Settings: 7.3 s on its first launch,
+  5.3 s on its second; Safari: 5.7 and 4.7 s). A Nimbus Mac VM takes 3.4 to 4.4 s for Settings, measured the same
+  way. `simctl launch` itself answers in half a second, and the app's launch screen is up within two.
 - Creating many files in one very large directory is several times slower than on a Mac.
