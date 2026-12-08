@@ -12,8 +12,13 @@ $U $S status_bar booted override --time 9:41 --dataNetwork wifi --wifiMode activ
 sleep 60
 $U $S io booted screenshot $O/home.png > /dev/null 2>&1
 $U $S launch booted com.apple.Preferences; sleep 45; $U $S io booted screenshot $O/settings.png > /dev/null 2>&1
+start=$(/bin/date "+%Y-%m-%d %H:%M:%S")
 $U $S launch booted com.apple.mobilesafari; sleep 75; $U $S io booted screenshot $O/safari.png > /dev/null 2>&1
-# (when Safari is not on screen: is it running, and what the simulator's log says; the log is rewritten at each boot)
+# the simulator's log over Safari's launch, from inside it (`simctl spawn`'s output doesn't come back through a pipe
+# here; its /tmp is the root's /private/tmp)
+$U $S spawn booted /bin/sh -c "log show --style compact --info --start '$start' --predicate 'process == \"MobileSafari\" OR process == \"SpringBoard\" OR process == \"runningboardd\" OR process BEGINSWITH \"com.apple.WebKit\" OR subsystem == \"com.apple.FrontBoard\"' > /tmp/screens-safari-log.txt 2>&1"
+/bin/cp /private/tmp/screens-safari-log.txt $O/safari-log.txt 2>/dev/null
+# (when Safari is not on screen: is it running)
 /bin/ps -axo pid,etime,command | /usr/bin/grep -i "[M]obileSafari\|[W]ebContent" | /usr/bin/cut -c1-160 > $O/safari-ps.txt 2>&1
 /bin/cp "$(/bin/ls -t /Users/tester/Library/Logs/CoreSimulator/*/system.log | /usr/bin/head -1)" $O/sim-system.log 2>/dev/null
 $U $S terminate booted com.apple.mobilesafari > /dev/null 2>&1; $U $S terminate booted com.apple.Preferences > /dev/null 2>&1; sleep 30
