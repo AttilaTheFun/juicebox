@@ -1,0 +1,18 @@
+# What a debugger needs of the kernel, each check right or WRONG (tools/calls: ptrace.c as root and as tester,
+# dyldinfo.c, cancel-msg.c, and lldb-check.sh as root, which a debugger needs on a Mac too); in
+# /Volumes/SystemRoot/root/shots/tracing.txt, ending with "done". The sources are in /Users/tester (setup.sh).
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+sleep 15
+O=/Volumes/SystemRoot/root/shots; /bin/mkdir -p $O
+cd /Users/tester
+(
+echo start
+for t in ptrace dyldinfo cancel-msg; do /usr/bin/xcrun clang -O1 -o $t $t.c 2>&1 | /usr/bin/grep -v warning | /usr/bin/head -3; done
+echo "== ptrace as root"; ./ptrace; echo "[exit $?]"
+echo "== ptrace as tester"; /usr/bin/sudo -u tester -H ./ptrace; echo "[exit $?]"
+echo "== dyldinfo"; ./dyldinfo; echo "[exit $?]"
+echo "== cancel-msg"; ./cancel-msg; echo "[exit $?]"
+echo "== lldb as root"; /bin/bash lldb-check.sh; echo "[exit $?]"
+echo done
+) > $O/tracing.txt 2>&1
+echo RUN-DONE

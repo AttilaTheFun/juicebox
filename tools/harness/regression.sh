@@ -1,5 +1,5 @@
 #!/bin/bash
-# The full regression, about 25 minutes: the thread and call tests (direct and trapped), the simulator's three
+# The full regression, about 27 minutes: the thread and call tests (direct and trapped), the tracing checks, the simulator's three
 # screens against the Mac VM's (compare.py; refs in /root/ref), a clean Visor build, and tools/uitest's XCUITest.
 # One summary line per check goes to standard output; everything else to /root/shots.
 H=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -21,6 +21,9 @@ X
 rm -f "$P/private/var/db/applehost-no-direct"
 bash "$H/boot-run.sh" "$H/runs/xloop.sh" 900 || echo "the thread tests did not finish"
 grep -v "posix_spawn\|^start$\|^done$" /root/shots/xloop.txt
+# what a debugger needs (runs/tracing.sh): PT_TRACE_ME, TASK_DYLD_INFO, pthread_cancel of a Mach receive, lldb
+bash "$H/boot-run.sh" "$H/runs/tracing.sh" 600 || echo "the tracing checks did not finish"
+grep -E ": (right|WRONG)" /root/shots/tracing.txt
 bash "$H/boot-run.sh" "$H/runs/screens.sh" 1000 || echo "the screens did not finish"
 grep "boot \|home after" /tmp/agent-sim-run.out
 python3 "$H/compare.py" /root/ref /root/shots

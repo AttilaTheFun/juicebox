@@ -76,6 +76,7 @@ How a process is put together (`applehost.c` has the long version):
 | `dscbake.c` | the dyld cache as files a Linux process maps as they are |
 | `applehost.c`, `build-applehost.sh` | the kernel side of an Apple process |
 | `patch-kernel.py`, `install.sh` | the changes to Darling (mldr, dyld, darlingserver, the emulation) on top of the checkout agent-sim's `scripts/setup-arm64.sh` makes (`rebuild.sh` fetches agent-sim at a pinned commit for it), and their build |
+| `patch-tracing.py` | what a debugger needs of Darling (lldb's attach, launch and detach; PT_TRACE_ME's stops; TASK_DYLD_INFO; pthread_cancel of a Mach receive), run by `install.sh`: `docs/tracing.md`, checked by `tools/harness/runs/tracing.sh` |
 | `make-root.sh` | Apple's system volume and cache into a root directory |
 | `tools/metal/` | Metal programs that draw, read back and say what they got, for the Mac side and the simulator (its README) |
 | `tools/surface-picture.py` | a surface dumped by iokitd (`IOKITD_DUMP_SURFACES`, `IOKITD_DUMP_DISPLAY_ONLY`) as a picture: the composed desktop is the RGBA16Float one of the display's size |

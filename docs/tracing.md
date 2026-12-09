@@ -1,0 +1,62 @@
+# Debugging in the container: lldb and ptrace (2026-12-09)
+
+A CI that can't debug a crash is limited, so this is what a debugger needs of the kernel, measured against a Mac VM
+(Nimbus `xcode_27_2`, macOS 27.0.1). Each check is in `tools/calls`, with its Mac answer in its header, and
+`tools/harness/runs/tracing.sh` runs them all (also in `regression.sh`).
+
+| check | Mac | container before | container now |
+|---|---|---|---|
+| `ptrace.c`: PT_TRACE_ME, then exec: one stop (SIGTRAP), continue, the child's output | right | the child ends by SIGTRAP | right (root and tester) |
+| `lldb-check.sh`: lldb launches a program to a breakpoint | right | "Attach failed" after 30 s | right |
+| `lldb-check.sh`: lldb attaches, backtrace through `work` | right | "Attach failed" after 30 s | right, frame for frame as on the Mac (`__semwait_signal + 8`, `nanosleep`, `usleep`, `work`, `main`, dyld's `start`) |
+| `lldb-check.sh`: detach, the program goes on | | "Detach failed" | right |
+| `dyldinfo.c`: TASK_DYLD_INFO names dyld's image list | right (version 17, 81 images) | 0x100000011 | right (version 17, 81 images) |
+| `cancel-msg.c`: pthread_cancel ends a thread waiting in mach_msg | right | waits for ever | right |
+
+## What was wrong, and where it is fixed
+
+The Darling side is in `patch-tracing.py` (run by `install.sh`), applehost's in `applehost.c`.
+
+1. **PT_ATTACHEXC's stop never reached the debugger.** The emulation sent a real SIGSTOP. Linux stops a process for
+   that without running any handler, so darlingserver never saw it and it never became the Mach exception
+   (EXC_SOFTWARE, EXC_SOFT_SIGNAL, SIGSTOP) that debugserver waits for. Now the stop is a real-time signal of
+   Darling's (`SIGNAL_SIGEXC_STOP`), which the signal handler takes as a SIGSTOP sent by a process. Exception mode
+   is turned on before the stop is sent. A target that was spawned suspended (waiting in a real Linux stop) is also
+   continued, and the kernel runs the stop's handler before any of its code.
+2. **lldb took its own breakpoints for single steps.** On arm64, XNU gives a `brk`'s EXC_BREAKPOINT its PC as the
+   subcode, and lldb reads 0 there as a single step. darlingserver gave 0. Now it gives the PC.
+3. **A thread stopped in a system call showed applehost's registers**, frames above 2^46 that lldb could not
+   unwind. Now the debugger sees (and may change) the program's registers at its trap: applehost's
+   `user_state_hook` answers from the call in progress, which it now always records. A call that dscbake's shared
+   code makes as the trap goes on at the stub's return (where its `br x17` went), so frame 0 is in libsystem_kernel,
+   as on a Mac.
+4. **TASK_DYLD_INFO pointed at nothing.** dyld tells the kernel where its image list is by passing the list itself
+   (`dyld_all_image_infos`, 368 bytes) to PROC_INFO_CALL_SET_DYLD_IMAGES. applehost read it as an {address, size}
+   pair, so the server answered with the list's first words. An attaching lldb found no images ("No executable
+   module"), and so would anything else that asks a task for its images.
+5. **pthread_cancel never ended a Mach receive in the shared queue.** XNU's `__pthread_markcancel` aborts the wait,
+   the trap returns MACH_RCV_INTERRUPTED, and Apple's `mach_msg()` passes that on or receives again. Here the receive
+   waited on a futex in the thread, out of the server's reach. debugserver's detach cancels and joins its exception
+   thread, so it hung. Such a wait is now abortable (`pthread_abortable_syscall`): each mark ends one wait, as
+   `thread_abort_safely()` does.
+6. **The cancel slot was in two places per thread.** Under applehost, darlingserver was told the program's pthread
+   (or the kernel side's, for the main thread) while the emulation looked in the TSD it runs with. So pthread_cancel
+   ended no blocking wait of a program's thread at all (darlingserver saw nobody waiting). Now both use the current
+   TSD's slot, which the thread itself registers.
+7. **PT_TRACE_ME's signal stops did not exist.** A traced process (not in exception mode) stops at a signal and its
+   tracer's wait reports it, and PT_CONTINUE delivers the signal it is given. Linux stops a process only with
+   SIGSTOP, so darlingserver now keeps which signal a stop is for (a new call, `ptrace_stop`, last in the list). The
+   tracer's `wait4` reports that signal and asks Linux for the stops of the children it traces (a stop it was not
+   asked for, of a child it does not trace, is passed over).
+
+## Not yet
+
+- **Thread names.** lldb names a thread by its dispatch queue on a Mac (`queue = 'com.apple.main-thread'`). Here it
+  shows `name = 'mldr'`: the main thread's dispatch queue address is told to darlingserver from the kernel side's
+  pthread. Taking the program's pthread for it (an applehost hook) made launchd end by SIGTRAP at start, so it is
+  left as it was.
+- **PT_ATTACH (not EXC).** It stops the target with a real SIGSTOP, which is what its tracer's wait should see.
+  Later signals stop the target only if it knows it is traced, which it learns from PT_TRACE_ME or a SIGTRAP.
+  macOS has deprecated PT_ATTACH, and lldb does not use it.
+- **applehost's fault reporter** (`<root>/private/var/db/applehost-faults`) crashes on lldb's breakpoint trap while
+  it reports it. Leave it off while debugging.

@@ -1444,6 +1444,8 @@ if "usable_cpus" not in s:
     s = s.replace("		count = (unsigned int) usable_cpus();\n", "		count = (unsigned int) sysconf(_SC_NPROCESSORS_ONLN);\n", 1)
     open(p, "w").write(s)
 PY
+# what a debugger needs of the kernel (lldb, PT_TRACE_ME): the emulation and darlingserver (patch-tracing.py)
+python3 "$HERE/patch-tracing.py" "$D"
 cd "$D/build" && ninja system_loader system_kernel mldr darlingserver darling iokitd 2>&1 | grep -E "error|FAILED|warning: unused" | head -15
 # installed by rename: running processes keep the files they mapped
 put() { cp "$1" "$2.new" && mv "$2.new" "$2"; }

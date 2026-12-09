@@ -60,6 +60,7 @@ struct darling_applehost_interface
 	int (*started_suspended)(bool* suspended); // was the process spawned to start suspended?
 	int (*get_tracer)(int* tracer);            // the process that traces this one, or 0
 	void (**thread_ports)(int port);           // bsdthread_terminate's: the ending thread's port name given back
+	void* (**user_state)(void* uc, void** call_uc); // a stopped thread's registers as a debugger sees them (user_state_hook)
 };
 extern const struct darling_applehost_interface* __darling_applehost_interface(void);
 static const struct darling_applehost_interface* kernel;
@@ -144,7 +145,8 @@ struct thread_entry
 	uint64_t* kernel_tsd; // the kernel side's TSD of the thread (Darling's libraries')
 	uint32_t port;        // its Mach port's name
 	uint64_t wq_self, wq_stack; // a workqueue thread: its pthread_t and stack, as it was first started with
-	const void* in_call; // the call it is in (its saved registers), for the dump of waiting threads
+	const void* in_call; // the call it is in (its saved registers): what a debugger sees, and the dump of waiting threads
+	void* call_uc;        // ... and the trap's whole frame, when the call came as a SIGSYS (NULL: a direct call)
 	uint64_t host_stack; // where the emulation's own stack for this thread starts (it grows down); 0: none
 	uint64_t host_bottom; // ... and where that stack ends
 	long pid; // the process's ID as this thread first asked (0: not yet). A fork's child is a new thread: asks anew
@@ -307,6 +309,7 @@ static void thread_release(struct thread_entry* t)
 	t->kernel_tsd = NULL;
 	t->port = 0;
 	t->in_call = NULL;
+	t->call_uc = NULL;
 	__atomic_store_n(&t->tid, -1, __ATOMIC_SEQ_CST);
 }
 
@@ -2999,18 +3002,21 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 	case SYS_proc_info:
 		if (args[0] == PROC_INFO_CALL_SET_DYLD_IMAGES)
 		{
-			// dyld tells the kernel where its image list is (a task_dyld_info: the address, the size, the format), for
-			// whoever asks the task for it: task_info(TASK_DYLD_INFO), which the server answers, and waits to answer
-			// until it has been told. Darling's dyld told it of its own list, of applehost and Darling's libraries;
-			// this is the list of the program's, and with applehost as one image the only telling there is (without
-			// it Xcode's ibtoold, which asks about itself, waited for ever, and actool for ibtoold).
-			if (args[4] && (uint64_t) args[5] >= 16)
+			// dyld tells the kernel where its image list is, for whoever asks the task for it: task_info(TASK_DYLD_INFO),
+			// which the server answers, and waits to answer until it has been told. Darling's dyld told it of its own list,
+			// of applehost and Darling's libraries; this is the list of the program's, and with applehost as one image the
+			// only telling there is (without it Xcode's ibtoold, which asks about itself, waited for ever, and actool for
+			// ibtoold). Apple's dyld gives the list itself (its dyld_all_image_infos, 368 bytes: version 17, then the
+			// image count, the array, the notifier...), whose place is the answer; it was read as a task_dyld_info (the
+			// address, the size), and the server answered with the list's first words: 0x100000011 for the address, and
+			// a debugger that attached found no images (lldb: "No executable module"). A buffer of a task_dyld_info's
+			// size is still read as one.
+			if (args[4] && (uint64_t) args[5] > 24)
+				kernel->set_dyld_info((uint64_t) args[4], (uint64_t) args[5]);
+			else if (args[4] && (uint64_t) args[5] >= 16)
 			{
 				uint64_t list[2];
 				memcpy(list, (const void*) args[4], sizeof(list));
-				if (verbose)
-					LOG("applehost[%d]: dyld's image list is at 0x%llx, %llu bytes\n", trace_pid, (unsigned long long) list[0],
-						(unsigned long long) list[1]);
 				kernel->set_dyld_info(list[0], list[1]);
 			}
 			ret = 0;
@@ -3592,10 +3598,18 @@ __attribute__((used, noinline)) static void serve(struct linux_mcontext* mc, voi
 	if ((int) mc->x[16] == 368)
 		mirror_tsd(t);
 	if (verbose && !trace_terse)
-	{
 		backtrace_of_call((int) mc->x[16], mc);
-		t->in_call = mc;
-	}
+	// the call in progress (a signal's handler that ran over one can make calls of its own: the outer one is back after)
+	const void* outer_call = t->in_call;
+	void* outer_uc = t->call_uc;
+	t->in_call = mc;
+	t->call_uc = uc;
+	// a stub's call that dscbake's shared code made as the trap (svc #0x80; br x17, x17 the stub's return): it goes
+	// on where br x17 would take it, so that the call's registers are the stub's, as on a Mac (a debugger's frame 0
+	// in libsystem_kernel, not in the shared code). A restart (pc - 4) then makes it again from the stub's own site.
+	// (the word after the svc is read only when it is on the svc's own page: the next one may not be readable)
+	if (uc && (mc->pc & 0xfff) != 0 && ((const uint32_t*) mc->pc)[-1] == 0xd4001001 /* svc #0x80 */ && ((const uint32_t*) mc->pc)[0] == 0xd61f0220 /* br x17 */)
+		mc->pc = mc->x[17];
 	int probe = -1;
 	for (int i = 0; i < 4; i++)
 		if (probe_addresses[i] && mc->pc - 4 == probe_addresses[i])
@@ -3764,7 +3778,8 @@ __attribute__((used, noinline)) static void serve(struct linux_mcontext* mc, voi
 		unix_syscall(mc, t);
 	if (!uc)
 	{
-		t->in_call = NULL;
+		t->in_call = outer_call;
+		t->call_uc = outer_uc;
 		set_tp(t->apple_tsd);
 		return;
 	}
@@ -3787,7 +3802,8 @@ __attribute__((used, noinline)) static void serve(struct linux_mcontext* mc, voi
 			memcpy((char*) uc + UC_STACK, &now, sizeof(now));
 		}
 	}
-	t->in_call = NULL;
+	t->in_call = outer_call;
+	t->call_uc = outer_uc;
 	set_tp(t->apple_tsd);
 }
 
@@ -4103,6 +4119,23 @@ static void* signal_enter(int sig, void* info, void* uc)
 	if (verbose && uc && (sig == 4 || sig == 5 || sig == 7 || sig == 8 || sig == 11))
 		report_fault(sig, uc, apple);
 	return apple ? (void*) tp : NULL; // NULL: it interrupted the emulation itself
+}
+
+// The registers a debugger is shown of a thread that a signal stopped (the emulation's state_to_kernel and back):
+// when the signal came in while the emulation served a call of the program's (on the thread's own stack for it,
+// or, without one, in the kernel side's code above 2^46), the program's at its trap, as XNU shows a thread in a
+// call: lldb could unwind none of the emulation's frames. NULL: the interrupted registers are the program's own.
+static void* user_state_hook(void* uc, void** call_uc)
+{
+	const struct linux_mcontext* mc = MCONTEXT(uc);
+	struct thread_entry* t = thread_entry(linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid), false);
+	if (!t || !t->in_call)
+		return NULL;
+	bool serving = t->host_stack ? (mc->sp <= t->host_stack && mc->sp > t->host_bottom) : mc->pc >= (1ull << 46);
+	if (!serving)
+		return NULL;
+	*call_uc = t->call_uc;
+	return (void*) t->in_call;
 }
 
 static void signal_exit(void* token)
@@ -5540,6 +5573,8 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	*kernel->thread_adopt = thread_adopt_hook;
 	if (kernel->thread_ports)
 		*kernel->thread_ports = thread_ports_hook;
+	if (kernel->user_state)
+		*kernel->user_state = user_state_hook;
 	*kernel->signal_enter = signal_enter;
 	*kernel->signal_exit = signal_exit;
 	*kernel->app_handler_enter = app_handler_enter;
