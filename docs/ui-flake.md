@@ -21,18 +21,35 @@ kinds, and one cause they share as far as it was measured.
 | after the restart (same disk, same binaries), no wrap | 31, plus 6 cycles of screens + a Visor build | 0 |
 | `pid_max` 40000, so PIDs wrap every boot | 37 | launchd 2, SpringBoard 1 |
 
-The emulation and darlingserver know a process by its PID (darlingserver's registry, `lookupEntryByNSID`;
-process knotes are set up by PID); after a wrap Linux hands a PID out again at once. Which lookup goes wrong is not
-found yet: the trace of a SIGTRAP gives the trapping process's PID, and under reuse that PID is another program's a
-minute later. **Repro:** `echo 40000 > /proc/sys/kernel/pid_max` on a lease that has passed 40000, then
-`tools/harness/ui-watch.sh tools/harness/runs/uitest-catch.sh 15 3`.
+Which PIDs: the lease's (Linux's, in darlingserver's namespace), not Darwin's. On this kernel (6.18) `pid_max` is
+kept per PID namespace, and Darling's namespace, made fresh at each boot, has its own (4194304): lowering the lease's
+`/proc/sys/kernel/pid_max` wraps the Linux PIDs and TIDs that darlingserver keys its registries by (`_map`, by Linux
+ID), while the Darwin PIDs of a boot never come round. **Repro:** `echo 40000 > /proc/sys/kernel/pid_max` on a lease
+that has passed 40000, then `tools/harness/ui-watch.sh tools/harness/runs/uitest-catch.sh 15 3`. (To wrap Darwin's
+PIDs instead: `nsenter -t <launchd's Linux PID> -p -m sh -c 'echo 4000 > /proc/sys/kernel/pid_max'` during a boot;
+launchd is the `mldr` whose `NSpid` line ends in 1. Below about 2000 the boot runs out of IDs for its threads.)
 
-**Known issue, not fixed (2026-12-09).** Likely suspects, where a PID stands for a process past its life:
-- darlingserver's process registry, looked up by PID (`processRegistry().lookupEntryByNSID`), and its process kqchans
-  (EVFILT_PROC knotes), set up by PID (`Kqchan::Process::setup`). XNU keys a process knote by the proc itself, not
-  its PID; a generation or unique ID kept beside the PID would make reuse safe there.
-- launchd's and runningboardd's own bookkeeping of jobs by PID, fed by those knotes.
-Finding which one is a separate item.
+**Where launchd ends:** a trap in libdispatch, `_dispatch_kevent_merge` (from `_dispatch_event_loop_merge`,
+`_dispatch_kevent_worker_thread`, `_pthread_wqthread`), on a kevent worker thread: libdispatch was given a kernel
+event for a source that was gone. (Symbolized from `tools/harness/sigtrap.bt`'s stack with `atos -o
+/usr/lib/system/libdispatch.dylib -arch arm64e -l <its base>` in a boot; the bases are the cache's, fixed.)
+
+**Fixed on the way (patch-pid-reuse.py):** when Darwin's PIDs do wrap, a process given the PID of one whose death
+darlingserver had not handled yet hung for ever at its first call: the server still held the dead process, threw the
+call away ("message PID != recorded PID") and answered nothing. Now, once Linux says the recorded process (or thread)
+is gone, its death is handled on the spot and the caller takes its place. `tools/processes/proc-knotes.c stress`
+(3000 children, 20 alive, each watched by a dispatch source, as launchd watches its jobs), with Darling's namespace at
+`pid_max` 2000: before, it hung within the first thousand; after, 3000 of 3000 exits, each to its own source once, with
+2707 PIDs used again. A boot only gets there after some 4 million processes, so this was latent, not the flake.
+
+**Known issue, parked (2026-12-09).** launchd's death under Linux-PID reuse is not explained. The same stress check
+passes with the lease's PIDs wrapping every few thousand, and the server says nothing (its errors only: it logs no
+warnings by default). Next, when it is taken up again:
+- UI boots under a Linux-PID wrap, with darlingserver's dropped calls now logged as errors, and `sigtrap.bt` running.
+- What darlingserver keys by Linux ID: its registries' `_map` (a new entry with a reused Linux ID overwrites the stale
+  one, which then can't be unregistered and stays in `_nsmap`), the thread constructor's TID search (it skips Linux
+  TIDs that are registered, a stale one included), and signals sent to a stale thread's Linux TID (`tgkill`).
+- XNU keys a process knote by the proc itself; a generation kept beside the PID would make reuse safe there.
 
 **For CI:** a job's lease is fresh and makes far fewer than `pid_max` (4194304) tasks; a lease that ran the thread
 stress tests should be rebooted before UI work. `tools/harness/boot-run.sh` says so at each boot: a warning when the

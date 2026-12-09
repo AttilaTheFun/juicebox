@@ -32,7 +32,7 @@ mkdir -p "$T" /root/shots
 # a saved image has it
 install -m 644 -o 0 -g 0 "$J/tools/harness/bazel.bazelrc" "${ROOT:-/root/macos2/root}/private/etc/bazel.bazelrc"
 rm -rf "$T/uitest" && cp -R "$J/tools/uitest" "$T/uitest"
-cp "$J"/tools/threads/*.c "$J"/tools/calls/*.c "$J"/tools/signals/*.c "$T/"
+cp "$J"/tools/threads/*.c "$J"/tools/calls/*.c "$J"/tools/signals/*.c "$J"/tools/processes/*.c "$T/"
 cp "$J"/tools/calls/*.sh "$T/"
 OWNER=$(stat -c %u:%g "$T")
 if [ ! -x "$P/usr/local/bin/bazel" ]; then

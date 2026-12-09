@@ -8,6 +8,13 @@
 // With `stress [children] [alive]`, as launchd watches its jobs: children in their thousands, some alive at a time, each
 // watched by a process source that is cancelled when its exit comes, made again as they end; under a low pid_max their
 // PIDs come back at once. Every exit must reach its own source once, and the process must live.
+// On a Mac (a Nimbus xcode_27_2 VM, macOS 27.0.1; checked 2026-12-09, `reuse 120000`), exit status 0:
+//   one knote: add 0, 1 event(s) (first udata 0x11), delete after the exit: No such file or directory
+//   two knotes: add 0 0, delete 0xa 0, 1 event(s): 0xb
+//   dispatch: the cancelled source's handler ran 0 time(s), the other's 1
+//   knotes on a PID used again: the new process's exit, to the new knote only: right
+//   reuse (dispatch): PID 1523 again; the first source's handler ran 1 time(s), the second's 1
+//   (every check right; `stress` was not run there)
 #include <dispatch/dispatch.h>
 #include <errno.h>
 #include <signal.h>
