@@ -431,7 +431,16 @@ mach_port_kobject_description_from_user(
 }
 """, "juicebox_port_kobject(mach_port_t")
 
-# darlingserver: the call
+# the crash information's exit reason (a signal's: OS_REASON_SIGNAL and its number, as XNU's signal exit gives it),
+# which the report's "termination" comes from (measured: without it the report had none; the Mac's says
+# {"namespace": "SIGNAL", "code": 11, "indicator": "Segmentation fault: 11", ...})
+edit(TC, "\t\t\tcrash_kc_item(buf, cap, &used, 0x818 /* RESPONSIBLE_PID */, &responsible, 4);\n",
+     "\t\t\tcrash_kc_item(buf, cap, &used, 0x818 /* RESPONSIBLE_PID */, &responsible, 4);\n"
+     "\t\t\tstruct {\n\t\t\t\tuint32_t ers_namespace;\n\t\t\t\tuint64_t ers_code;\n\t\t\t\tuint64_t ers_flags;\n"
+     "\t\t\t} __attribute__((packed)) reason = { 2 /* OS_REASON_SIGNAL */, (uint64_t) bsd_signal, 0 };\n"
+     "\t\t\tcrash_kc_item(buf, cap, &used, 0x1001 /* EXIT_REASON_SNAPSHOT */, &reason, sizeof(reason));\n",
+     "0x1001 /* EXIT_REASON_SNAPSHOT */")
+
 edit(DS + "/scripts/generate-rpc-wrappers.py",
      "\t\t('signum', 'int32_t'),\n\t], [\n\t\t('result', 'int32_t'),\n\t]),\n]\n",
      "\t\t('signum', 'int32_t'),\n\t], [\n\t\t('result', 'int32_t'),\n\t]),\n\n"
@@ -519,6 +528,14 @@ void DarlingServer::Call::ThreadSuspended::processCall() {
 """, "void DarlingServer::Call::CrashNotify::processCall() {")
 for inc in ("#include <fstream>\n", "#include <sstream>\n", "#include <algorithm>\n", "#include <iterator>\n"):
     edit(CC, "#include <map>\n", "#include <map>\n" + inc, inc)
+
+# the path the process sees (the server keeps the host's: measured, the report said "/root/*/crasher")
+edit(CC, "\t\tstd::string path = process->executablePath();\n",
+     "\t\tstd::string path = process->executablePath();\n"
+     "\t\tstd::string vchroot = process->vchrootPath(); // (as the process sees it: inside its root)\n"
+     "\t\tif (!vchroot.empty() && path.size() > vchroot.size() && path.compare(0, vchroot.size(), vchroot) == 0 && path[vchroot.size()] == '/')\n"
+     "\t\t\tpath = path.substr(vchroot.size());\n",
+     "std::string vchroot = process->vchrootPath(); // (as the process sees it")
 
 # the emulation: a crash signal's default action is preceded by the call
 SX = D + "/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c"
