@@ -856,4 +856,20 @@ edit(TC, "\tif (--xthread->suspend_count == 0 && thread->parked_suspended) {\n\t
      "\t\tdtape_hooks->thread_resume(thread->context);\n",
      "a dying thread's park was ended by its death")
 
+# thread_terminate(): its hook ends only darlingserver's own kernel threads, and threw for a process's thread, which
+# ended darlingserver ("terminate() called on non-kernel thread", measured with crash reports on: the reporter ends
+# the threads of the process it has reported). A process's thread isn't ended here: for one held for its crash report,
+# which dies next anyway, that is a success; otherwise KERN_NOT_SUPPORTED. Either is said in the server's log.
+edit(TC, "kern_return_t thread_terminate(thread_t xthread) {\n\tdtape_thread_t* thread = dtape_thread_for_xnu_thread(xthread);\n"
+     "\tdtape_hooks->thread_terminate(thread->context);\n\treturn KERN_SUCCESS;\n};\n",
+     "kern_return_t thread_terminate(thread_t xthread) {\n\tdtape_thread_t* thread = dtape_thread_for_xnu_thread(xthread);\n"
+     "\tif (xthread->task != kernel_task) {\n"
+     "\t\t// (juicebox: crash reports; patch-crash.py) the hook ends kernel threads only, and threw for this one\n"
+     "\t\tbool held = thread->crash_deadline != 0;\n"
+     "\t\tdtape_log_error(\"thread_terminate of thread %llu of pid %d: %s\", (unsigned long long) xthread->thread_id,\n"
+     "\t\t\tdtape_task_for_thread(thread)->saved_pid, held ? \"held for its crash report, it dies next\" : \"not supported\");\n"
+     "\t\treturn held ? KERN_SUCCESS : KERN_NOT_SUPPORTED;\n\t}\n"
+     "\tdtape_hooks->thread_terminate(thread->context);\n\treturn KERN_SUCCESS;\n};\n",
+     "the hook ends kernel threads only, and threw for this one")
+
 print("patch-crash.py: applied")
