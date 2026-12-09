@@ -4,9 +4,11 @@
 # RELAY_RECORD or tee.py's), each distinct pipeline compiled once by the command for one device, and its answer kept.
 #
 #   m2v_coverage.py <metal2vulkan command> <profile.json> <tables> <out dir> <record>...
-#     <tables>: Metal's enumerations as metal2vulkan names them, lines of `<enum> <name> <raw value>`, from its tree:
-#       grep -E '^\s+\w+ = "MTL\w+" \{|^\s+\w+ = [0-9]+, "MTL\w+";' crates/metal2vulkan/src/metal/generated.rs |
-#         awk '/= "MTL/ {t=$1; next} {gsub(/[,;"]/,""); print t, $1, $3}'
+#     <tables>: Metal's enumerations, lines of `<enum> <metal2vulkan's name> <raw value> <Metal's name>`, from its tree:
+#       grep -hE '^\s+\w+ = "MTL\w+" \{|^\s+\w+ = [0-9]+, "MTL\w+";' crates/metal2vulkan/src/metal/generated.rs \
+#         crates/metal2vulkan-air/src/metal/generated.rs | awk '/= "MTL/ {t=$1; next} {gsub(/[,;"]/,""); print t, $1, $3, $4}'
+# A render pipeline whose fragment function is in another library than its vertex function (Core Animation's are,
+# a library a function) is counted apart: the command compiles from one library.
 #
 # <out dir>/coverage.txt: one line per pipeline (compiled, FALLBACK with the feature it names, or failed with the
 # first line of why) and a count by answer at the end. The libraries are Apple's: the out dir stays in the lease.
@@ -42,11 +44,16 @@ def messages(path):
 
 
 def load_tables(path):
-    tables = collections.defaultdict(dict)
+    tables, metal = collections.defaultdict(dict), collections.defaultdict(dict)
     for line in open(path):
-        kind, name, raw = line.split()
+        kind, name, raw, metal_name = line.split()
         tables[kind].setdefault(int(raw), name)
-    return tables
+        metal[kind].setdefault(int(raw), metal_name)
+    return tables, metal
+
+
+def pixel_format(metal, raw):
+    return metal["PixelFormat"].get(raw, "MTLPixelFormat%d" % raw)[len("MTLPixelFormat"):]
 
 
 # a constant's value as the command takes it: components of the type metal2vulkan names, comma-separated
@@ -71,7 +78,7 @@ def constant_text(type_name, value):
 def main():
     command, profile, tables_path, out = sys.argv[1:5]
     records = sys.argv[5:]
-    tables = load_tables(tables_path)
+    tables, metal = load_tables(tables_path)
     os.makedirs(out, exist_ok=True)
     libraries, functions, pipelines = {}, {}, collections.OrderedDict()
     for record in records:
@@ -112,20 +119,21 @@ def main():
                     continue
                 args += ["--function", v[1]] + [a for c in v[2] for a in ("--constant", c)]
                 names.append(v[1])
+                if fr and fr[0] != v[0]:
+                    pipelines.setdefault((v[0], ("two libraries", v[1], fr[1])), "render %s + %s" % (v[1], fr[1]))
+                    continue
                 if fr:
-                    if fr[0] != v[0]:
-                        names.append(fr[1] + " (another library)")
                     args += ["--fragment", fr[1]] + [a for c in fr[2] for a in ("--constant", c)]
                     names.append(fr[1])
                 for i in range(8):
                     fields = r.take("IIIIIIIIII")
                     if fields[0]:
-                        args += ["--color-format", "%d:%s" % (i, tables["PixelFormat"].get(fields[0], str(fields[0])))]
+                        args += ["--color-format", "%d:%s" % (i, pixel_format(metal, fields[0]))]
                 depth, stencil, samples, _, _, raster, _ = r.take("IIIIIII")
                 if depth:
-                    args += ["--depth-format", tables["PixelFormat"].get(depth, str(depth))]
+                    args += ["--depth-format", pixel_format(metal, depth)]
                 if stencil:
-                    args += ["--stencil-format", tables["PixelFormat"].get(stencil, str(stencil))]
+                    args += ["--stencil-format", pixel_format(metal, stencil)]
                 if samples > 1:
                     args += ["--raster-samples", str(samples)]
                 has_descriptor, layouts, attributes = r.take("III")
@@ -153,6 +161,8 @@ def main():
             args[i + 1] = path
         if library is None:
             answer = "failed: no library"
+        elif args and args[0] == "two libraries":
+            answer = "two libraries: not compiled"
         else:
             run = subprocess.run([command, library, os.path.join(out, "p%d.spv" % n), "--profile", profile] + args,
                                  capture_output=True, text=True, timeout=300)
