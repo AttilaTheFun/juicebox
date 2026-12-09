@@ -273,6 +273,24 @@ int dtape_thread_crash_notify(dtape_thread_t* thread, int bsd_signal, const dtap
 	clock_interval_to_deadline(timeout_seconds, NSEC_PER_SEC, &deadline);
 	thread_call_enter1_delayed(timer, (thread_call_param_t) &timed_out, deadline);
 
+	// the process's other threads held, as a corpse's are, each with its registers as it stopped (thread_suspend
+	// waits for that): the reporter unwinds every thread, and from a running thread's stale registers its unwinder
+	// went round for minutes (measured). They aren't let go: the process dies next.
+	task_t xtask = xthread->task;
+	thread_t held[256];
+	int nheld = 0;
+	thread_t other;
+	task_lock(xtask);
+	queue_iterate(&xtask->threads, other, thread_t, task_threads) {
+		if (other != xthread && nheld < 256) {
+			thread_reference(other);
+			held[nheld++] = other;
+		}
+	}
+	task_unlock(xtask);
+	for (int i = 0; i < nheld && !timed_out; i++)
+		thread_suspend(held[i]);
+
 	int result = 0;
 	kern_return_t kr = exception_triage_thread(EXC_CRASH, code, EXCEPTION_CODE_MAX, xthread);
 	if (kr == KERN_SUCCESS) {
@@ -323,6 +341,8 @@ int dtape_thread_crash_notify(dtape_thread_t* thread, int bsd_signal, const dtap
 	}
 	thread_call_cancel_wait(timer);
 	thread_call_free(timer);
+	for (int i = 0; i < nheld; i++)
+		thread_deallocate(held[i]);
 	if (timed_out)
 		result = 2;
 

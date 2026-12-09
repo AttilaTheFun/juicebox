@@ -65,3 +65,45 @@ The Darling side is in `patch-tracing.py` (run by `install.sh`), applehost's in 
   deprecated PT_ATTACH, and lldb does not use it.
 - **applehost's fault reporter** (`<root>/private/var/db/applehost-faults`) crashes on lldb's breakpoint trap while
   it reports it. Leave it off while debugging.
+
+## Crash reports (2026-12-09)
+
+A crash in CI is only useful with its report. On a Mac (Nimbus `xcode_27_2`) a program that crashes leaves
+`~/Library/Logs/DiagnosticReports/<name>-<date>.ips` within 2 s: Apple's ReportCrash writes it, with the exception,
+the crashed thread (by its queue, `com.apple.main-thread`) and its frames, symbolicated to file and line. In the
+container nothing was written. `tools/calls/crash-report.sh` (run by `runs/tracing.sh`, as tester) checks it.
+
+| `crash-report.sh` (crasher.c's bad pointer) | Mac | container before | container now |
+|---|---|---|---|
+| the program ends by SIGSEGV | right | right | right |
+| a report in DiagnosticReports | right, within 2 s | none | right |
+| exception `EXC_BAD_ACCESS ... at 0x10`, termination `Segmentation fault: 11` | right | | right |
+| the crashed thread's queue `com.apple.main-thread`, first frame `crash_here` at `crasher.c:13` | right | | right |
+
+How a Mac does it, and what the container lacked (all in `patch-crash.py`, run by `install.sh`, and `applehost.c`):
+
+1. **launchd gives every process the reporter's port** as its exception port for EXC_RESOURCE and
+   EXC_CORPSE_NOTIFY (measured on the Mac: mask 0x2800, behavior identity-protected with
+   MACH_EXCEPTION_BACKTRACE_PREFERRED), through posix_spawn's exception-port action. The emulation's posix_spawn
+   didn't do that action, and darlingserver refused the backtrace-preferred flag, which its XNU predates.
+2. **The kernel tells that port of a crash once the process is dead**, as a corpse: EXC_CRASH is offered first (no
+   one takes it on a Mac), then EXC_CORPSE_NOTIFY with the crash information (XNU's `populate_corpse_crashinfo`:
+   exception codes, PID, path, the exit reason...), which the reporter maps with `task_map_corpse_info` before it reads
+   the corpse's threads and memory. A Linux process can't be kept once dead, so here the corpse is the dying process,
+   held: the emulation's signal handler, about to let a crash signal (SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGABRT,
+   SIGFPE, SIGSYS, SIGQUIT, SIGEMT) take its default action, asks darlingserver first (a new call, `crash_notify`),
+   which does the above and answers when the reporter has, or when the time is up. Never for launchd.
+3. **What the reporter asks of the corpse** that darlingserver refused or answered wrong: `mach_port_kobject` (only
+   on debug kernels in its XNU), `ARM_THREAD_STATE` without its header (every register one along),
+   `ARM_EXCEPTION_STATE64` (far, esr) and `ARM_PAGEIN_STATE`, and CoreSymbolication's exception port
+   (EXCEPTION_STATE_IDENTITY_PROTECTED).
+4. **Thread names and queues.** A thread no one named showed Linux's name, `mldr`; the main thread's dispatch-queue
+   slot was the kernel side's pthread's, which is always empty. Now no name, and Apple's pthread's slot (applehost,
+   at bsdthread_register), so the report (and lldb) names the queue.
+
+**The switch:** `JUICEBOX_CRASH_REPORTS` in the boot's environment (`boot.sh` passes it on): `0` turns it off; a
+number is the seconds a crashing process waits for its reporter; unset, 20. Only crashing processes make the call.
+
+**Getting a report out of a lease:** the user's are in `<prefix>/Users/tester/Library/Logs/DiagnosticReports`, the
+root's in `<prefix>/Library/Logs/DiagnosticReports` (`<prefix>` is `/root/.macos-prefix`). A report is a JSON header
+line and a JSON body; `plutil -extract exception.type raw` in the container, or `python3` on the lease, reads it.
