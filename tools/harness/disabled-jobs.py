@@ -55,15 +55,14 @@ if remove:
         if os.path.exists(path):
             os.remove(path)
 else:
-    lines = ["# (written by tools/harness/disabled-jobs.py) jobs launchd starts though disabled, booted out at boot"]
+    lines = ["# (written by tools/harness/disabled-jobs.py) jobs launchd starts though disabled, booted out at boot: each tried",
+             "# every 5 s for 3 minutes until it is gone (a job is only there once something has asked for it, and a gui",
+             "# domain once its session is up), all at once"]
     for domain, label, _ in BOOTOUT:
-        if domain == "system":
-            lines.append('/bin/launchctl bootout system/%s; echo "bootout system/%s: $?"' % (label, label))
-    for domain in sorted({j[0] for j in BOOTOUT if j[0] != "system"}):
-        lines.append("i=0; while [ $i -lt 180 ] && ! /bin/launchctl print %s > /dev/null 2>&1; do sleep 1; i=$((i + 1)); done" % domain)
-        for dom, label, _ in BOOTOUT:
-            if dom == domain:
-                lines.append('/bin/launchctl bootout %s/%s; echo "bootout %s/%s: $? (after ${i} s)"' % (dom, label, dom, label))
+        target = "%s/%s" % (domain, label)
+        lines.append('( i=0; until /bin/launchctl bootout %s 2> /dev/null; do i=$((i + 5)); [ $i -ge 180 ] && break; sleep 5; done; '
+                     'echo "bootout %s: $( [ $i -ge 180 ] && echo not done || echo done after ${i} s)" ) &' % (target, target))
+    lines.append("wait")
     text = "\n".join(lines) + "\n"
     if not os.path.exists(script) or open(script).read() != text:
         with open(script, "w") as f:
