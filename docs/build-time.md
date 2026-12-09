@@ -60,7 +60,17 @@ built in seconds, and the other way round.
 
 With 1 and 2, a container build is the Mac VM's speed when it's new work and seconds when CI has built it.
 
+Decided (2026-12-09):
+1. Nimbus writes its server's read-only cache into tester's `~/.bazelrc` in leases of the juicebox image (as it does
+   for its Mac VMs' runner), reached over the container's network.
+2. Not the image's default: in Logan's CI the darwin-sandbox is the check for undeclared inputs. A named config
+   instead, `--config=nosandbox`, for interactive and agent builds.
+3. A disk cache in the lease, `--disk_cache=~/.cache/bazel-disk`.
+
+2 and 3 are in the image's system rc, `/etc/bazel.bazelrc` (`tools/harness/bazel.bazelrc`, put in the root by
+`setup.sh`). The regression's Visor build turns both caches off: there the build is the test.
+
 ## Found on the way
 
-- Bazel's JVM crashed once in about five builds: SIGSEGV in `Thread.start0` while making a thread, at a pc in Darling's
-  high region with the stack pointer off the thread's stack (the emulation's thread creation). To look into.
+- Bazel's JVM crashed once in about seventeen builds: SIGSEGV in `Thread.start0` while making a thread. Found and
+  fixed in #75: the emulation's table of TSD bases filled up over the server's life (`tools/threads/tsd-table.c`).
