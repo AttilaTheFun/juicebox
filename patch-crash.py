@@ -670,4 +670,31 @@ edit(TC, "\t\t\tcase ARM_EXCEPTION_STATE64:\n\t\t\t{\n\t\t\t\t// (juicebox: cras
      "\t\t\tcase ARM_EXCEPTION_STATE64:\n\t\t\t{\n\t\t\t\t// (juicebox: crash reports) the fault of the thread's signal frame",
      "no page-in fails here (XNU: the thread's t_pagein_error)")
 
+# 7. EXCEPTION_STATE_IDENTITY_PROTECTED (5, today's XNU), which CoreSymbolication asks for when ReportCrashService
+#    reads a crashed process (thread_set_exception_ports for EXC_BAD_ACCESS, behavior 0x80000005): this XNU refused
+#    it as KERN_INVALID_ARGUMENT ("failure while allocating exception port: (os/kern) invalid argument"), and the
+#    service went on a way that took minutes of a processor for a big process (measured: ten of them at once, each
+#    a minute or more, every other process slowed down). Set now, as XNU sets it; delivering it would need a
+#    message this XNU lacks (mach_exception_raise_state_identity_protected), so an exception that comes to such a
+#    handler goes on to the next one, as if none were there. (CoreSymbolication's own threads read other processes
+#    by system calls here, which do not fault.)
+ET = DS + "/duct-tape/xnu/osfmk/mach/exception_types.h"
+edit(ET, "#define EXCEPTION_IDENTITY_PROTECTED   4\n",
+     "#define EXCEPTION_IDENTITY_PROTECTED   4\n"
+     "// (juicebox: crash reports) as xnu://12377 osfmk/mach/exception_types.h (patch-crash.py)\n"
+     "#define EXCEPTION_STATE_IDENTITY_PROTECTED 5\n", "#define EXCEPTION_STATE_IDENTITY_PROTECTED 5")
+IT = DS + "/duct-tape/xnu/osfmk/kern/ipc_tt.c"
+s = open(IT).read()
+if "case EXCEPTION_STATE_IDENTITY_PROTECTED:" not in s:
+    old = "\t\tcase EXCEPTION_IDENTITY_PROTECTED: // xnu://10002.1.13\n"
+    assert s.count(old) == 4, "ipc_tt.c behaviors"
+    s = s.replace(old, old + "\t\tcase EXCEPTION_STATE_IDENTITY_PROTECTED: // (juicebox: crash reports; patch-crash.py)\n")
+    open(IT, "w").write(s)
+EX = DS + "/duct-tape/xnu/osfmk/kern/exception.c"
+edit(EX, "\tdefault:\n\t\tpanic(\"bad exception behavior!\");\n",
+     "\t// (juicebox: crash reports) set, not delivered: no message for it here (patch-crash.py)\n"
+     "\tcase EXCEPTION_STATE_IDENTITY_PROTECTED:\n\t\tkr = KERN_FAILURE;\n\t\tgoto out_release_right;\n\n"
+     "\tdefault:\n\t\tpanic(\"bad exception behavior!\");\n",
+     "set, not delivered: no message for it here")
+
 print("patch-crash.py: applied")
