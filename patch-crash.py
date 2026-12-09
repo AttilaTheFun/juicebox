@@ -857,12 +857,23 @@ edit(TC, "\tif (--xthread->suspend_count == 0 && thread->parked_suspended) {\n\t
      "a dying thread's park was ended by its death")
 
 # thread_terminate(): its hook ends only darlingserver's own kernel threads, and threw for a process's thread, which
-# ended darlingserver ("terminate() called on non-kernel thread", measured with crash reports on: the reporter ends
-# the threads of the process it has reported). A process's thread isn't ended here: for one held for its crash report,
-# which dies next anyway, that is a success; otherwise KERN_NOT_SUPPORTED. Either is said in the server's log.
+# ended darlingserver ("terminate() called on non-kernel thread", measured with crash reports on: CoreSymbolication's
+# thread in ReportCrashService ends itself so). A thread ending itself never returns, as on XNU: it waits in the call
+# until its process ends. Another process's thread isn't ended: for one held for its crash report, which dies next
+# anyway, that is a success; otherwise KERN_NOT_SUPPORTED. Either is said in the server's log.
 edit(TC, "kern_return_t thread_terminate(thread_t xthread) {\n\tdtape_thread_t* thread = dtape_thread_for_xnu_thread(xthread);\n"
      "\tdtape_hooks->thread_terminate(thread->context);\n\treturn KERN_SUCCESS;\n};\n",
      "kern_return_t thread_terminate(thread_t xthread) {\n\tdtape_thread_t* thread = dtape_thread_for_xnu_thread(xthread);\n"
+     "\tif (xthread->task != kernel_task && xthread == current_thread()) {\n"
+     "\t\t// (juicebox: crash reports; patch-crash.py) a thread ending itself: XNU's call never returns, and the\n"
+     "\t\t// thread runs no more. Here it waits in this call until its process ends (an interrupt's handling goes on\n"
+     "\t\t// meanwhile, as for any long wait); the Linux thread can only be ended from inside itself.\n"
+     "\t\tdtape_log_debug(\"thread_terminate of the calling thread %llu: it waits for its process's end\",\n"
+     "\t\t\t(unsigned long long) xthread->thread_id);\n"
+     "\t\twhile (!thread->suspension_dying) {\n"
+     "\t\t\tassert_wait((event_t) &thread->suspension_dying, THREAD_INTERRUPTIBLE);\n"
+     "\t\t\tthread_block(THREAD_CONTINUE_NULL);\n\t\t}\n"
+     "\t\treturn KERN_TERMINATED;\n\t}\n"
      "\tif (xthread->task != kernel_task) {\n"
      "\t\t// (juicebox: crash reports; patch-crash.py) the hook ends kernel threads only, and threw for this one\n"
      "\t\tbool held = thread->crash_deadline != 0;\n"
