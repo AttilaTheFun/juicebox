@@ -3607,7 +3607,8 @@ __attribute__((used, noinline)) static void serve(struct linux_mcontext* mc, voi
 	// a stub's call that dscbake's shared code made as the trap (svc #0x80; br x17, x17 the stub's return): it goes
 	// on where br x17 would take it, so that the call's registers are the stub's, as on a Mac (a debugger's frame 0
 	// in libsystem_kernel, not in the shared code). A restart (pc - 4) then makes it again from the stub's own site.
-	if (uc && ((const uint32_t*) mc->pc)[0] == 0xd61f0220 /* br x17 */ && ((const uint32_t*) mc->pc)[-1] == 0xd4001001 /* svc #0x80 */)
+	// (the word after the svc is read only when it is on the svc's own page: the next one may not be readable)
+	if (uc && (mc->pc & 0xfff) != 0 && ((const uint32_t*) mc->pc)[-1] == 0xd4001001 /* svc #0x80 */ && ((const uint32_t*) mc->pc)[0] == 0xd61f0220 /* br x17 */)
 		mc->pc = mc->x[17];
 	int probe = -1;
 	for (int i = 0; i < 4; i++)

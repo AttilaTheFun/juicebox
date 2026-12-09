@@ -323,8 +323,11 @@ edit(w,
      "\t\tint32_t stop_signal = 0;\n"
      "\t\tif (dserver_rpc_ptrace_stop(ret, 3, 0, &stop_signal) >= 0 && stop_signal > 0)\n"
      "\t\t\t*status = (signum_bsd_to_linux(stop_signal) << 8) | 0x7f;\n"
-     "\t\telse if (!untraced)\n\t\t{\n"
-     "\t\t\tif (options & BSD_WNOHANG)\n\t\t\t\treturn 0;\n\t\t\tgoto restart;\n\t\t}\n\t}\n")
+     "\t\telse if (!untraced)\n"
+     "\t\t\t// (Linux reports a stop once: the next wait has the child's exit, say, which a stop of a child spawned to\n"
+     "\t\t\t// start suspended came before; answering 0 to a WNOHANG wait there told launchd a child that had ended\n"
+     "\t\t\t// had not)\n"
+     "\t\t\tgoto restart;\n\t}\n")
 edit(w,
      "#include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>\n",
      "#include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>\n\n#include <darlingserver/rpc.h>\n")
