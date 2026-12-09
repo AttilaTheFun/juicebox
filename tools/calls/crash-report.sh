@@ -1,6 +1,6 @@
 # A crash's report (ReportCrash's .ips in ~/Library/Logs/DiagnosticReports), each part right or WRONG, and the exit
 # status the number of WRONG ones: crasher.c's bad pointer, as the user whose reports these are.
-#   bash crash-report.sh      (as tester; patch-crash.py, docs/tracing.md "Crash reports")
+#   bash crash-report.sh      (as tester, with crash reports on: runs/crash-report.sh; docs/tracing.md "Crash reports")
 # On a Mac (a Nimbus xcode_27_2 VM, macOS 27.0.1; 2026-12-09): the report within 2 s, and
 #   exception: EXC_BAD_ACCESS KERN_INVALID_ADDRESS at 0x0000000000000010 | termination: Segmentation fault: 11
 #   faulting thread: queue com.apple.main-thread | frame 0: crash_here crasher.c:13

@@ -67,7 +67,10 @@ The Darling side is in `patch-tracing.py` (run by `install.sh`), applehost's in 
 A crash in CI is only useful with its report. On a Mac (Nimbus `xcode_27_2`) a program that crashes leaves
 `~/Library/Logs/DiagnosticReports/<name>-<date>.ips` within 2 s: Apple's ReportCrash writes it, with the exception,
 the crashed thread (by its queue, `com.apple.main-thread`) and its frames, symbolicated to file and line. In the
-container nothing was written. `tools/calls/crash-report.sh` (run by `runs/tracing.sh`, as tester) checks it.
+container nothing was written. `tools/calls/crash-report.sh` checks it, on demand: `JUICEBOX_CRASH_REPORTS=20 bash
+tools/harness/boot-run.sh tools/harness/runs/crash-report.sh 400`. It is not in `regression.sh` while system jobs still
+crash-loop at boot (below): ReportCrash then throttles, and a run's report may not come. It goes back in once it
+passes reliably.
 
 | `crash-report.sh` (crasher.c's bad pointer) | Mac | container before | container now |
 |---|---|---|---|
@@ -99,7 +102,7 @@ How a Mac does it, and what the container lacked (all in `patch-crash.py`, run b
 
 **The switch, off by default:** `JUICEBOX_CRASH_REPORTS` in the boot's environment (`boot.sh` passes it on): a
 number is the seconds a crashing process waits for its reporter (20 is a good one); unset or `0`, off, as before.
-Only crashing processes make the call. `regression.sh` runs the tracing checks with it on.
+Only crashing processes make the call.
 
 **Why off: the boot's own crashes.** In its first minute a boot has system jobs that crash, and always did, silently:
 cryptexd four times (libimage4 panics in `_darwin_el0_init`), geod again and again (GeoServices can't add its config
@@ -121,3 +124,25 @@ line and a JSON body; `plutil -extract exception.type raw` in the container, or 
 **Not yet:** the report's `cpuType` reads `00000000` (a Mac's: `ARM-64`; `sysctl.proc_cputype` and
 `PROC_PIDARCHINFO` answer right in the container, so it comes from somewhere else). A simulator app's crash is not
 measured yet.
+
+## Jobs disabled in juicebox
+
+Some system jobs crash again and again in the container, which costs processor time and, with crash reports on, makes
+ReportCrash throttle. darlingserver says each one (`crash loop: <name> crashed 3 times within a minute`, reports on or
+off) and `boot-run.sh` prints it as a WARNING after the boot. `tools/harness/disabled-jobs.py`, run by `boot.sh` at
+every boot, keeps the ones it can off with launchd's own overrides (`<prefix>/private/var/db/com.apple.xpc.launchd/
+disabled.plist` and `disabled.501.plist`, as `launchctl disable` writes them; `launchctl print-disabled system` shows
+them; `--remove` takes them out). Each line there has its job's symptom; once the fault behind it is fixed, the line
+goes.
+
+| job | symptom (local/juicebox:2, 2026-12-09) | kept off? |
+|---|---|---|
+| `com.apple.security.cryptexd` (system) | libimage4 panics in `_darwin_el0_init` (SIGTRAP), every 10 s | yes, by the override |
+| `com.apple.privatecloudcomputed` (gui/501) | SIGTRAP soon after it starts, again and again | yes, by the override |
+| `com.apple.mobileactivationd` (system) | SIGTRAP after "libMobileGestalt: invalid product id '(null)'" and "cannot find io registry entry for IOPMUPrimary", every 10 s | no: launchd here starts it on demand though disabled; `launchctl bootout` early in the boot stops it (next) |
+| `com.apple.rtcreportingd` (system) | SIGTRAP, again and again | no; `launchctl bootout` early in the boot stops it (next) |
+| `com.apple.avconferenced` (gui/501) | SIGSEGV soon after it starts, again and again | no: started on demand though disabled; its gui domain is not up for a bootout at +5 s |
+| geod (GeoServices' XPC service) | SIGTRAP in a `dispatch_once` after "Could not add listener for GEOUseProductionURLs: GEOConfig.Server.Error", every few seconds early in the boot | no: no job of its own starts it |
+
+Next: a boot-time bootout for the jobs launchd starts anyway, then the faults themselves (mobileactivationd,
+cryptexd's libimage4, geod, CleanupPreparePathService and the rest), each its own item.

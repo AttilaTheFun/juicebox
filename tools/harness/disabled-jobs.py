@@ -7,17 +7,12 @@
 #   disabled-jobs.py <prefix> [--remove]       (boot.sh runs it at every boot)
 import os, plistlib, sys
 
-# (domain, label, symptom: what it does in the container, measured on local/juicebox:2, 2026-12-09)
+# (domain, label, symptom: what it does in the container, measured on local/juicebox:2, 2026-12-09). Only jobs the
+# override keeps off: launchd here still starts some disabled jobs when their service is asked for (mobileactivationd,
+# avconferenced; and geod is an XPC service, which no job of its own starts): docs/tracing.md lists those.
 JOBS = [
     ("system", "com.apple.security.cryptexd",
      "cryptexd: libimage4 panics in _darwin_el0_init (SIGTRAP), again every 10 s"),
-    ("system", "com.apple.mobileactivationd",
-     "mobileactivationd: SIGTRAP after \"libMobileGestalt: invalid product id '(null)'\" and \"cannot find io registry "
-     "entry for IOPMUPrimary\", again every 10 s"),
-    ("gui/501", "com.apple.geodMachServiceBridge",
-     "geod: SIGTRAP in a dispatch_once of GeoServices after \"Could not add listener for GEOUseProductionURLs: "
-     "GEOConfig.Server.Error\", again every few seconds"),
-    ("gui/501", "com.apple.avconferenced", "avconferenced: SIGSEGV soon after it starts, again and again"),
     ("gui/501", "com.apple.privatecloudcomputed", "privatecloudcomputed: SIGTRAP soon after it starts, again and again"),
 ]
 
