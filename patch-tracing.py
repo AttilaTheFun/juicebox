@@ -17,7 +17,8 @@ root = EMU
 def edit(rel, old, new, count=1):
     p = root + "/" + rel
     s = open(p).read()
-    if new in s:
+    # (applied already: the new text is there; for a deletion, the old text is gone)
+    if (new and new in s) or (not new and old not in s):
         return
     if s.count(old) != count:
         sys.exit(f"patch-tracing.py: {p}: expected {count} of {old[:60]!r}, found {s.count(old)}")
@@ -54,7 +55,11 @@ edit(c,
 edit(c,
      "\tint sig_code = info ? info->si_code : 0;\n",
      "\tint sig_code = info ? info->si_code : 0;\n"
-     "\tif (tracer_stop)\n\t\tsig_code = 0; // SI_USER, not the SI_QUEUE it came with\n")
+     "\tif (tracer_stop)\n\t\tsig_code = 0; // SI_USER, not the SI_QUEUE it came with\n"
+     "\t// a stand-in for a process that was stopped (spawned suspended, say): the attach had to let it go to take the\n"
+     "\t// stop, so its task is suspended now, and it stays held after the debugger's answer until a task_resume\n"
+     "\tif (tracer_stop && info != NULL && info->si_value == 1)\n\t{\n"
+     "\t\tint32_t unused;\n\t\tdserver_rpc_ptrace_stop(0, 4, 0, &unused);\n\t}\n")
 
 p = "src/xnu_syscall/bsd/impl/misc/ptrace.c"
 edit(p,
@@ -92,6 +97,19 @@ edit(p,
      "\t// the command name may contain anything, so look after the last ')'\n"
      "\tchar* p = buf + n;\n\twhile (p > buf && *p != ')')\n\t\tp--;\n"
      "\treturn (*p == ')' && p[1] == ' ') ? p[2] : 0;\n}\n\n"
+     "// A process's parent (the fourth field of /proc/<pid>/stat), or -1\n"
+     "static int proc_ppid(int pid)\n{\n"
+     "\tchar path[32] = \"/proc/\";\n\tint len = 6;\n\tchar digits[12];\n\tint nd = 0;\n"
+     "\tfor (unsigned v = (unsigned) pid; v != 0; v /= 10)\n\t\tdigits[nd++] = '0' + (v % 10);\n"
+     "\twhile (nd > 0)\n\t\tpath[len++] = digits[--nd];\n"
+     "\tconst char suffix[] = \"/stat\";\n\tfor (int i = 0; i < (int) sizeof(suffix); i++)\n\t\tpath[len++] = suffix[i];\n\n"
+     "\tint fd = sys_open_nocancel(path, BSD_O_RDONLY, 0);\n\tif (fd < 0)\n\t\treturn -1;\n"
+     "\tchar buf[512];\n\tint n = sys_read_nocancel(fd, buf, sizeof(buf) - 1);\n\tclose_internal(fd);\n"
+     "\tif (n <= 0)\n\t\treturn -1;\n\tbuf[n] = '\\0';\n"
+     "\tchar* p = buf + n;\n\twhile (p > buf && *p != ')')\n\t\tp--;\n"
+     "\tif (*p != ')' || p[1] != ' ' || p[2] == '\\0' || p[3] != ' ')\n\t\treturn -1;\n"
+     "\tint ppid = 0;\n\tfor (p += 4; *p >= '0' && *p <= '9'; p++)\n\t\tppid = ppid * 10 + (*p - '0');\n"
+     "\treturn ppid;\n}\n\n"
      "long ptrace_wait_tracee(int pid, int* linux_status, int nohang)\n")
 edit(p,
      "\t\t\ttracee_add(pid);\n\t\t\tsys_kill(pid, SIGSTOP, 1);\n\n"
@@ -105,11 +123,20 @@ edit(p,
      "\t\t\t\t__simple_abort();\n\t\t\t}\n\t\t\tret = errno_linux_to_bsd(-ret);\n\n"
      "\t\t\t// the stop XNU sends with PT_ATTACHEXC; a real SIGSTOP would stop the process without telling anyone\n"
      "\t\t\tif (catches_signal(pid, SIGNAL_SIGEXC_STOP))\n\t\t\t{\n"
-     "\t\t\t\tLINUX_SYSCALL(__NR_kill, pid, SIGNAL_SIGEXC_STOP);\n"
      "\t\t\t\t// a process that was spawned suspended (or stopped) waits in a real Linux stop, where it would never\n"
-     "\t\t\t\t// take the signal: let it go on, and the kernel runs the signal's handler before any of its own code,\n"
-     "\t\t\t\t// which holds it there as the debugger's stop\n"
-     "\t\t\t\tif (proc_state(pid) == 'T')\n\t\t\t\t\tsys_kill(pid, SIGCONT, 1);\n"
+     "\t\t\t\t// take the signal. It is let go to take it (the kernel runs the handler before any of its own code), and\n"
+     "\t\t\t\t// the stop says so (si_value 1): the process suspends its own task before it reports the stop, so it\n"
+     "\t\t\t\t// stays held, as XNU keeps a suspended task's suspend count, until a task_resume lets it go\n"
+     "\t\t\t\tbool stopped = proc_state(pid) == 'T';\n"
+     "\t\t\t\tstruct linux_siginfo info;\n"
+     "\t\t\t\t__builtin_memset(&info, 0, sizeof(info));\n"
+     "\t\t\t\tinfo.si_signo = SIGNAL_SIGEXC_STOP;\n"
+     "\t\t\t\tinfo.si_code = -1; // SI_QUEUE\n"
+     "\t\t\t\tinfo.si_pid = LINUX_SYSCALL0(__NR_getpid);\n"
+     "\t\t\t\tinfo.si_uid = LINUX_SYSCALL0(__NR_getuid);\n"
+     "\t\t\t\tinfo.si_value = stopped;\n"
+     "\t\t\t\tLINUX_SYSCALL(__NR_rt_sigqueueinfo, pid, SIGNAL_SIGEXC_STOP, &info);\n"
+     "\t\t\t\tif (stopped)\n\t\t\t\t\tsys_kill(pid, SIGCONT, 1);\n"
      "\t\t\t}\n"
      "\t\t\telse\n\t\t\t\tsys_kill(pid, SIGSTOP, 1);\n")
 # A breakpoint's exception names where it is: on arm64 XNU reports a brk as EXC_BREAKPOINT (EXC_ARM_BREAKPOINT, its PC),
@@ -131,7 +158,8 @@ edit(c,
 # its next pthread_testcancel(). A receive through the shared queue waits on a futex in the thread, out of the
 # server's reach, so it waited on, and debugserver's detach, which cancels and joins its exception thread (a
 # pthread_testcancel() and a mach_msg(MACH_RCV_INTERRUPT) in a loop), hung: lldb said "Detach failed". Such a wait is
-# an abortable one now: each mark ends one, as thread_abort_safely() does, and a receive that comes after waits.
+# an abortable one now: the mark ends the wait under way, as thread_abort_safely() does; one that begins after the
+# mark waits (a Mac does the same: tools/calls/cancel-msg.c).
 h = "include/xnu_syscall/bsd/impl/bsdthread/pthread_canceled.h"
 edit(h,
      "#define PTHREAD_CANCEL_DISABLED_BYTE 2\n",
@@ -142,9 +170,9 @@ edit(h,
      "long pthread_cancelable_syscall_restart(long a1, long a2, long a3, long a4, long a5, long a6, int nr);\n",
      "long pthread_cancelable_syscall_restart(long a1, long a2, long a3, long a4, long a5, long a6, int nr);\n\n"
      "// makes a Linux syscall that blocks in a wait XNU's thread_abort_safely() ends (a mach_msg receive): the thread's\n"
-     "// mark for cancellation ends one such wait, whether it comes before or while the syscall blocks, as\n"
-     "// PTHREAD_SYSCALL_ABORTED; the waits after it block, as in XNU, until the thread acts on the cancel. Otherwise the\n"
-     "// syscall's own result (-LINUX_EINTR for any other signal)\n"
+     "// mark for cancellation, coming while the syscall blocks, ends it as PTHREAD_SYSCALL_ABORTED; a wait that begins\n"
+     "// after the mark blocks, as on a Mac, until the thread acts on the cancel. Otherwise the syscall's own result\n"
+     "// (-LINUX_EINTR for any other signal)\n"
      "#define PTHREAD_SYSCALL_ABORTED (-0x7fff)\n"
      "long pthread_abortable_syscall(long a1, long a2, long a3, long a4, long a5, long a6, int nr);\n")
 pc = "src/xnu_syscall/bsd/impl/bsdthread/pthread_canceled.c"
@@ -154,12 +182,12 @@ edit(pc,
      "\tvolatile uint8_t* slot = cancel_slot();\n\n"
      "\tif (slot == NULL || __atomic_load_n(&slot[PTHREAD_CANCEL_ABORTED_BYTE], __ATOMIC_RELAXED) != 0)\n"
      "\t\treturn linux_syscall(a1, a2, a3, a4, a5, a6, nr);\n\n"
-     "\tif (__atomic_load_n(&slot[CANCEL_MARKED_BYTE], __ATOMIC_RELAXED) != 0)\n\t{\n"
-     "\t\t// marked before the wait: the abort that came with the mark ends this one, unless cancellation is disabled\n"
-     "\t\tif (dserver_rpc_pthread_testcancel() != 0)\n\t\t\treturn linux_syscall(a1, a2, a3, a4, a5, a6, nr);\n"
-     "\t\t__atomic_store_n(&slot[PTHREAD_CANCEL_ABORTED_BYTE], 1, __ATOMIC_RELAXED);\n"
-     "\t\treturn PTHREAD_SYSCALL_ABORTED;\n\t}\n\n"
-     "\t// as in pthread_cancelable_syscall(): either we see the mark, or darlingserver sees us waiting and interrupts us\n"
+     "\t// marked before the wait: the abort came with the mark, and this wait goes on (as on a Mac:\n"
+     "\t// tools/calls/cancel-msg.c), until the thread acts on the cancel at a cancellation point\n"
+     "\tif (__atomic_load_n(&slot[CANCEL_MARKED_BYTE], __ATOMIC_RELAXED) != 0)\n"
+     "\t\treturn linux_syscall(a1, a2, a3, a4, a5, a6, nr);\n\n"
+     "\t// waiting: darlingserver, when it marks the thread, sees it here and interrupts the wait; a mark that comes\n"
+     "\t// between the check above and the wait itself is seen by the cancelable syscall's window (a wait it ends)\n"
      "\tuint8_t was_waiting = __atomic_load_n(&slot[CANCEL_WAITING_BYTE], __ATOMIC_RELAXED);\n"
      "\t__atomic_store_n(&slot[CANCEL_WAITING_BYTE], 1, __ATOMIC_RELAXED);\n"
      "\t__atomic_thread_fence(__ATOMIC_SEQ_CST);\n\n"
@@ -275,6 +303,15 @@ edit(p,
 edit(p,
      "\t\t\t//return ret;\n\t\t\tcmd = \"PT_PTRACE_ME\"; break;\n",
      "\t\t\tptrace_traced_hint = true;\n\t\t\t//return ret;\n\t\t\tcmd = \"PT_PTRACE_ME\"; break;\n")
+# PT_ATTACH (the signal way, not PT_ATTACHEXC) by a process that is not the target's parent is refused (ENOTSUP): its
+# tracer's wait would get ECHILD (Linux reports a stop to the parent only, and ptrace_wait_tracee reports exits), so
+# a tracee that stopped for it stayed stopped for ever. A parent's attach works (its wait sees the stops).
+edit(p,
+     "\t\tcase XNU_PT_ATTACH:\n\t\t{\n\t\t\tret = dserver_rpc_set_tracer(pid, getpid());\n",
+     "\t\tcase XNU_PT_ATTACH:\n\t\t{\n"
+     "\t\t\t// (juicebox) only by the target's parent: another tracer's wait could not see the stops (ENOTSUP until it can)\n"
+     "\t\t\tif (proc_ppid(pid) != getpid())\n\t\t\t{\n\t\t\t\tret = -ENOTSUP;\n\t\t\t\tcmd = \"PT_ATTACH\";\n\t\t\t\tbreak;\n\t\t\t}\n"
+     "\t\t\tret = dserver_rpc_set_tracer(pid, getpid());\n")
 edit(p,
      "\t\tcase XNU_PT_CONTINUE:\n\t\t{\n\t\t\tret = sys_kill(pid, SIGCONT, 1);\n",
      "\t\tcase XNU_PT_CONTINUE:\n\t\t{\n"
@@ -297,9 +334,13 @@ edit(s,
      "\t\tint32_t stop = 0;\n"
      "\t\tif (dserver_rpc_ptrace_stop(0, 0, bsd_signum, &stop) >= 0 && stop)\n\t\t{\n"
      "\t\t\tptrace_traced_hint = true;\n"
-     "\t\t\tLINUX_SYSCALL(__NR_kill, LINUX_SYSCALL0(__NR_getpid), LINUX_SIGSTOP); // the tracer's wait sees it\n"
      "\t\t\tint32_t deliver = 0;\n"
-     "\t\t\tif (dserver_rpc_ptrace_stop(0, 1, 0, &deliver) < 0)\n\t\t\t\tdeliver = bsd_signum;\n"
+     "\t\t\t// each thread's stop is its own (two threads may stop at once): one whose stop was not the one the tracer\n"
+     "\t\t\t// continued stops again, and the tracer's next wait reports its signal\n"
+     "\t\t\tdo\n\t\t\t{\n"
+     "\t\t\t\tLINUX_SYSCALL(__NR_kill, LINUX_SYSCALL0(__NR_getpid), LINUX_SIGSTOP); // the tracer's wait sees it\n"
+     "\t\t\t\tif (dserver_rpc_ptrace_stop(0, 1, bsd_signum, &deliver) < 0)\n\t\t\t\t\tdeliver = bsd_signum;\n"
+     "\t\t\t}\n\t\t\twhile (deliver == -1);\n"
      "\t\t\tbsd_signum = deliver;\n"
      "\t\t\tif (!bsd_signum)\n\t\t\t{\n\t\t\t\tkern_printf(\"sigexc: the tracer dropped the signal\\n\");\n\t\t\t\tgoto out;\n\t\t\t}\n"
      "\t\t}\n\t\telse\n\t\t\tptrace_traced_hint = false;\n\t}\n\n"
@@ -319,7 +360,8 @@ edit(w,
      "\tlinux_options |= 2 /* WUNTRACED */;\n\nrestart:\n"
      "\tret = LINUX_SYSCALL_C(cancelable, __NR_wait4, pid, status, linux_options, rusage);\n"
      "\tif (ret > 0 && (*status & 0xff) == 0x7f && *status != 0xffff)\n\t{\n"
-     "\t\t// stopped: for its tracer (this process), with the signal it stopped for; or not ours to report\n"
+     "\t\t// stopped: a child this process traces is reported, with the signal it stopped for (SIGSTOP for a real stop:\n"
+     "\t\t// kill -STOP, job control, a spawn suspended), as XNU reports every stop to the tracer; another's, only if asked\n"
      "\t\tint32_t stop_signal = 0;\n"
      "\t\tif (dserver_rpc_ptrace_stop(ret, 3, 0, &stop_signal) >= 0 && stop_signal > 0)\n"
      "\t\t\t*status = (signum_bsd_to_linux(stop_signal) << 8) | 0x7f;\n"
@@ -353,30 +395,50 @@ edit("scripts/generate-rpc-wrappers.py",
 c = "src/call.cpp"
 edit(c,
      "void DarlingServer::Call::PtraceSigexc::processCall() {\n",
-     "// (juicebox) The signal stops of a process traced the signal way (PT_TRACE_ME, PT_ATTACH): the signal it stopped for,\n"
-     "// which its tracer's wait reports (Linux stops a process only with SIGSTOP), and the one the tracer continued it with.\n"
-     "// Not for a process in exception mode (PT_ATTACHEXC): its signals are Mach exceptions.\n"
+     "// (juicebox) The signal stops of a process traced the signal way (PT_TRACE_ME, or PT_ATTACH by its parent): for each\n"
+     "// thread that stopped, in order, the signal it stopped for, which the tracer's wait reports (Linux stops a process\n"
+     "// only with SIGSTOP), and the one the tracer continued it with, as XNU keeps each thread's signal. Not for a process\n"
+     "// in exception mode (PT_ATTACHEXC): its signals are Mach exceptions.\n"
      "namespace {\n"
-     "\tstruct PtraceStopState {\n\t\tint32_t stopSignal = 0;\n\t\tint32_t continueSignal = 0;\n\t\tbool continued = false;\n\t\tbool sigexc = false;\n\t};\n"
+     "\tstruct PtraceStopRecord {\n\t\tstd::weak_ptr<DarlingServer::Thread> thread;\n\t\tint32_t stopSignal = 0;\n"
+     "\t\tint32_t continueSignal = 0;\n\t\tbool continued = false;\n\t};\n"
+     "\tstruct PtraceStopState {\n\t\tstd::deque<PtraceStopRecord> stops;\n\t\tbool sigexc = false;\n\t};\n"
      "\tstd::mutex ptraceStopsLock;\n"
      "\tstd::map<std::weak_ptr<DarlingServer::Process>, PtraceStopState, std::owner_less<std::weak_ptr<DarlingServer::Process>>> ptraceStops;\n\n"
      "\t// (with ptraceStopsLock held) the state of a process, the entries of processes that are gone dropped\n"
      "\tPtraceStopState& ptraceStopState(const std::shared_ptr<DarlingServer::Process>& process) {\n"
      "\t\tfor (auto it = ptraceStops.begin(); it != ptraceStops.end(); ) {\n"
      "\t\t\tif (it->first.expired())\n\t\t\t\tit = ptraceStops.erase(it);\n\t\t\telse\n\t\t\t\t++it;\n\t\t}\n"
-     "\t\treturn ptraceStops[process];\n\t}\n"
+     "\t\tauto& state = ptraceStops[process];\n"
+     "\t\tfor (auto it = state.stops.begin(); it != state.stops.end(); ) {\n"
+     "\t\t\tif (it->thread.expired())\n\t\t\t\tit = state.stops.erase(it);\n\t\t\telse\n\t\t\t\t++it;\n\t\t}\n"
+     "\t\treturn state;\n\t}\n\n"
+     "\t// (with ptraceStopsLock held) the record of a thread's stop, or the end\n"
+     "\tstd::deque<PtraceStopRecord>::iterator ptraceStopOf(PtraceStopState& state, const std::shared_ptr<DarlingServer::Thread>& thread) {\n"
+     "\t\tfor (auto it = state.stops.begin(); it != state.stops.end(); ++it) {\n"
+     "\t\t\tif (it->thread.lock() == thread)\n\t\t\t\treturn it;\n\t\t}\n"
+     "\t\treturn state.stops.end();\n\t}\n\n"
+     "\t// (with ptraceStopsLock held) the first stop the tracer has not continued yet, or the end\n"
+     "\tstd::deque<PtraceStopRecord>::iterator ptraceStopPending(PtraceStopState& state) {\n"
+     "\t\tfor (auto it = state.stops.begin(); it != state.stops.end(); ++it) {\n"
+     "\t\t\tif (!it->continued)\n\t\t\t\treturn it;\n\t\t}\n"
+     "\t\treturn state.stops.end();\n\t}\n"
      "};\n\n"
      "void DarlingServer::Call::PtraceSigexc::processCall() {\n")
+edit(c, "#include <map>\n", "#include <map>\n#include <deque>\n")
 edit(c,
      "\t\t\tdtape_task_set_sigexc_enabled(process->_dtapeTask, _body.enabled);\n",
      "\t\t\tdtape_task_set_sigexc_enabled(process->_dtapeTask, _body.enabled);\n"
      "\t\t\t{\n\t\t\t\tstd::unique_lock lock(ptraceStopsLock);\n\t\t\t\tptraceStopState(process).sigexc = _body.enabled;\n\t\t\t}\n")
 edit(c,
      "void DarlingServer::Call::ThreadSuspended::processCall() {\n",
-     "// mode 0, the traced process: it is to stop for `signum` (result 1), unless it is not traced the signal way (0).\n"
-     "// mode 1, the traced process, as it goes on: the signal to deliver (the tracer's, from PT_CONTINUE; its own, if\n"
-     "//         something else continued it). mode 2, the tracer (PT_CONTINUE): `target` is to deliver `signum`.\n"
-     "// mode 3, the tracer (wait): the signal `target` stopped for, or 0.\n"
+     "// mode 0, a thread of the traced process: it is to stop for `signum` (result 1), unless it is not traced the signal\n"
+     "//         way (0). mode 1, that thread, as it goes on: the signal to deliver (the tracer's, from PT_CONTINUE), -1 if\n"
+     "//         another thread's stop was the one continued (it stops again), `signum` (its own) if it has no record.\n"
+     "// mode 2, the tracer (PT_CONTINUE): the first stop not continued yet goes on, to deliver `signum`.\n"
+     "// mode 3, the tracer (wait, for a child that is stopped): the signal of that first stop; SIGSTOP for a stop with no\n"
+     "//         record (a real one); 0 if the caller does not trace `target`.\n"
+     "// mode 4, the traced process: its task is suspended (a stopped process that the attach let go to take its stop).\n"
      "void DarlingServer::Call::PtraceStop::processCall() {\n"
      "\tint code = 0;\n\tint32_t result = 0;\n"
      "\tauto thread = _thread.lock();\n"
@@ -388,28 +450,59 @@ edit(c,
      "\tif (!self || !target) {\n\t\tcode = ESRCH;\n"
      "\t} else {\n"
      "\t\tauto tracer = target->tracerProcess();\n"
+     "\t\t// (outside the lock: suspending the task can suspend this microthread, and no native lock may be held then)\n"
+     "\t\tif (_body.mode == 4) {\n\t\t\tdtape_task_suspend_user(target->_dtapeTask);\n\t\t\t_sendReply(code, result);\n\t\t\treturn;\n\t\t}\n"
      "\t\tstd::unique_lock lock(ptraceStopsLock);\n"
      "\t\tauto& state = ptraceStopState(target);\n"
      "\t\tswitch (_body.mode) {\n"
      "\t\t\tcase 0:\n"
      "\t\t\t\tif (tracer && !state.sigexc) {\n"
-     "\t\t\t\t\tstate.stopSignal = _body.signum;\n\t\t\t\t\tstate.continueSignal = 0;\n\t\t\t\t\tstate.continued = false;\n\t\t\t\t\tresult = 1;\n\t\t\t\t}\n"
+     "\t\t\t\t\tauto it = ptraceStopOf(state, thread);\n"
+     "\t\t\t\t\tif (it == state.stops.end())\n\t\t\t\t\t\tit = state.stops.insert(state.stops.end(), PtraceStopRecord{});\n"
+     "\t\t\t\t\t*it = PtraceStopRecord{thread, _body.signum, 0, false};\n"
+     "\t\t\t\t\tresult = 1;\n\t\t\t\t}\n"
      "\t\t\t\tbreak;\n"
-     "\t\t\tcase 1:\n"
-     "\t\t\t\tresult = state.continued ? state.continueSignal : state.stopSignal;\n"
-     "\t\t\t\tstate.stopSignal = 0;\n\t\t\t\tstate.continueSignal = 0;\n\t\t\t\tstate.continued = false;\n"
-     "\t\t\t\tbreak;\n"
+     "\t\t\tcase 1: {\n"
+     "\t\t\t\tauto it = ptraceStopOf(state, thread);\n"
+     "\t\t\t\tif (it == state.stops.end()) {\n\t\t\t\t\tresult = _body.signum;\n"
+     "\t\t\t\t} else if (!it->continued) {\n\t\t\t\t\tresult = -1;\n"
+     "\t\t\t\t} else {\n\t\t\t\t\tresult = it->continueSignal;\n\t\t\t\t\tstate.stops.erase(it);\n\t\t\t\t}\n"
+     "\t\t\t\tbreak;\n\t\t\t}\n"
      "\t\t\tcase 2:\n"
-     "\t\t\t\tif (tracer != self) {\n\t\t\t\t\tcode = EPERM;\n\t\t\t\t} else {\n"
-     "\t\t\t\t\tstate.continueSignal = _body.signum;\n\t\t\t\t\tstate.continued = true;\n\t\t\t\t}\n"
+     "\t\t\t\tif (tracer != self) {\n\t\t\t\t\tcode = EPERM;\n"
+     "\t\t\t\t} else if (auto it = ptraceStopPending(state); it != state.stops.end()) {\n"
+     "\t\t\t\t\tit->continueSignal = _body.signum;\n\t\t\t\t\tit->continued = true;\n\t\t\t\t}\n"
      "\t\t\t\tbreak;\n"
      "\t\t\tcase 3:\n"
-     "\t\t\t\tif (tracer == self)\n\t\t\t\t\tresult = state.stopSignal;\n"
+     "\t\t\t\tif (tracer == self) {\n"
+     "\t\t\t\t\tauto it = ptraceStopPending(state);\n"
+     "\t\t\t\t\tresult = (it != state.stops.end()) ? it->stopSignal : 17; // (Darwin's SIGSTOP)\n\t\t\t\t}\n"
      "\t\t\t\tbreak;\n"
+
      "\t\t\tdefault:\n\t\t\t\tcode = EINVAL;\n"
      "\t\t}\n\t}\n\n"
      "\t_sendReply(code, result);\n};\n\n"
      "void DarlingServer::Call::ThreadSuspended::processCall() {\n")
 
+
+# duct-tape: a task's own suspension (the attach's stand-in stop of a stopped process, PtraceStop mode 4), and exception
+# mode kept across exec: the task exec makes had has_sigexc false, while the server's record said exception mode, so a
+# process that had asked for it (PT_SIGEXC) and was traced (PT_TRACE_ME) ended by its exec's SIGTRAP.
+edit("duct-tape/include/darlingserver/duct-tape.h",
+     "bool dtape_task_try_resume(dtape_task_t* task);\n",
+     "bool dtape_task_try_resume(dtape_task_t* task);\n"
+     "// (juicebox) suspends the task, as task_suspend() (its suspend count, for task_resume() to lift)\n"
+     "void dtape_task_suspend_user(dtape_task_t* task);\n"
+     "// (juicebox) the task exec makes takes its predecessor's exception mode\n"
+     "void dtape_task_copy_sigexc(dtape_task_t* task, dtape_task_t* from);\n")
+edit("duct-tape/src/task.c",
+     "bool dtape_task_try_resume(dtape_task_t* task) {\n",
+     "void dtape_task_suspend_user(dtape_task_t* task) {\n\ttask_suspend(&task->xnu_task);\n};\n\n"
+     "void dtape_task_copy_sigexc(dtape_task_t* task, dtape_task_t* from) {\n\ttask->has_sigexc = from->has_sigexc;\n};\n\n"
+     "bool dtape_task_try_resume(dtape_task_t* task) {\n")
+edit("src/process.cpp",
+     "\t\tauto newTask = dtape_task_create(oldTask, _nspid, this, static_cast<dserver_rpc_architecture_t>(newArchitecture));\n",
+     "\t\tauto newTask = dtape_task_create(oldTask, _nspid, this, static_cast<dserver_rpc_architecture_t>(newArchitecture));\n"
+     "\t\tdtape_task_copy_sigexc(newTask, oldTask); // (juicebox: exception mode lasts across exec, as XNU's P_LSIGEXC)\n")
 
 print("patch-tracing.py: applied")
