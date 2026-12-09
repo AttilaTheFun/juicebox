@@ -1,6 +1,7 @@
 # A time-boxed trial of metal2vulkan as the GPU's host (plan)
 
-Approved by Manager on 2026-12-08 after the JVM crash and the build-time doc; not started.
+Approved by Manager on 2026-12-08 after the JVM crash and the build-time doc. Run on 2026-12-09: **see Result at the end;
+the plan's premise turned out wrong (mtlvk already is metal2vulkan).**
 
 ## What it is, and why
 
@@ -35,3 +36,52 @@ documented way to start such a host, the way it starts mtlvk or `metalhost` toda
 
 The result is a table (coverage, pixel agreement, time) and a recommendation: switch, keep mtlvk, or use each where it's
 better.
+
+## Result (2026-12-09)
+
+**The premise was wrong: mtlvk already is metal2vulkan.** x86Sim's mtlvk serves our protocol (VKMTL) with
+`metal2vulkan-runtime`; its Cargo.toml takes `metal2vulkan` and `metal2vulkan-runtime` from `external/metal2vulkan`,
+x86Sim's public fork of steelbrain's, into which x86Sim merges upstream every few days. So there was no second
+translator to try: the question became whether a newer metal2vulkan than our pin draws closer to a Mac.
+
+| | metal2vulkan in mtlvk | as of |
+|---|---|---|
+| our pin (the image's x86Sim, agent-sim's pin) | x86Sim's merge of upstream `0c9db4976` | 2026-11-24 |
+| x86Sim's head (`462c0f7`) | x86Sim's merge of 1265 more upstream commits | 2026-12-07 |
+| upstream master | `ff9c913fa`, another ~650 commits on | 2026-12-08 |
+
+Licence: as it was. metal2vulkan reaches juicebox only through x86Sim's checkout, a separate component; nothing of it
+is vendored. `metalhost/tee.py` and `metalhost/m2v_coverage.py` run its command, never its source.
+
+**Coverage** (lease 9a95ac17, lavapipe; records of a screens run and a Visor build through `metalhost/tee.py`,
+`TEE_ONLY=15,16,17,19`; a whole record is ~3 GB a minute):
+- Functions (x86Sim's own `survey`, every function of the 830 distinct metallibs the two runs loaded): **829 of 830**
+  compiled with our pin and with x86Sim's head alike; the one left needs a pipeline input (tile attachments), not
+  a refusal.
+- Pipelines (upstream master's `metal2vulkan` command, each distinct pipeline as the run described it): of the
+  screens run's 609, the **194** whose two stages are in one library all compiled; 415 pair stages from two
+  libraries (Core Animation makes a library a function), which the command can't take. The Visor build: 184 of
+  184, and 188 over two libraries.
+
+So the translator already covers everything these runs use; a newer one can't add coverage here.
+
+**Agreement** (the three simulator screens against the Mac VM's references, `compare.py`, identical pixels):
+
+| | home | settings | safari |
+|---|---|---|---|
+| mtlvk on our pin (today's regressions) | 25.6-26.0% | 97.2% | 90.4% |
+| mtlvk on x86Sim's head | 26.3% | 97.4% | 90.4% |
+
+Within noise (home's mean difference, 13.5, is the dim Maps widget either way); no error in either mtlvk's log.
+A clean Visor build (actool's icons drawn by mtlvk, no cache) on x86Sim's head: exit 0 in 323 s (n=1), no error in
+mtlvk's log.
+
+**What a pin bump costs.** juicebox's two mtlvk patches don't apply to x86Sim's head: `mtlvk-vram-target-read` is
+upstream now (the same change), and `mtlvk-imageblock-size` collides: x86Sim gave command 23 to
+`C_CS_STAGE_IN_REGION`, the number our iokitd sends for the imageblock size. The trial renumbered it on the lease
+(stage-in region 24); a real bump needs the imageblock command agreed with x86Sim (upstreamed, at a number of
+theirs) and iokitd changed to match.
+
+**Recommendation: keep our pin for now; no switch to make.** Bump with x86Sim when there's a reason (a fix we
+need), after giving x86Sim the imageblock command so the protocol stops diverging. The open GPU work (the dim Maps
+widget, pixel agreement on the software path) is in what mtlvk is asked to draw, not in metal2vulkan's coverage.
