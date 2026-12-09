@@ -286,6 +286,12 @@ int dtape_thread_crash_notify(dtape_thread_t* thread, int bsd_signal, const dtap
 	thread->processing_signal = true;
 	dtape_mutex_unlock(&thread->suspension_mutex);
 	dtape_condvar_signal(&thread->suspension_condvar, SIZE_MAX);
+	// held, as a corpse's thread is stopped: a suspension asked for meanwhile (the reporter's sampler suspends every
+	// thread it reads, this one too) is counted, not sent as the signal that stops a running thread, which reached the
+	// thread in the middle of this call, a signal handler inside a signal handler
+	libsimple_lock_lock(&thread->suspension_gate);
+	xthread->suspend_count++;
+	libsimple_lock_unlock(&thread->suspension_gate);
 
 	struct crash_hold* hold = malloc(sizeof(*hold));
 	if (hold == NULL)
@@ -385,6 +391,9 @@ int dtape_thread_crash_notify(dtape_thread_t* thread, int bsd_signal, const dtap
 	thread_deallocate(hold->thread);
 	free(hold);
 
+	libsimple_lock_lock(&thread->suspension_gate);
+	xthread->suspend_count--;
+	libsimple_lock_unlock(&thread->suspension_gate);
 	dtape_mutex_lock(&thread->suspension_mutex);
 	thread->processing_signal = false;
 	dtape_mutex_unlock(&thread->suspension_mutex);
