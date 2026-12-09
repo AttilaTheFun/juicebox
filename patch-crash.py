@@ -121,4 +121,317 @@ edit(EXC_TYPES, "#define MACH_EXCEPTION_MASK             (MACH_EXCEPTION_CODES |
      "#define MACH_EXCEPTION_MASK             (MACH_EXCEPTION_CODES | MACH_EXCEPTION_ERRORS | \\\n"
      "                                         MACH_EXCEPTION_BACKTRACE_PREFERRED)\n",
      "juicebox: backtrace preferred")
+
+# 3. Corpses, as far as a crash report needs one: XNU's proc_prepareexit() offers a process that dies of a crash signal
+#    (SA_CORE: SIGQUIT, SIGILL, SIGTRAP, SIGABRT, SIGEMT, SIGFPE, SIGBUS, SIGSEGV, SIGSYS) as EXC_CRASH first, with code
+#    (signal << 24) | (exception << 20) | (code & 0xfffff) of the Mach exception that became the signal, and subcode its
+#    subcode; if nothing handles that, it makes the dead task a corpse, fills in its crash information (kcdata,
+#    populate_corpse_crashinfo() in bsd/kern/kern_exit.c) and tells the task's (or the host's) EXC_CORPSE_NOTIFY handler,
+#    with codes {EXC_CRASH, 0} (task_deliver_crash_notification()); the handler (ReportCrash) maps the crash information
+#    with task_map_corpse_info_64() and reads the corpse's threads and memory through its task port.
+#    Here a process is a Linux process that can't be kept after it dies, so the corpse is the dying process itself,
+#    held: the emulation's signal handler, about to let a crash signal take its default action, asks darlingserver
+#    (crash_notify) first, which does the above on the crashing thread and answers once the handler has answered, or
+#    the time is up (a firm timeout: ReportCrash may never answer), and the process then dies as before. Its other
+#    threads go on meanwhile (XNU's corpse has none running). Never for launchd (Darwin PID 1): a hung PID 1 is worse
+#    than a missing report.
+#    The boot switch: JUICEBOX_CRASH_REPORTS in darlingserver's environment: 0 turns it off; a number is the timeout in
+#    seconds; unset, 20 s. Only crashing processes pay; the others make no call.
+DS = D + "/src/external/darlingserver"
+
+# duct-tape: the Mach exception that became the thread's signal (XNU's uu_exception, uu_code, uu_subcode)
+edit(DS + "/duct-tape/internal-include/darlingserver/duct-tape/thread.h", "\tbool processing_signal;\n",
+     "\tbool processing_signal;\n"
+     "\t// (juicebox: crash reports) the Mach exception that became the thread's signal, as XNU's uthread keeps it\n"
+     "\t// (uu_exception, uu_code, uu_subcode), for a crash report; 0 for a signal that came from no exception\n"
+     "\tint crash_exception;\n\tint64_t crash_code;\n\tint64_t crash_subcode;\n", "int crash_exception;")
+TC = DS + "/duct-tape/src/thread.c"
+edit(TC, "\t// the thread's user state has been captured and it parks before it returns to user code if it is suspended\n",
+     "\t// (juicebox: crash reports) a signal of its own; handle_ux_exception() records the exception it came from\n"
+     "\tthread->crash_exception = 0;\n\tthread->crash_code = 0;\n\tthread->crash_subcode = 0;\n\n"
+     "\t// the thread's user state has been captured and it parks before it returns to user code if it is suspended\n",
+     "a signal of its own; handle_ux_exception() records")
+edit(TC, "\tint ux_signal = ux_exception(exception, code, subcode);\n",
+     "\tint ux_signal = ux_exception(exception, code, subcode);\n"
+     "\tthread->crash_exception = exception; // (juicebox: crash reports)\n"
+     "\tthread->crash_code = code;\n\tthread->crash_subcode = subcode;\n",
+     "thread->crash_exception = exception;")
+
+# duct-tape: the task's crash information while it is being reported
+edit(DS + "/duct-tape/internal-include/darlingserver/duct-tape/task.h", "\tint32_t kept_real_gid;\n",
+     "\tint32_t kept_real_gid;\n"
+     "\t// (juicebox: crash reports) the crash information (kcdata) of the task as it dies of a crash, or NULL\n"
+     "\tvoid* corpse_info;\n\tsize_t corpse_info_size;\n", "void* corpse_info;")
+TK = DS + "/duct-tape/src/task.c"
+edit(TK, "\tdtape_psynch_task_destroy(task);\n",
+     "\tdtape_psynch_task_destroy(task);\n"
+     "\tfree(task->corpse_info); // (juicebox: crash reports)\n\ttask->corpse_info = NULL;\n",
+     "free(task->corpse_info);")
+edit(TK,
+     "kern_return_t task_map_corpse_info_64(task_t task, task_t corpse_task, mach_vm_address_t* kcd_addr_begin, mach_vm_size_t* kcd_size) {\n"
+     "\t// x86Sim: guest-reachable through MIG; was dtape_stub_unsafe (a guest call aborted darlingserver and every process).\n"
+     "\t// There are no corpses (task_generate_corpse() fails), so corpse_task never is one.\n"
+     "\treturn KERN_INVALID_ARGUMENT;\n};\n",
+     "// (juicebox: crash reports) the crash information of a task that is being reported (dtape_thread_crash_notify()),\n"
+     "// copied into `task` (the caller: XNU maps it there): its address and size\n"
+     "kern_return_t task_map_corpse_info_64(task_t task, task_t corpse_task, mach_vm_address_t* kcd_addr_begin, mach_vm_size_t* kcd_size) {\n"
+     "\tif (task == TASK_NULL || corpse_task == TASK_NULL || kcd_addr_begin == NULL || kcd_size == NULL)\n"
+     "\t\treturn KERN_INVALID_ARGUMENT;\n"
+     "\tdtape_task_t* corpse = dtape_task_for_xnu_task(corpse_task);\n"
+     "\tdtape_task_t* to = dtape_task_for_xnu_task(task);\n"
+     "\tvoid* info = corpse->corpse_info;\n\tsize_t size = corpse->corpse_info_size;\n"
+     "\tif (info == NULL)\n\t\treturn KERN_INVALID_ARGUMENT; // (not a corpse, as XNU answers)\n"
+     "\tuintptr_t address = dtape_hooks->task_allocate_pages(to->context, dtape_byte_count_to_page_count_round_up(size), PROT_READ | PROT_WRITE, 0, 0);\n"
+     "\tif (address == 0)\n\t\treturn KERN_RESOURCE_SHORTAGE;\n"
+     "\tif (!dtape_hooks->task_write_memory(to->context, address, info, size))\n\t\treturn KERN_FAILURE;\n"
+     "\t*kcd_addr_begin = address;\n\t*kcd_size = size;\n\treturn KERN_SUCCESS;\n};\n",
+     "the crash information of a task that is being reported")
+edit(TK,
+     "kern_return_t task_map_corpse_info(task_t task, task_t corpse_task, vm_address_t* kcd_addr_begin, uint32_t* kcd_size) {\n"
+     "\t// x86Sim: guest-reachable through MIG; was dtape_stub_unsafe (a guest call aborted darlingserver and every process).\n"
+     "\t// There are no corpses (task_generate_corpse() fails), so corpse_task never is one.\n"
+     "\treturn KERN_INVALID_ARGUMENT;\n};\n",
+     "kern_return_t task_map_corpse_info(task_t task, task_t corpse_task, vm_address_t* kcd_addr_begin, uint32_t* kcd_size) {\n"
+     "\t// (juicebox: crash reports) as task_map_corpse_info_64()\n"
+     "\tmach_vm_address_t address = 0;\n\tmach_vm_size_t size = 0;\n"
+     "\tkern_return_t kr = task_map_corpse_info_64(task, corpse_task, &address, &size);\n"
+     "\tif (kr == KERN_SUCCESS) {\n\t\t*kcd_addr_begin = (vm_address_t) address;\n\t\t*kcd_size = (uint32_t) size;\n\t}\n"
+     "\treturn kr;\n};\n",
+     "// (juicebox: crash reports) as task_map_corpse_info_64()")
+
+# duct-tape: the notification
+edit(DS + "/duct-tape/include/darlingserver/duct-tape.h",
+     "void dtape_task_copy_sigexc(dtape_task_t* task, dtape_task_t* from);\n",
+     "void dtape_task_copy_sigexc(dtape_task_t* task, dtape_task_t* from);\n"
+     "// (juicebox: crash reports) what the server knows of a process that dies of a crash, for its crash information\n"
+     "typedef struct dtape_crashinfo {\n"
+     "\tint32_t pid;\n\tint32_t ppid;\n\tuint32_t uid;\n\tuint32_t gid;\n\tint32_t argc;\n\tint32_t argslen;\n"
+     "\tint64_t start_sec;\n\tint64_t start_usec;\n\tuint8_t uuid[16];\n\tuint64_t unique_id;\n\tuint64_t parent_unique_id;\n"
+     "\tuint32_t proc_flags;\n\tuint32_t cs_flags;\n\tint32_t cpu_type;\n\tchar name[17];\n\tchar path[1024];\n"
+     "} dtape_crashinfo_t;\n"
+     "// (juicebox: crash reports) the current thread's process dies of `bsd_signal`: offers it as EXC_CRASH, then tells the\n"
+     "// EXC_CORPSE_NOTIFY handler, as XNU does for a corpse; 0: no one took it, 1: a handler answered, 2: the time ran out\n"
+     "int dtape_thread_crash_notify(dtape_thread_t* thread, int bsd_signal, const dtape_crashinfo_t* info, uint32_t timeout_seconds);\n",
+     "dtape_thread_crash_notify(")
+edit(TC, "extern int ux_exception(int exception, mach_exception_code_t code, mach_exception_subcode_t subcode);\n",
+     r"""// (juicebox: crash reports) dtape_thread_crash_notify(): the crash information as XNU's populate_corpse_crashinfo()
+// writes it (bsd/kern/kern_exit.c; types from osfmk/kern/kcdata.h): each item a 16-byte header (type, size padded to
+// 16, flags: the padding | KCDATA_FLAGS_STRUCT_HAS_PADDING), between a crash-info begin and a buffer end
+#define JB_KCDATA_BEGIN_CRASHINFO 0xDEADF157u
+#define JB_KCDATA_BUFFER_END 0xF19158EDu
+#define JB_KCDATA_HAS_PADDING 0x80u
+
+static void crash_kc_put(uint8_t* buf, size_t cap, size_t* used, uint32_t type, const void* data, uint32_t size, uint64_t flags) {
+	uint32_t padded = (size + 15) & ~15u;
+	if (*used + 16 + padded > cap)
+		return;
+	uint8_t* item = buf + *used;
+	memcpy(item, &type, 4);
+	memcpy(item + 4, &padded, 4);
+	memcpy(item + 8, &flags, 8);
+	memset(item + 16, 0, padded);
+	if (size > 0)
+		memcpy(item + 16, data, size);
+	*used += 16 + padded;
+}
+
+static void crash_kc_item(uint8_t* buf, size_t cap, size_t* used, uint32_t type, const void* data, uint32_t size) {
+	crash_kc_put(buf, cap, used, type, data, size, (((size + 15) & ~15u) - size) | JB_KCDATA_HAS_PADDING);
+}
+
+static void crash_notify_timeout(thread_call_param_t param0, thread_call_param_t param1) {
+	*(volatile bool*) param1 = true;
+	thread_abort((thread_t) param0); // the wait for the handler's reply gives up (see thread_abort())
+}
+
+int dtape_thread_crash_notify(dtape_thread_t* thread, int bsd_signal, const dtape_crashinfo_t* info, uint32_t timeout_seconds) {
+	thread_t xthread = &thread->xnu_thread;
+	dtape_task_t* task = dtape_task_for_thread(thread);
+	if (xthread != current_thread())
+		return 0;
+
+	// as proc_prepareexit(): what the crash reporter finds in code[0] (signal, exception type, the code's low 20 bits)
+	mach_exception_data_type_t code[EXCEPTION_CODE_MAX];
+	code[0] = ((bsd_signal & 0xff) << 24) | ((thread->crash_exception & 0x0f) << 20) | ((int) thread->crash_code & 0xfffff);
+	code[1] = thread->crash_subcode;
+
+	// the thread's state, as for a signal (dtape_thread_process_signal()): captured, so thread_get_state() answers it
+	dtape_mutex_lock(&thread->suspension_mutex);
+	thread->processing_signal = true;
+	dtape_mutex_unlock(&thread->suspension_mutex);
+	dtape_condvar_signal(&thread->suspension_condvar, SIZE_MAX);
+
+	volatile bool timed_out = false;
+	thread_call_t timer = thread_call_allocate(crash_notify_timeout, xthread);
+	uint64_t deadline = 0;
+	clock_interval_to_deadline(timeout_seconds, NSEC_PER_SEC, &deadline);
+	thread_call_enter1_delayed(timer, (thread_call_param_t) &timed_out, deadline);
+
+	int result = 0;
+	kern_return_t kr = exception_triage_thread(EXC_CRASH, code, EXCEPTION_CODE_MAX, xthread);
+	if (kr == KERN_SUCCESS) {
+		result = 1;
+	} else if (!timed_out) {
+		// the corpse's crash information (populate_corpse_crashinfo()), for task_map_corpse_info()
+		size_t cap = 4096, used = 0;
+		uint8_t* buf = malloc(cap);
+		if (buf != NULL) {
+			uint64_t threadid = xthread->thread_id;
+			int32_t responsible = info->pid;
+			struct {
+				uint8_t uuid[16];
+				uint64_t uniqueid, puniqueid, reserve2, reserve3, reserve4;
+			} __attribute__((packed)) uniq = { .uniqueid = info->unique_id, .puniqueid = info->parent_unique_id };
+			struct { int64_t sec, usec; } start = { info->start_sec, info->start_usec };
+			uint64_t user_stack = 0;
+			memcpy(uniq.uuid, info->uuid, 16);
+			crash_kc_put(buf, cap, &used, JB_KCDATA_BEGIN_CRASHINFO, NULL, 0, JB_KCDATA_HAS_PADDING);
+			crash_kc_item(buf, cap, &used, 0x80E /* EXCEPTION_CODES */, code, sizeof(code));
+			crash_kc_item(buf, cap, &used, 0x805 /* PID */, &info->pid, 4);
+			crash_kc_item(buf, cap, &used, 0x806 /* PPID */, &info->ppid, 4);
+			crash_kc_item(buf, cap, &used, 0x81A /* CRASHED_THREADID */, &threadid, 8);
+			crash_kc_item(buf, cap, &used, 0x802 /* BSDINFOWITHUNIQID */, &uniq, sizeof(uniq));
+			crash_kc_item(buf, cap, &used, 0x810 /* PROC_CSFLAGS */, &info->cs_flags, 4);
+			crash_kc_item(buf, cap, &used, 0x809 /* PROC_NAME */, info->name, sizeof(info->name));
+			crash_kc_item(buf, cap, &used, 0x80B /* PROC_STARTTIME */, &start, sizeof(start));
+			crash_kc_item(buf, cap, &used, 0x80C /* USERSTACK */, &user_stack, 8);
+			crash_kc_item(buf, cap, &used, 0x80D /* ARGSLEN */, &info->argslen, 4);
+			crash_kc_item(buf, cap, &used, 0x814 /* PROC_ARGC */, &info->argc, 4);
+			crash_kc_item(buf, cap, &used, 0x80F /* PROC_PATH */, info->path, sizeof(info->path));
+			crash_kc_item(buf, cap, &used, 0x815 /* PROC_FLAGS */, &info->proc_flags, 4);
+			crash_kc_item(buf, cap, &used, 0x812 /* UID */, &info->uid, 4);
+			crash_kc_item(buf, cap, &used, 0x813 /* GID */, &info->gid, 4);
+			crash_kc_item(buf, cap, &used, 0x816 /* CPUTYPE */, &info->cpu_type, 4);
+			crash_kc_item(buf, cap, &used, 0x818 /* RESPONSIBLE_PID */, &responsible, 4);
+			crash_kc_put(buf, cap, &used, JB_KCDATA_BUFFER_END, NULL, 0, 0);
+			void* old = task->corpse_info;
+			task->corpse_info_size = used;
+			task->corpse_info = buf;
+			free(old);
+		}
+		// task_deliver_crash_notification()
+		mach_exception_data_type_t notify[EXCEPTION_CODE_MAX] = { EXC_CRASH, 0 };
+		kr = exception_triage_thread(EXC_CORPSE_NOTIFY, notify, EXCEPTION_CODE_MAX, xthread);
+		result = (kr == KERN_SUCCESS) ? 1 : 0;
+	}
+	thread_call_cancel_wait(timer);
+	thread_call_free(timer);
+	if (timed_out)
+		result = 2;
+
+	dtape_mutex_lock(&thread->suspension_mutex);
+	thread->processing_signal = false;
+	dtape_mutex_unlock(&thread->suspension_mutex);
+	return result;
+}
+
+extern int ux_exception(int exception, mach_exception_code_t code, mach_exception_subcode_t subcode);
+""", "crash_notify_timeout(thread_call_param_t")
+
+edit(TC, "#include <kern/thread.h>\n", "#include <kern/thread.h>\n#include <kern/thread_call.h> // (juicebox: crash reports)\n",
+     "#include <kern/thread_call.h> // (juicebox: crash reports)")
+
+# darlingserver: the call
+edit(DS + "/scripts/generate-rpc-wrappers.py",
+     "\t\t('signum', 'int32_t'),\n\t], [\n\t\t('result', 'int32_t'),\n\t]),\n]\n",
+     "\t\t('signum', 'int32_t'),\n\t], [\n\t\t('result', 'int32_t'),\n\t]),\n\n"
+     "\t# juicebox: a process about to die of a crash signal (see call.cpp, CrashNotify; patch-crash.py)\n"
+     "\t('crash_notify', [\n\t\t('bsd_signal', 'int32_t'),\n\t\t('thread_state', 'uint64_t'),\n\t\t('float_state', 'uint64_t'),\n"
+     "\t], [\n\t\t('result', 'int32_t'),\n\t]),\n]\n",
+     "('crash_notify', [")
+CC = DS + "/src/call.cpp"
+edit(CC, "void DarlingServer::Call::ThreadSuspended::processCall() {\n",
+     r"""// (juicebox: crash reports) The calling thread's process is about to die of a crash signal: it is reported as XNU
+// reports a corpse (dtape_thread_crash_notify(); patch-crash.py), and the answer comes once the reporter has answered,
+// or the time (JUICEBOX_CRASH_REPORTS, seconds; 0: off; unset: 20) is up. result: 0 nothing told, 1 told, 2 timed out.
+// Never for launchd (Darwin PID 1).
+void DarlingServer::Call::CrashNotify::processCall() {
+	int code = 0;
+	int32_t result = 0;
+	auto thread = _thread.lock();
+	auto process = thread ? thread->process() : nullptr;
+	uint32_t timeout = 20;
+	if (const char* setting = getenv("JUICEBOX_CRASH_REPORTS")) {
+		timeout = (uint32_t) strtoul(setting, nullptr, 10);
+	}
+
+	if (!thread || !process) {
+		code = -ESRCH;
+	} else if (timeout > 0 && process->nsid() != 1) {
+		dtape_crashinfo_t info {};
+		info.pid = process->nsid();
+		auto parent = process->parentProcess();
+		info.ppid = parent ? parent->nsid() : 1;
+		info.parent_unique_id = parent ? parent->eternalID() : 0;
+		info.unique_id = process->eternalID();
+		info.uid = process->guestUID();
+		info.gid = 20; // (staff; the server keeps no guest GID)
+		info.cpu_type = 0x0100000c; // CPU_TYPE_ARM64
+		info.proc_flags = process->is64Bit() ? 0x4 : 0; // P_LP64
+		auto uuid = process->executableUuid();
+		memcpy(info.uuid, uuid.data(), sizeof(info.uuid));
+		std::string path = process->executablePath();
+		strncpy(info.path, path.c_str(), sizeof(info.path) - 1);
+		auto slash = path.rfind('/');
+		std::string name = (slash == std::string::npos) ? path : path.substr(slash + 1);
+		strncpy(info.name, name.c_str(), sizeof(info.name) - 1);
+		// its arguments and start, from Linux
+		{
+			std::ifstream cmdline("/proc/" + std::to_string(process->id()) + "/cmdline", std::ios::binary);
+			std::string args((std::istreambuf_iterator<char>(cmdline)), std::istreambuf_iterator<char>());
+			info.argslen = (int32_t) args.size();
+			info.argc = (int32_t) std::count(args.begin(), args.end(), '\0');
+		}
+		{
+			std::ifstream stat("/proc/" + std::to_string(process->id()) + "/stat");
+			std::string line;
+			std::getline(stat, line);
+			auto close = line.rfind(')');
+			unsigned long long ticks = 0;
+			if (close != std::string::npos) {
+				std::istringstream fields(line.substr(close + 2));
+				std::string field;
+				for (int i = 3; i <= 22 && fields >> field; i++) {
+					if (i == 22)
+						ticks = strtoull(field.c_str(), nullptr, 10);
+				}
+			}
+			std::ifstream procStat("/proc/stat");
+			unsigned long long btime = 0;
+			for (std::string l; std::getline(procStat, l); ) {
+				if (l.rfind("btime ", 0) == 0)
+					btime = strtoull(l.c_str() + 6, nullptr, 10);
+			}
+			long hz = sysconf(_SC_CLK_TCK);
+			if (hz > 0) {
+				info.start_sec = (int64_t) (btime + ticks / hz);
+				info.start_usec = (int64_t) ((ticks % hz) * 1000000 / hz);
+			}
+		}
+		thread->loadStateFromUser(_header.architecture, _body.thread_state, _body.float_state);
+		result = dtape_thread_crash_notify(thread->_dtapeThread, _body.bsd_signal, &info, timeout);
+	}
+
+	_sendReply(code, result);
+};
+
+void DarlingServer::Call::ThreadSuspended::processCall() {
+""", "void DarlingServer::Call::CrashNotify::processCall() {")
+for inc in ("#include <fstream>\n", "#include <sstream>\n", "#include <algorithm>\n", "#include <iterator>\n"):
+    edit(CC, "#include <map>\n", "#include <map>\n" + inc, inc)
+
+# the emulation: a crash signal's default action is preceded by the call
+SX = D + "/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c"
+edit(SX, "\t\t\t\tkern_printf(\"sigexc: emulating default signal effects\\n\");\n",
+     "\t\t\t\tkern_printf(\"sigexc: emulating default signal effects\\n\");\n"
+     "\t\t\t\t// (juicebox: crash reports) a crash signal (SA_CORE) is reported first, as XNU reports a corpse\n"
+     "\t\t\t\t// (darlingserver CrashNotify; patch-crash.py)\n"
+     "\t\t\t\tif (bsd_signum == SIGQUIT || bsd_signum == SIGILL || bsd_signum == SIGTRAP || bsd_signum == SIGABRT\n"
+     "\t\t\t\t\t\t|| bsd_signum == SIGEMT || bsd_signum == SIGFPE || bsd_signum == SIGBUS || bsd_signum == SIGSEGV\n"
+     "\t\t\t\t\t\t|| bsd_signum == SIGSYS)\n"
+     "\t\t\t\t{\n\t\t\t\t\tint32_t reported = 0;\n"
+     "\t\t\t\t\tdserver_rpc_crash_notify(bsd_signum, (uint64_t) (uintptr_t) &tstate, (uint64_t) (uintptr_t) &fstate, &reported);\n"
+     "\t\t\t\t}\n",
+     "dserver_rpc_crash_notify(")
+
 print("patch-crash.py: applied")
