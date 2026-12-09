@@ -110,4 +110,15 @@ edit(SPAWN, "\t\tif (nsaved_ports > 0)\n\t\t\tspawn_restore_ports(saved_ports, n
      "\t\tif (nsaved_ports > 0)\n\t\t\tspawn_restore_ports(saved_ports, nsaved_ports);\n"
      "\t\tif (nsaved_exc > 0) // (juicebox: exception ports)\n\t\t\tspawn_restore_exc_ports(saved_exc, nsaved_exc);\n",
      "spawn_restore_exc_ports(saved_exc, nsaved_exc);\n")
+# 2. MACH_EXCEPTION_BACKTRACE_PREFERRED (0x20000000), which launchd asks for with the reporter's port. darlingserver's
+#    XNU predates it, so task_set_exception_ports (and the host's, and the thread's) refused the behavior as
+#    KERN_INVALID_ARGUMENT and launchd's port never took. As in XNU 10002 it is a modifier, part of MACH_EXCEPTION_MASK.
+#    It asks for a lighter corpse where one can be made; a full one is what XNU sends otherwise, and the only kind here.
+EXC_TYPES = D + "/src/external/darlingserver/duct-tape/xnu/osfmk/mach/exception_types.h"
+edit(EXC_TYPES, "#define MACH_EXCEPTION_MASK             (MACH_EXCEPTION_CODES | MACH_EXCEPTION_ERRORS)\n",
+     "// (juicebox: backtrace preferred) as xnu://10002.1.13/osfmk/mach/exception_types.h (patch-crash.py)\n"
+     "#define MACH_EXCEPTION_BACKTRACE_PREFERRED 0x20000000\n"
+     "#define MACH_EXCEPTION_MASK             (MACH_EXCEPTION_CODES | MACH_EXCEPTION_ERRORS | \\\n"
+     "                                         MACH_EXCEPTION_BACKTRACE_PREFERRED)\n",
+     "juicebox: backtrace preferred")
 print("patch-crash.py: applied")
