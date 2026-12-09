@@ -105,12 +105,12 @@ number is the seconds a crashing process waits for its reporter (20 is a good on
 Only crashing processes make the call.
 
 **Why off: the boot's own crashes.** In its first minute a boot has system jobs that crash, and always did, silently:
-cryptexd four times (libimage4 panics in `_darwin_el0_init`), geod again and again (GeoServices can't add its config
-listeners, then traps in a `dispatch_once`), and CleanupPreparePathService. With reports on, each is reported:
+cryptexd four times (libimage4 panics in `_darwin_el0_init`), geod again and again until `hw.product` (below), and
+CleanupPreparePathService. With reports on, each is reported:
 ReportCrash falls behind, some reports outlast the hold, and their ReportCrashService then spins on the dead process
 for a minute and more. Measured, 300 spawns of `/usr/bin/true` after the boot: 1.7 s off, 4.5-4.9 s on. ReportCrash
 also throttles ("Too many events in rapid succession!" in its log): a crash during or just after the storm may get
-no report. The faults are follow-ups (cryptexd first, then geod, then CleanupPreparePathService); the default goes on
+no report. The faults are follow-ups (cryptexd first, then CleanupPreparePathService; geod's is fixed); the default goes on
 once they are gone.
 
 **A report that won't come is said** in darlingserver's log (`<prefix>/private/var/log/dserver.log`), one line naming
@@ -150,11 +150,18 @@ goes.
 | `com.apple.mobileactivationd` (system) | SIGTRAP after "libMobileGestalt: invalid product id '(null)'" and "cannot find io registry entry for IOPMUPrimary", every 10 s | yes: launchd starts it on demand though disabled, so it is also booted out at boot (`dev.juicebox.bootout`, from `disabled-jobs.py`) |
 | `com.apple.rtcreportingd` (system) | SIGTRAP, again and again | no: seen looping in some boots; not booted out yet |
 | `com.apple.avconferenced` | SIGSEGV soon after it starts, again and again | no: started on demand though disabled; no bootout found its job (gui/501, user/501) |
-| `com.apple.geod` (user/501) | SIGTRAP in a `dispatch_once` after "Could not add listener for GEOUseProductionURLs: GEOConfig.Server.Error", every 4-7 s | no: booted out of user/501 it starts again at once, on demand |
 
 Also seen looping now and then: the speech synthesizers' audio units (KonaSynthesizer, MacinTalkAUSP, MauiAUSP,
 SiriAUSP, WardaSynthesizer: SIGABRT) and cloudd (SIGABRT). Measured with the bootout (3 boots, reports on): the
-crash-report check passed once; geod and avconferenced still loop, and ReportCrash throttles.
+crash-report check passed once; geod and avconferenced still looped, and ReportCrash throttled.
 
-Next: the faults themselves (mobileactivationd,
-cryptexd's libimage4, geod, CleanupPreparePathService and the rest), each its own item.
+**geod, fixed.** It trapped at every start (SIGTRAP, every 4-7 s) because MobileGestalt answered its ProductType
+with nil: GeoServices reads the device's product type, name, version and class as it starts and force-unwraps each.
+MobileGestalt takes ProductType from `sysctl hw.product`, which macOS 27 has beside `hw.model` (both `VirtualMac2,1`
+on a virtual Mac) and the emulation lacked. applehost now answers it; geod starts once and stays up
+(measured: 5 boots with reports on, no geod crash; before, one every 4-7 s).
+
+Next: the faults themselves (avconferenced, cryptexd's libimage4, mobileactivationd, CleanupPreparePathService and
+the rest), each its own item. The "libMobileGestalt: invalid product id '(null)'" line that mobileactivationd and
+many others log is another missing answer: a Mac's device tree has a `product-id` under `/product`, the container's
+none.

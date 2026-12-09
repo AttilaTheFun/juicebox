@@ -1944,6 +1944,9 @@ static struct own_sysctl
 	{ "hw.mempath", { 0 }, 4 },
 	{ "hw.model", "VirtualMac2,1", 14 }, // (with hw.target below: a virtual Mac. trustd's analytics throw without a model)
 	{ "hw.osenvironment", "", 1 },
+	// (what MobileGestalt answers ProductType from, as macOS 27 has it beside hw.model: without it the answer is nil,
+	// and geod, whose GeoServices force-unwraps it at its start, ends with a trap at every start, a crash loop)
+	{ "hw.product", "VirtualMac2,1", 14 },
 	{ "hw.target", "VMA2MACOSAP", 12 },
 	// (hw.tbfrequency is the emulation's: the host counter's 24 MHz, which is the Mac's and agrees with apple_ticks)
 	{ "kern.bootobjectspath", "", 1 },
