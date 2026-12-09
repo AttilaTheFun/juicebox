@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+# darlingserver: no call of a guest's ends the server. An audit of what a guest (a process of the container) can reach
+# found ways to a throw no one catches, an assert, or the server's own memory (docs/guest-safety.md lists them all,
+# with what is fixed here and what isn't yet). Found while running Apple's crash reporter (patch-crash.py), whose work
+# reaches many of them, but each is open to any guest.
+#   patch-guest-safety.py <darling checkout>       (run by install.sh before its build, after patch-crash.py)
+import sys
+
+D = sys.argv[1]
+DS = D + "/src/external/darlingserver"
+
+
+def edit(path, old, new, marker):
+    s = open(path).read()
+    if marker in s:
+        return
+    assert s.count(old) == 1, (path, old[:70], s.count(old))
+    s = s.replace(old, new, 1)
+    open(path, "w").write(s)
+
+
+THREAD = DS + "/src/thread.cpp"
+SERVER = DS + "/src/server.cpp"
+CALL = DS + "/src/call.cpp"
+TASK = DS + "/duct-tape/src/task.c"
+PROC = DS + "/duct-tape/src/processor.c"
+MEM = DS + "/duct-tape/src/memory.c"
+
+# G1. A call that throws: nothing caught it on the way back to its microthread's top, so std::terminate ended the
+# server. Now the call's process is ended (SIGKILL) and said in the log: the server goes on. (The reply can't be made
+# up: each call's has its own shape, and one may already have been sent.)
+edit(THREAD, "void DarlingServer::Thread::microthreadWorker() {\n",
+     "// (juicebox: guest safety) a call of this thread's threw: its process is ended, not the server (patch-guest-safety.py)\n"
+     "static void juiceboxCallThrew(DarlingServer::Thread* self, const char* what) {\n"
+     "\tauto process = self->process();\n"
+     "\tthreadLog.error() << *self << \": a call threw (\" << what << \"); its process is ended, not the server\" << threadLog.endLog;\n"
+     "\tif (process && process != DarlingServer::Process::kernelProcess()) {\n"
+     "\t\tkill(process->id(), SIGKILL);\n\t}\n"
+     "};\n\n"
+     "void DarlingServer::Thread::microthreadWorker() {\n",
+     "static void juiceboxCallThrew(")
+edit(THREAD, "\tself->_activeCall->processCall();\n",
+     "\ttry { // (juicebox: guest safety) see juiceboxCallThrew\n"
+     "\t\tself->_activeCall->processCall();\n"
+     "\t} catch (const std::exception& e) {\n\t\tjuiceboxCallThrew(self, e.what());\n"
+     "\t} catch (...) {\n\t\tjuiceboxCallThrew(self, \"(not a std::exception)\");\n\t}\n",
+     "try { // (juicebox: guest safety) see juiceboxCallThrew")
+
+# G1, the main loop: a monitor's callback (a guest's kqchan socket: a short message, an unknown number, a thread that
+# has gone) and a thread's work threw out of Server::start(). Now the monitor is dropped, or the thread's process
+# ended, and either is said.
+edit(SERVER,
+     "\t\t\t\taliveMonitor->_callback(aliveMonitor, static_cast<Monitor::Event>(event->events & (EPOLLIN | EPOLLOUT | EPOLLERR | EPOLLHUP | EPOLLRDHUP)));\n",
+     "\t\t\t\ttry { // (juicebox: guest safety; patch-guest-safety.py) a monitor that throws is dropped, not the server\n"
+     "\t\t\t\t\taliveMonitor->_callback(aliveMonitor, static_cast<Monitor::Event>(event->events & (EPOLLIN | EPOLLOUT | EPOLLERR | EPOLLHUP | EPOLLRDHUP)));\n"
+     "\t\t\t\t} catch (const std::exception& e) {\n"
+     "\t\t\t\t\tserverLog.error() << \"a monitor's callback threw (\" << e.what() << \"); the monitor is dropped\" << serverLog.endLog;\n"
+     "\t\t\t\t\tremoveMonitor(aliveMonitor);\n"
+     "\t\t\t\t} catch (...) {\n"
+     "\t\t\t\t\tserverLog.error() << \"a monitor's callback threw; the monitor is dropped\" << serverLog.endLog;\n"
+     "\t\t\t\t\tremoveMonitor(aliveMonitor);\n\t\t\t\t}\n",
+     "a monitor that throws is dropped, not the server")
+edit(SERVER, "void DarlingServer::Server::_worker(std::shared_ptr<Thread> thread) {\n\tthread->doWork();\n};\n",
+     "void DarlingServer::Server::_worker(std::shared_ptr<Thread> thread) {\n"
+     "\ttry { // (juicebox: guest safety; patch-guest-safety.py) a thread whose work throws ends its process, not the server\n"
+     "\t\tthread->doWork();\n"
+     "\t} catch (const std::exception& e) {\n"
+     "\t\tauto process = thread->process();\n"
+     "\t\tserverLog.error() << *thread << \": its work threw (\" << e.what() << \"); its process is ended\" << serverLog.endLog;\n"
+     "\t\tif (process && process != Process::kernelProcess()) {\n\t\t\tkill(process->id(), SIGKILL);\n\t\t}\n"
+     "\t}\n};\n",
+     "a thread whose work throws ends its process, not the server")
+
+# 1. task_for_pid(0) gave a guest (root's always) the kernel task's control port, and with it the server's own
+# memory: kernel_map reads, writes and unmaps go to the server's address space. XNU gives no one the kernel task.
+edit(TASK, "\tlooked_up_task = dtape_hooks->task_lookup(pid, true, true);\n\tif (!looked_up_task) {\n\t\tgoto out;\n\t}\n\n\tswitch (flavor) {\n",
+     "\t// (juicebox: guest safety; patch-guest-safety.py) never the kernel task (pid 0): its map is the server's memory\n"
+     "\tif (pid == 0) {\n\t\tgoto out;\n\t}\n\n"
+     "\tlooked_up_task = dtape_hooks->task_lookup(pid, true, true);\n\tif (!looked_up_task) {\n\t\tgoto out;\n\t}\n\n\tswitch (flavor) {\n",
+     "never the kernel task (pid 0): its map is the server's memory")
+edit(PROC,
+     "\t\tif (dtape_hooks->task_port_allowed(dtape_task_for_xnu_task(current_task())->context, tasks[i]->context, hook_flavor)) {\n",
+     "\t\t// (juicebox: guest safety; patch-guest-safety.py) never the kernel task, as task_for_pid\n"
+     "\t\tif (&tasks[i]->xnu_task != kernel_task && dtape_hooks->task_port_allowed(dtape_task_for_xnu_task(current_task())->context, tasks[i]->context, hook_flavor)) {\n",
+     "never the kernel task, as task_for_pid")
+
+# 5. InterruptExit with no interrupt entered: top() and pop() of an empty stack (and no thread: a null one).
+edit(CALL, "void DarlingServer::Call::InterruptExit::processCall() {\n\tauto thread = _thread.lock();\n\n",
+     "void DarlingServer::Call::InterruptExit::processCall() {\n\tauto thread = _thread.lock();\n\n"
+     "\t// (juicebox: guest safety; patch-guest-safety.py) an exit with no interrupt entered: refused\n"
+     "\tif (!thread) {\n\t\treturn;\n\t}\n"
+     "\tbool none;\n\t{\n\t\tstd::unique_lock lock(thread->_rwlock);\n\t\tnone = thread->_interrupts.empty();\n\t}\n"
+     "\tif (none) {\n"
+     "\t\tcallLog.error() << *thread << \": interrupt exit with no interrupt entered; refused\" << callLog.endLog;\n"
+     "\t\t_sendReply(-EINVAL);\n\t\treturn;\n\t}\n\n",
+     "an exit with no interrupt entered: refused")
+
+# 3, 4, 11. A pending signal set, or a signal processed, with no interrupt entered: a throw, or top() of an empty
+# stack. Now nothing is pending, and Sigprocess answers EINVAL.
+edit(THREAD, "\t\tthrow std::runtime_error(\"Can't set pending signal with no active interrupts\");\n",
+     "\t\t// (juicebox: guest safety; patch-guest-safety.py) it threw, and ended the server: nothing is pending\n"
+     "\t\tthreadLog.warning() << *this << \": a pending signal with no active interrupt; dropped\" << threadLog.endLog;\n"
+     "\t\treturn 0;\n",
+     "a pending signal with no active interrupt; dropped")
+edit(THREAD, "\t\tstd::unique_lock lock(_rwlock);\n\t\t_interrupts.top().signal = 0;\n\t\t_processingSignal = true;\n",
+     "\t\tstd::unique_lock lock(_rwlock);\n"
+     "\t\tif (_interrupts.empty()) { // (juicebox: guest safety; patch-guest-safety.py) a signal outside an interrupt\n"
+     "\t\t\tthrow std::system_error(EINVAL, std::generic_category());\n\t\t}\n"
+     "\t\t_interrupts.top().signal = 0;\n\t\t_processingSignal = true;\n",
+     "a signal outside an interrupt")
+
+# 7. mach_vm_region on a dead task's port (ReportCrash walking a crashed process, a debugger an exited one): the hook
+# let getNextRegion's ESRCH throw through C code. Now no region.
+edit(SERVER,
+     "\tstatic uintptr_t dtape_hook_task_get_next_region(void* task_context, uintptr_t address) {\n"
+     "\t\treturn static_cast<DarlingServer::Process*>(task_context)->getNextRegion(address);\n\t};\n",
+     "\tstatic uintptr_t dtape_hook_task_get_next_region(void* task_context, uintptr_t address) {\n"
+     "\t\ttry { // (juicebox: guest safety; patch-guest-safety.py) a dead process has no regions; it threw through C\n"
+     "\t\t\treturn static_cast<DarlingServer::Process*>(task_context)->getNextRegion(address);\n"
+     "\t\t} catch (...) {\n\t\t\treturn 0;\n\t\t}\n\t};\n",
+     "a dead process has no regions; it threw through C")
+
+# 9. A copy in from a task whose size wraps the buffer's allocation (sizeof + len), or whose range wraps.
+edit(MEM, "\tkern_return_t kr;\n\n\t// x86Sim: a large copy from a task",
+     "\tkern_return_t kr;\n\n"
+     "\t// (juicebox: guest safety; patch-guest-safety.py) a size that wraps the allocation or the range\n"
+     "\tif (len > SIZE_MAX - sizeof(struct vm_map_copy) || src_addr + len < src_addr) {\n"
+     "\t\treturn KERN_INVALID_ARGUMENT;\n\t}\n\n"
+     "\t// x86Sim: a large copy from a task",
+     "a size that wraps the allocation or the range")
+
+print("patch-guest-safety.py: applied")
