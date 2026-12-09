@@ -11,6 +11,12 @@ for p in $(ps -eo pid,args | awk '/juicebox\/boo[t]\.sh/ {print $1}'); do kill -
 pkill -9 -x darlingserver 2>/dev/null; sleep 2
 for i in 1 2 3 4 5 6 7 8 9 10; do pgrep -x mldr > /dev/null || break; pkill -9 -x mldr; sleep 1; done
 rm -f /tmp/agent-sim-run.out /tmp/applehost-trace.log
+# A lease that is about to make a run flaky says so (docs/ui-flake.md): its PIDs have wrapped (Linux hands a PID out
+# again at once, and launchd and SpringBoard then die now and then), or its disk is nearly full
+made=$(awk '/^processes/ {print $2}' /proc/stat); most=$(cat /proc/sys/kernel/pid_max)
+[ "${made:-0}" -gt "${most:-4194304}" ] && echo "boot-run.sh: WARNING: this lease's PIDs have wrapped ($made tasks made since it started, pid_max $most): launchd and SpringBoard may die; reboot the lease for UI work (docs/ui-flake.md)"
+used=$(df --output=pcent "$ROOT" 2>/dev/null | tail -1 | tr -dc 0-9)
+[ "${used:-0}" -gt 90 ] && echo "boot-run.sh: WARNING: the disk is ${used}% full: free space before trusting this run"
 cp "$RUN" "$ROOT/private/var/db/agent-sim-run.sh"
 ${TASKSET:+taskset -c $TASKSET} bash "$JUICEBOX/boot.sh" "$ROOT" /sbin/launchd "$SECONDS_UP" > /tmp/boot.out 2>&1 &
 BOOT=$!

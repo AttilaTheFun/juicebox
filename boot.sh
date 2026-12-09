@@ -9,8 +9,26 @@ export DPREFIX=${DPREFIX:-$HOME/.macos-prefix}
 LOG=$(mktemp /tmp/macos-boot.XXXXXX)
 stop() { for p in $(ps -eo pid,args | awk -v d="darlingserver $DPREFIX" 'index($0, d) && !/awk/ {print $1}'); do kill -9 "$p"; done; }
 stop; sleep 1
-# iokitd's trace (IOKITD_TRACE in its plist, make-root.sh: every GPU command) is this boot's alone. Kept across boots it
-# only grew: 5.3 GB on a lease that had booted all day, its disk 95% full.
+# iokitd's trace (every GPU command, into /tmp/iokitd.err) only with IOKITD_TRACE=1, and then this boot's alone. It
+# was on in every root, and kept across boots: 5.3 GB on a lease that had booted all day, its disk 95% full.
+python3 - "$ROOT/System/Library/LaunchDaemons/dev.agent-sim.iokitd.plist" "$DPREFIX/System/Library/LaunchDaemons/dev.agent-sim.iokitd.plist" "${IOKITD_TRACE:-}" <<'PY'
+import os, plistlib, sys
+for path in sys.argv[1:3]:
+    if not os.path.exists(path):
+        continue
+    with open(path, "rb") as f:
+        plist = plistlib.load(f)
+    env = plist.setdefault("EnvironmentVariables", {})
+    wanted = sys.argv[3] == "1"
+    if wanted == ("IOKITD_TRACE" in env):
+        continue
+    if wanted:
+        env["IOKITD_TRACE"] = "1"
+    else:
+        del env["IOKITD_TRACE"]
+    with open(path, "wb") as f:
+        plistlib.dump(plist, f)
+PY
 : > /tmp/iokitd.err
 # As many processors as the container's share of them (its cgroup's cpu.max): where the share is smaller than the
 # processors this may run on (8 of 9 in a Nimbus lease), the boot is held to the first so many of them. What Apple's
