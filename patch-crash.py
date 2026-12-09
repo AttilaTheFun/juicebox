@@ -245,6 +245,17 @@ static void crash_kc_item(uint8_t* buf, size_t cap, size_t* used, uint32_t type,
 	crash_kc_put(buf, cap, used, type, data, size, (((size + 15) & ~15u) - size) | JB_KCDATA_HAS_PADDING);
 }
 
+// the send rights to a task's ports (control, read, inspect, name): those the reporter takes, it gives back when done
+static unsigned int crash_task_send_rights(task_t task) {
+	unsigned int rights = 0;
+	for (int flavor = 0; flavor < TASK_SELF_PORT_COUNT; flavor++) {
+		ipc_port_t port = task->itk_task_ports[flavor];
+		if (IP_VALID(port))
+			rights += port->ip_srights;
+	}
+	return rights;
+}
+
 static void crash_notify_timeout(thread_call_param_t param0, thread_call_param_t param1) {
 	*(volatile bool*) param1 = true;
 	thread_abort((thread_t) param0); // the wait for the handler's reply gives up (see thread_abort())
@@ -292,6 +303,7 @@ int dtape_thread_crash_notify(dtape_thread_t* thread, int bsd_signal, const dtap
 		thread_suspend(held[i]);
 
 	int result = 0;
+	unsigned int rights_before = crash_task_send_rights(xtask);
 	kern_return_t kr = exception_triage_thread(EXC_CRASH, code, EXCEPTION_CODE_MAX, xthread);
 	if (kr == KERN_SUCCESS) {
 		result = 1;
@@ -337,6 +349,15 @@ int dtape_thread_crash_notify(dtape_thread_t* thread, int bsd_signal, const dtap
 		mach_exception_data_type_t notify[EXCEPTION_CODE_MAX] = { EXC_CRASH, 0 };
 		kr = exception_triage_thread(EXC_CORPSE_NOTIFY, notify, EXCEPTION_CODE_MAX, xthread);
 		result = (kr == KERN_SUCCESS) ? 1 : 0;
+		// XNU keeps a corpse until the last send right to its task port is gone (task_deliver_crash_notification arms
+		// a no-senders request on it): ReportCrash answers once it has handed the crash to ReportCrashService, which
+		// reads the corpse after that (measured: let go at the answer, the process was gone under the service, whose
+		// unwinder then went round for a minute and more). So the process is held until the rights others took are
+		// given back, or the time is up.
+		while (result == 1 && !timed_out && crash_task_send_rights(xtask) > rights_before) {
+			assert_wait_timeout((event_t) &timed_out, THREAD_ABORTSAFE, 100, 1000 * NSEC_PER_USEC);
+			thread_block(THREAD_CONTINUE_NULL);
+		}
 		dtape_log_debug("crash report: pid %d signal %d: EXC_CORPSE_NOTIFY answered %d", info->pid, bsd_signal, kr);
 	}
 	thread_call_cancel_wait(timer);
