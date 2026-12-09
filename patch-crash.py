@@ -145,7 +145,9 @@ edit(DS + "/duct-tape/internal-include/darlingserver/duct-tape/thread.h", "\tboo
      "\tbool processing_signal;\n"
      "\t// (juicebox: crash reports) the Mach exception that became the thread's signal, as XNU's uthread keeps it\n"
      "\t// (uu_exception, uu_code, uu_subcode), for a crash report; 0 for a signal that came from no exception\n"
-     "\tint crash_exception;\n\tint64_t crash_code;\n\tint64_t crash_subcode;\n", "int crash_exception;")
+     "\tint crash_exception;\n\tint64_t crash_code;\n\tint64_t crash_subcode;\n"
+     "\t// (juicebox: crash reports) while it is held for its crash report: when the waits for the reporter end\n"
+     "\tuint64_t crash_deadline;\n", "int crash_exception;")
 TC = DS + "/duct-tape/src/thread.c"
 edit(TC, "\t// the thread's user state has been captured and it parks before it returns to user code if it is suspended\n",
      "\t// (juicebox: crash reports) a signal of its own; handle_ux_exception() records the exception it came from\n"
@@ -157,6 +159,12 @@ edit(TC, "\tint ux_signal = ux_exception(exception, code, subcode);\n",
      "\tthread->crash_exception = exception; // (juicebox: crash reports)\n"
      "\tthread->crash_code = code;\n\tthread->crash_subcode = subcode;\n",
      "thread->crash_exception = exception;")
+
+edit(TC, "\tthread->context = context;\n\tthread->processing_signal = false;\n",
+     "\tthread->context = context;\n\tthread->processing_signal = false;\n"
+     "\tthread->crash_exception = 0; // (juicebox: crash reports)\n\tthread->crash_code = 0;\n\tthread->crash_subcode = 0;\n"
+     "\tthread->crash_deadline = 0;\n",
+     "\tthread->crash_exception = 0; // (juicebox: crash reports)\n")
 
 # duct-tape: the task's crash information while it is being reported
 edit(DS + "/duct-tape/internal-include/darlingserver/duct-tape/task.h", "\tint32_t kept_real_gid;\n",
@@ -257,26 +265,30 @@ static unsigned int crash_task_send_rights(task_t task) {
 	return rights;
 }
 
-// The timeout's state, apart from the held thread's stack, with a reference of its own on the thread: the timer fires
-// on its own, and may do so after the held thread has gone by another way (its process killed meanwhile).
-struct crash_hold {
-	volatile bool timed_out;
-	thread_t thread;
-};
+// The time the crashing thread may wait for its reporter, as a deadline (absolute time) on the thread itself: the
+// kernel's wait for the reporter's reply (mach_msg_rpc_from_kernel()) takes what is left of it as its receive timeout,
+// and so do the waits here. (It was a thread_call that aborted the thread; with crashes coming in bursts its workers
+// came and went, and darlingserver died now and then, of three different faults, only with crash reports on.)
+mach_msg_timeout_t dtape_thread_rpc_timeout(thread_t xthread) {
+	dtape_thread_t* thread = dtape_thread_for_xnu_thread(xthread);
+	if (thread == NULL || thread->crash_deadline == 0)
+		return 0;
+	uint64_t now = mach_absolute_time();
+	if (now >= thread->crash_deadline)
+		return 1;
+	uint64_t ns = 0;
+	absolutetime_to_nanoseconds(thread->crash_deadline - now, &ns);
+	return (mach_msg_timeout_t) (ns / 1000000 + 1);
+}
 
-static void crash_notify_timeout(thread_call_param_t param0, thread_call_param_t param1) {
-	struct crash_hold* hold = (struct crash_hold*) param0;
-	hold->timed_out = true;
-	thread_abort(hold->thread); // the wait for the handler's reply gives up (see thread_abort()); a dead one: nothing
+static bool crash_deadline_passed(dtape_thread_t* thread) {
+	return mach_absolute_time() >= thread->crash_deadline;
 }
 
 int dtape_thread_crash_notify(dtape_thread_t* thread, int bsd_signal, const dtape_crashinfo_t* info, uint32_t timeout_seconds) {
 	thread_t xthread = &thread->xnu_thread;
 	dtape_task_t* task = dtape_task_for_thread(thread);
 	if (xthread != current_thread())
-		return 0;
-	struct crash_hold* hold = malloc(sizeof(*hold));
-	if (hold == NULL)
 		return 0;
 
 	// as proc_prepareexit(): what the crash reporter finds in code[0] (signal, exception type, the code's low 20 bits)
@@ -296,14 +308,7 @@ int dtape_thread_crash_notify(dtape_thread_t* thread, int bsd_signal, const dtap
 	xthread->suspend_count++;
 	libsimple_lock_unlock(&thread->suspension_gate);
 
-	hold->timed_out = false;
-	hold->thread = xthread;
-	thread_reference(xthread);
-	#define timed_out (hold->timed_out)
-	thread_call_t timer = thread_call_allocate(crash_notify_timeout, hold);
-	uint64_t deadline = 0;
-	clock_interval_to_deadline(timeout_seconds, NSEC_PER_SEC, &deadline);
-	thread_call_enter_delayed(timer, deadline);
+	clock_interval_to_deadline(timeout_seconds, NSEC_PER_SEC, &thread->crash_deadline);
 
 	// the process's other threads held, as a corpse's are, each with its registers as it stopped (thread_suspend
 	// waits for that): the reporter unwinds every thread, and from a running thread's stale registers its unwinder
@@ -320,7 +325,7 @@ int dtape_thread_crash_notify(dtape_thread_t* thread, int bsd_signal, const dtap
 		}
 	}
 	task_unlock(xtask);
-	for (int i = 0; i < nheld && !timed_out; i++)
+	for (int i = 0; i < nheld && !crash_deadline_passed(thread); i++)
 		thread_suspend(held[i]);
 
 	int result = 0;
@@ -328,7 +333,7 @@ int dtape_thread_crash_notify(dtape_thread_t* thread, int bsd_signal, const dtap
 	kern_return_t kr = exception_triage_thread(EXC_CRASH, code, EXCEPTION_CODE_MAX, xthread);
 	if (kr == KERN_SUCCESS) {
 		result = 1;
-	} else if (!timed_out) {
+	} else if (!crash_deadline_passed(thread)) {
 		// the corpse's crash information (populate_corpse_crashinfo()), for task_map_corpse_info()
 		size_t cap = 4096, used = 0;
 		uint8_t* buf = malloc(cap);
@@ -375,21 +380,17 @@ int dtape_thread_crash_notify(dtape_thread_t* thread, int bsd_signal, const dtap
 		// reads the corpse after that (measured: let go at the answer, the process was gone under the service, whose
 		// unwinder then went round for a minute and more). So the process is held until the rights others took are
 		// given back, or the time is up.
-		while (result == 1 && !timed_out && crash_task_send_rights(xtask) > rights_before) {
-			assert_wait_timeout((event_t) &timed_out, THREAD_ABORTSAFE, 100, 1000 * NSEC_PER_USEC);
+		while (result == 1 && !crash_deadline_passed(thread) && crash_task_send_rights(xtask) > rights_before) {
+			assert_wait_timeout((event_t) &thread->crash_deadline, THREAD_ABORTSAFE, 100, 1000 * NSEC_PER_USEC);
 			thread_block(THREAD_CONTINUE_NULL);
 		}
 		dtape_log_debug("crash report: pid %d signal %d: EXC_CORPSE_NOTIFY answered %d", info->pid, bsd_signal, kr);
 	}
-	thread_call_cancel_wait(timer); // (the timer has fired and finished, or won't fire)
-	thread_call_free(timer);
 	for (int i = 0; i < nheld; i++)
 		thread_deallocate(held[i]);
-	if (timed_out)
+	if (crash_deadline_passed(thread) && result != 1)
 		result = 2;
-	#undef timed_out
-	thread_deallocate(hold->thread);
-	free(hold);
+	thread->crash_deadline = 0;
 
 	libsimple_lock_lock(&thread->suspension_gate);
 	xthread->suspend_count--;
@@ -401,10 +402,8 @@ int dtape_thread_crash_notify(dtape_thread_t* thread, int bsd_signal, const dtap
 }
 
 extern int ux_exception(int exception, mach_exception_code_t code, mach_exception_subcode_t subcode);
-""", "crash_notify_timeout(thread_call_param_t")
+""", "dtape_thread_rpc_timeout(thread_t xthread)")
 
-edit(TC, "#include <kern/thread.h>\n", "#include <kern/thread.h>\n#include <kern/thread_call.h> // (juicebox: crash reports)\n",
-     "#include <kern/thread_call.h> // (juicebox: crash reports)")
 
 # duct-tape: mach_port_kobject() (and its _description), which ReportCrashService asks of the crashed thread's port
 # before it reports (measured: the call answered KERN_FAILURE, and the service answered ReportCrash with result 5).
@@ -805,5 +804,24 @@ edit(EX, "\t\t/* task_token now represents a task, or corpse */\n\t\tassert(kr =
      "\t\tif (kr != KERN_SUCCESS) { // (juicebox: crash reports; was an assert, which ended the server: patch-crash.py)\n"
      "\t\t\tkr = KERN_FAILURE;\n\t\t\tgoto out_release_right;\n\t\t}\n",
      "(juicebox: crash reports; was an assert, which ended the server")
+
+# mach_msg_rpc_from_kernel(): the kernel's wait for a reply (an exception handler's, here the crash reporter's) takes
+# the thread's crash-report deadline as its receive timeout (dtape_thread_rpc_timeout(); 0, none, for every other
+# wait), and a reply that doesn't come in time ends the call with MACH_RCV_TIMED_OUT
+MIG = DS + "/duct-tape/xnu/osfmk/kern/ipc_mig.c"
+edit(MIG, "\t\tmqueue = &reply->ip_messages;\n\t\tipc_mqueue_receive(mqueue,\n\t\t    MACH_MSG_OPTION_NONE,\n"
+     "\t\t    MACH_MSG_SIZE_MAX,\n\t\t    MACH_MSG_TIMEOUT_NONE,\n",
+     "\t\tmqueue = &reply->ip_messages;\n"
+     "\t\textern mach_msg_timeout_t dtape_thread_rpc_timeout(thread_t thread); // (juicebox: crash reports)\n"
+     "\t\tmach_msg_timeout_t rpc_timeout = dtape_thread_rpc_timeout(self);\n"
+     "\t\tipc_mqueue_receive(mqueue,\n\t\t    rpc_timeout ? MACH_RCV_TIMEOUT : MACH_MSG_OPTION_NONE,\n"
+     "\t\t    MACH_MSG_SIZE_MAX,\n\t\t    rpc_timeout ? rpc_timeout : MACH_MSG_TIMEOUT_NONE,\n",
+     "dtape_thread_rpc_timeout(self);")
+edit(MIG, "\t\tif (mr == MACH_MSG_SUCCESS) {\n\t\t\tbreak;\n\t\t}\n\n\t\tassert(mr == MACH_RCV_INTERRUPTED);\n",
+     "\t\tif (mr == MACH_MSG_SUCCESS) {\n\t\t\tbreak;\n\t\t}\n\n"
+     "\t\tif (mr == MACH_RCV_TIMED_OUT) { // (juicebox: crash reports) the deadline passed\n"
+     "\t\t\tipc_port_dealloc_reply(reply);\n\t\t\tself->ith_rpc_reply = IP_NULL;\n\t\t\treturn mr;\n\t\t}\n\n"
+     "\t\tassert(mr == MACH_RCV_INTERRUPTED);\n",
+     "if (mr == MACH_RCV_TIMED_OUT) { // (juicebox: crash reports)")
 
 print("patch-crash.py: applied")
