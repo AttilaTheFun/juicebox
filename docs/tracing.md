@@ -121,6 +121,14 @@ the process: `crash report: crasher (pid 4274, signal 11): no report, its report
 root's in `<prefix>/Library/Logs/DiagnosticReports` (`<prefix>` is `/root/.macos-prefix`). A report is a JSON header
 line and a JSON body; `plutil -extract exception.type raw` in the container, or `python3` on the lease, reads it.
 
+**darlingserver with crash reports on.** It died now and then (measured: 0 deaths in 24 short boots with reports off,
+one every 1-18 with them on). ReportCrashService reaches paths of the server a guest could always reach but few did.
+Closed (patch-crash.py): `thread_terminate` of a process's thread (CoreSymbolication's thread ends itself so) went to
+a hook for the server's own kernel threads, which threw; an interrupt exit with no signal frame left freed the thread's
+default state; a task dying while held hit an assert; a dying thread was suspended or resumed. The hold's timeout is a
+deadline on the thread (the kernel's wait for the reply takes it), no timer of its own. Still open: a thread that ends
+itself carries on here (XNU's never returns), and one death followed such a call; next.
+
 **Not yet:** the report's `cpuType` reads `00000000` (a Mac's: `ARM-64`; `sysctl.proc_cputype` and
 `PROC_PIDARCHINFO` answer right in the container, so it comes from somewhere else). A simulator app's crash is not
 measured yet.
