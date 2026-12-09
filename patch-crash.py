@@ -517,8 +517,13 @@ void DarlingServer::Call::CrashNotify::processCall() {
 				info.start_usec = (int64_t) ((ticks % hz) * 1000000 / hz);
 			}
 		}
-		thread->loadStateFromUser(_header.architecture, _body.thread_state, _body.float_state);
-		result = dtape_thread_crash_notify(thread->_dtapeThread, _body.bsd_signal, &info, timeout);
+		try {
+			// the crashed thread's registers, as the reporter reads them (thread_get_state)
+			thread->loadStateFromUser(_header.architecture, _body.thread_state, _body.float_state);
+			result = dtape_thread_crash_notify(thread->_dtapeThread, _body.bsd_signal, &info, timeout);
+		} catch (std::system_error e) {
+			code = -e.code().value(); // (as Sigprocess: the process went meanwhile)
+		}
 	}
 
 	_sendReply(code, result);
