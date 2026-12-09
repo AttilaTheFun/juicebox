@@ -8,10 +8,13 @@
 # Start the host at its own path first (mtlvk <path>), then this, then boot with METAL_HOST_READY=1 (boot.sh leaves
 # the socket to whatever listens there). Each connection iokitd makes is kept in <record>.<n>. A record holds
 # Apple's shaders: it stays in the lease it was made in.
+#   TEE_ONLY=<operation>,...: only those messages are kept (15,16,17,19: libraries, functions and pipelines, what
+#   m2v_coverage.py reads). A whole record of the simulator's screens was 3 GB within a minute: its buffers and textures.
 import array, os, socket, struct, sys, threading
 
 HEADER = struct.Struct("<IIQ")
 MAX_FDS = 16
+ONLY = {int(n) for n in os.environ["TEE_ONLY"].split(",")} if os.environ.get("TEE_ONLY") else None
 
 
 def receive(sock, count, fds):
@@ -47,7 +50,7 @@ def forward_messages(source, destination, record):
                 os.close(fd)
         else:
             destination.sendall(message)
-        if record:
+        if record and (ONLY is None or operation in ONLY):
             record.write(message)
     if record:
         record.close()
