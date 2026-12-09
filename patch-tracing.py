@@ -17,8 +17,8 @@ root = EMU
 
 
 # A tree #81's version of this script patched (the juicebox:2 image's): its text of each edit that has changed since,
-# by file and old text (patch-tracing-81.json). Where neither this version's old text nor its new one is there, but
-# #81's new one is, that is replaced with this version's.
+# by file and old text (patch-tracing-81.json). Where this version's new text isn't there but #81's is, that is
+# replaced with this version's (also where the old text is still there: an edit that inserted before it).
 EARLIER = {(e["file"], e["old"]): e["new_81"]
            for e in json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "patch-tracing-81.json")))}
 
@@ -30,7 +30,7 @@ def edit(rel, old, new, count=1):
     if (new and new in s) or (not new and old not in s):
         return
     earlier = EARLIER.get((rel, old))
-    if earlier and old not in s and s.count(earlier) == 1:
+    if earlier and s.count(earlier) == 1:
         open(p, "w").write(s.replace(earlier, new))
         return
     if s.count(old) != count:
