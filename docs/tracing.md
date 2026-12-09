@@ -147,10 +147,14 @@ goes.
 |---|---|---|
 | `com.apple.security.cryptexd` (system) | libimage4 panics in `_darwin_el0_init` (SIGTRAP), every 10 s | yes, by the override |
 | `com.apple.privatecloudcomputed` (gui/501) | SIGTRAP soon after it starts, again and again | yes, by the override |
-| `com.apple.mobileactivationd` (system) | SIGTRAP after "libMobileGestalt: invalid product id '(null)'" and "cannot find io registry entry for IOPMUPrimary", every 10 s | no: launchd here starts it on demand though disabled; `launchctl bootout` early in the boot stops it (next) |
-| `com.apple.rtcreportingd` (system) | SIGTRAP, again and again | no; `launchctl bootout` early in the boot stops it (next) |
-| `com.apple.avconferenced` (gui/501) | SIGSEGV soon after it starts, again and again | no: started on demand though disabled; its gui domain is not up for a bootout at +5 s |
-| geod (GeoServices' XPC service) | SIGTRAP in a `dispatch_once` after "Could not add listener for GEOUseProductionURLs: GEOConfig.Server.Error", every few seconds early in the boot | no: no job of its own starts it |
+| `com.apple.mobileactivationd` (system) | SIGTRAP after "libMobileGestalt: invalid product id '(null)'" and "cannot find io registry entry for IOPMUPrimary", every 10 s | yes: launchd starts it on demand though disabled, so it is also booted out at boot (`dev.juicebox.bootout`, from `disabled-jobs.py`) |
+| `com.apple.rtcreportingd` (system) | SIGTRAP, again and again | no: seen looping in some boots; not booted out yet |
+| `com.apple.avconferenced` | SIGSEGV soon after it starts, again and again | no: started on demand though disabled; no bootout found its job (gui/501, user/501) |
+| `com.apple.geod` (user/501) | SIGTRAP in a `dispatch_once` after "Could not add listener for GEOUseProductionURLs: GEOConfig.Server.Error", every 4-7 s | no: booted out of user/501 it starts again at once, on demand |
 
-Next: a boot-time bootout for the jobs launchd starts anyway, then the faults themselves (mobileactivationd,
+Also seen looping now and then: the speech synthesizers' audio units (KonaSynthesizer, MacinTalkAUSP, MauiAUSP,
+SiriAUSP, WardaSynthesizer: SIGABRT) and cloudd (SIGABRT). Measured with the bootout (3 boots, reports on): the
+crash-report check passed once; geod and avconferenced still loop, and ReportCrash throttles.
+
+Next: the faults themselves (mobileactivationd,
 cryptexd's libimage4, geod, CleanupPreparePathService and the rest), each its own item.
