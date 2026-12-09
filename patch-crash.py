@@ -257,9 +257,17 @@ static unsigned int crash_task_send_rights(task_t task) {
 	return rights;
 }
 
+// The timeout's state, apart from the held thread's stack, with a reference of its own on the thread: the timer fires
+// on its own, and may do so after the held thread has gone by another way (its process killed meanwhile).
+struct crash_hold {
+	volatile bool timed_out;
+	thread_t thread;
+};
+
 static void crash_notify_timeout(thread_call_param_t param0, thread_call_param_t param1) {
-	*(volatile bool*) param1 = true;
-	thread_abort((thread_t) param0); // the wait for the handler's reply gives up (see thread_abort())
+	struct crash_hold* hold = (struct crash_hold*) param0;
+	hold->timed_out = true;
+	thread_abort(hold->thread); // the wait for the handler's reply gives up (see thread_abort()); a dead one: nothing
 }
 
 int dtape_thread_crash_notify(dtape_thread_t* thread, int bsd_signal, const dtape_crashinfo_t* info, uint32_t timeout_seconds) {
@@ -279,11 +287,17 @@ int dtape_thread_crash_notify(dtape_thread_t* thread, int bsd_signal, const dtap
 	dtape_mutex_unlock(&thread->suspension_mutex);
 	dtape_condvar_signal(&thread->suspension_condvar, SIZE_MAX);
 
-	volatile bool timed_out = false;
-	thread_call_t timer = thread_call_allocate(crash_notify_timeout, xthread);
+	struct crash_hold* hold = malloc(sizeof(*hold));
+	if (hold == NULL)
+		return 0;
+	hold->timed_out = false;
+	hold->thread = xthread;
+	thread_reference(xthread);
+	#define timed_out (hold->timed_out)
+	thread_call_t timer = thread_call_allocate(crash_notify_timeout, hold);
 	uint64_t deadline = 0;
 	clock_interval_to_deadline(timeout_seconds, NSEC_PER_SEC, &deadline);
-	thread_call_enter1_delayed(timer, (thread_call_param_t) &timed_out, deadline);
+	thread_call_enter_delayed(timer, deadline);
 
 	// the process's other threads held, as a corpse's are, each with its registers as it stopped (thread_suspend
 	// waits for that): the reporter unwinds every thread, and from a running thread's stale registers its unwinder
@@ -361,12 +375,15 @@ int dtape_thread_crash_notify(dtape_thread_t* thread, int bsd_signal, const dtap
 		}
 		dtape_log_debug("crash report: pid %d signal %d: EXC_CORPSE_NOTIFY answered %d", info->pid, bsd_signal, kr);
 	}
-	thread_call_cancel_wait(timer);
+	thread_call_cancel_wait(timer); // (the timer has fired and finished, or won't fire)
 	thread_call_free(timer);
 	for (int i = 0; i < nheld; i++)
 		thread_deallocate(held[i]);
 	if (timed_out)
 		result = 2;
+	#undef timed_out
+	thread_deallocate(hold->thread);
+	free(hold);
 
 	dtape_mutex_lock(&thread->suspension_mutex);
 	thread->processing_signal = false;
@@ -770,5 +787,14 @@ edit(EX, "\tdefault:\n\t\tpanic(\"bad exception behavior!\");\n",
      "\tcase EXCEPTION_STATE_IDENTITY_PROTECTED:\n\t\tkr = KERN_FAILURE;\n\t\tgoto out_release_right;\n\n"
      "\tdefault:\n\t\tpanic(\"bad exception behavior!\");\n",
      "set, not delivered: no message for it here")
+
+# exception_deliver(), identity-protected: a task whose identity token can't be made (one dying while it is held for its
+# crash report: its process killed meanwhile) failed an assert, which ends darlingserver; now the delivery fails, as
+# for a handler that isn't there.
+edit(EX, "\t\t/* task_token now represents a task, or corpse */\n\t\tassert(kr == KERN_SUCCESS);\n",
+     "\t\t/* task_token now represents a task, or corpse */\n"
+     "\t\tif (kr != KERN_SUCCESS) { // (juicebox: crash reports; was an assert, which ended the server: patch-crash.py)\n"
+     "\t\t\tkr = KERN_FAILURE;\n\t\t\tgoto out_release_right;\n\t\t}\n",
+     "(juicebox: crash reports; was an assert, which ended the server")
 
 print("patch-crash.py: applied")
