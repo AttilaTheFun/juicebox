@@ -839,4 +839,21 @@ edit(TC, "\tthread_lock(&thread->xnu_thread);\n\tuser_state = LIST_FIRST(&thread
      "\tLIST_REMOVE(user_state, link);\n\tthread_unlock(&thread->xnu_thread);\n\n\tfree(user_state);\n",
      "interrupt exit with no signal frame")
 
+# A dying thread is neither stopped nor started again: its suspension (dtape_thread_hold(): a signal to a thread whose
+# process is gone) and a release's resume of its park (a microthread the death has already let run to its end) are
+# skipped, as XNU's thread_suspend answers a terminated thread. ReportCrashService suspends and resumes every thread
+# of a crashed process while it reads it, and the process may die meanwhile: darlingserver then died now and then
+# (with crash reports on only, about one boot in twelve, of a frame from no stack, a kernel thread "returning" from
+# its termination, or a free() of what wasn't the heap's).
+edit(TC, "\tdtape_log_debug(\"sigexc: thread_hold(%p)\\n\", xthread);\n",
+     "\tdtape_log_debug(\"sigexc: thread_hold(%p)\\n\", xthread);\n"
+     "\tif (thread->suspension_dying) // (juicebox: crash reports) a dying thread isn't stopped (patch-crash.py)\n"
+     "\t\treturn false;\n",
+     "(juicebox: crash reports) a dying thread isn't stopped")
+edit(TC, "\tif (--xthread->suspend_count == 0 && thread->parked_suspended) {\n\t\tdtape_hooks->thread_resume(thread->context);\n",
+     "\t// (juicebox: crash reports) a dying thread's park was ended by its death, not resumed again (patch-crash.py)\n"
+     "\tif (--xthread->suspend_count == 0 && thread->parked_suspended && !thread->suspension_dying) {\n"
+     "\t\tdtape_hooks->thread_resume(thread->context);\n",
+     "a dying thread's park was ended by its death")
+
 print("patch-crash.py: applied")
