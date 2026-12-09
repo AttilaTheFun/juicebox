@@ -824,4 +824,19 @@ edit(MIG, "\t\tif (mr == MACH_MSG_SUCCESS) {\n\t\t\tbreak;\n\t\t}\n\n\t\tassert(
      "\t\tassert(mr == MACH_RCV_INTERRUPTED);\n",
      "if (mr == MACH_RCV_TIMED_OUT) { // (juicebox: crash reports)")
 
+# dtape_thread_sigexc_exit(): an interrupt's exit with no signal frame of its own left would take the thread's default
+# state, which isn't the heap's: free() ended darlingserver (measured, with crash reports on: three times in about
+# sixty boots, in InterruptExit). Such an exit is said in the server's log, naming the process, and left alone.
+edit(TC, "\tthread_lock(&thread->xnu_thread);\n\tuser_state = LIST_FIRST(&thread->user_states);\n\tLIST_REMOVE(user_state, link);\n"
+     "\tthread_unlock(&thread->xnu_thread);\n\n\tfree(user_state);\n",
+     "\tthread_lock(&thread->xnu_thread);\n\tuser_state = LIST_FIRST(&thread->user_states);\n"
+     "\tif (user_state == NULL || user_state == &thread->default_state) {\n"
+     "\t\t// (juicebox: crash reports; patch-crash.py) no signal frame to leave: an exit without its enter\n"
+     "\t\tthread_unlock(&thread->xnu_thread);\n"
+     "\t\tdtape_log_error(\"interrupt exit with no signal frame: thread %llu of pid %d (left alone)\",\n"
+     "\t\t\t(unsigned long long) thread->xnu_thread.thread_id, dtape_task_for_thread(thread)->saved_pid);\n"
+     "\t\treturn;\n\t}\n"
+     "\tLIST_REMOVE(user_state, link);\n\tthread_unlock(&thread->xnu_thread);\n\n\tfree(user_state);\n",
+     "interrupt exit with no signal frame")
+
 print("patch-crash.py: applied")
