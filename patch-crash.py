@@ -188,7 +188,9 @@ edit(TK,
      "\tuintptr_t address = dtape_hooks->task_allocate_pages(to->context, 1 /* (it is at most 4 KiB: dtape_thread_crash_notify()) */, VM_PROT_READ | VM_PROT_WRITE, 0, 0);\n"
      "\tif (address == 0)\n\t\treturn KERN_RESOURCE_SHORTAGE;\n"
      "\tif (!dtape_hooks->task_write_memory(to->context, address, info, size))\n\t\treturn KERN_FAILURE;\n"
-     "\t*kcd_addr_begin = address;\n\t*kcd_size = size;\n\treturn KERN_SUCCESS;\n};\n",
+     "\t*kcd_addr_begin = address;\n\t*kcd_size = size;\n"
+     "\tdtape_log_debug(\"crash report: task_map_corpse_info: %zu bytes at 0x%lx\", size, (unsigned long) address);\n"
+     "\treturn KERN_SUCCESS;\n};\n",
      "the crash information of a task that is being reported")
 edit(TK,
      "kern_return_t task_map_corpse_info(task_t task, task_t corpse_task, vm_address_t* kcd_addr_begin, uint32_t* kcd_size) {\n"
@@ -317,6 +319,7 @@ int dtape_thread_crash_notify(dtape_thread_t* thread, int bsd_signal, const dtap
 		mach_exception_data_type_t notify[EXCEPTION_CODE_MAX] = { EXC_CRASH, 0 };
 		kr = exception_triage_thread(EXC_CORPSE_NOTIFY, notify, EXCEPTION_CODE_MAX, xthread);
 		result = (kr == KERN_SUCCESS) ? 1 : 0;
+		dtape_log_debug("crash report: pid %d signal %d: EXC_CORPSE_NOTIFY answered %d", info->pid, bsd_signal, kr);
 	}
 	thread_call_cancel_wait(timer);
 	thread_call_free(timer);
