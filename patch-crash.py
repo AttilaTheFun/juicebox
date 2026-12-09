@@ -592,4 +592,34 @@ edit(BT, "extern void* (*__darling_user_state_hook)(void*, void**);\n",
      "extern void set_thread_handles(unsigned long pthread_handle); // (juicebox: thread names)\n",
      "extern void set_thread_handles(unsigned long pthread_handle);")
 
+# 5. ARM_THREAD_STATE, the unified flavor (MACHINE_THREAD_STATE), is a header (flavor, count) and then the state, in
+#    XNU's machine_thread_get_state() and _set_state(); darlingserver took and gave the bare 64-bit state, so a reader
+#    that skips the header saw every register one along (measured: the report's pc was cpsr's value, its sp the pc).
+edit(TC,
+     "\t\t\t\t// Unified thread state: auto-select 64-bit for ARM64 tasks\n"
+     "\t\t\t\tarm_thread_state64_t* s64 = (arm_thread_state64_t*) state;\n"
+     "\t\t\t\tif (state_count < ARM_THREAD_STATE64_COUNT)\n\t\t\t\t\treturn KERN_INVALID_ARGUMENT;\n\n"
+     "\t\t\t\tmemcpy(&user_state->thread_state.ts_64, s64, sizeof(*s64));\n\t\t\t\treturn KERN_SUCCESS;\n",
+     "\t\t\t\t// Unified thread state: its header, then the 64-bit state (XNU's machine_thread_set_state)\n"
+     "\t\t\t\t// (juicebox: crash reports; it was read as the bare state: patch-crash.py)\n"
+     "\t\t\t\tconst arm_unified_thread_state_t* unified = (const arm_unified_thread_state_t*) state;\n"
+     "\t\t\t\tif (state_count < ARM_UNIFIED_THREAD_STATE_COUNT || unified->ash.flavor != ARM_THREAD_STATE64\n"
+     "\t\t\t\t\t\t|| unified->ash.count != ARM_THREAD_STATE64_COUNT)\n\t\t\t\t\treturn KERN_INVALID_ARGUMENT;\n\n"
+     "\t\t\t\tmemcpy(&user_state->thread_state.ts_64, &unified->ts_64, sizeof(unified->ts_64));\n\t\t\t\treturn KERN_SUCCESS;\n",
+     "its header, then the 64-bit state (XNU's machine_thread_set_state)")
+edit(TC,
+     "\t\t\t\t// Unified thread state: return 64-bit for ARM64 tasks\n"
+     "\t\t\t\tarm_thread_state64_t* s = (arm_thread_state64_t*) state;\n"
+     "\t\t\t\tif (*state_count < ARM_THREAD_STATE64_COUNT)\n\t\t\t\t\treturn KERN_INVALID_ARGUMENT;\n\n"
+     "\t\t\t\t*state_count = ARM_THREAD_STATE64_COUNT;\n"
+     "\t\t\t\tmemcpy(s, &user_state->thread_state.ts_64, sizeof(*s));\n",
+     "\t\t\t\t// Unified thread state: its header, then the 64-bit state (XNU's machine_thread_get_state)\n"
+     "\t\t\t\t// (juicebox: crash reports; it was given as the bare state: patch-crash.py)\n"
+     "\t\t\t\tarm_unified_thread_state_t* unified = (arm_unified_thread_state_t*) state;\n"
+     "\t\t\t\tif (*state_count < ARM_UNIFIED_THREAD_STATE_COUNT)\n\t\t\t\t\treturn KERN_INVALID_ARGUMENT;\n\n"
+     "\t\t\t\tunified->ash.flavor = ARM_THREAD_STATE64;\n\t\t\t\tunified->ash.count = ARM_THREAD_STATE64_COUNT;\n"
+     "\t\t\t\t*state_count = ARM_UNIFIED_THREAD_STATE_COUNT;\n"
+     "\t\t\t\tmemcpy(&unified->ts_64, &user_state->thread_state.ts_64, sizeof(unified->ts_64));\n",
+     "its header, then the 64-bit state (XNU's machine_thread_get_state)")
+
 print("patch-crash.py: applied")
