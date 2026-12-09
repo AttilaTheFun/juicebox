@@ -163,6 +163,10 @@ edit(DS + "/duct-tape/internal-include/darlingserver/duct-tape/task.h", "\tint32
      "\t// (juicebox: crash reports) the crash information (kcdata) of the task as it dies of a crash, or NULL\n"
      "\tvoid* corpse_info;\n\tsize_t corpse_info_size;\n", "void* corpse_info;")
 TK = DS + "/duct-tape/src/task.c"
+edit(TK, "\ttask->kept_real_uid = parent_task ? parent_task->kept_real_uid : -1;\n",
+     "\ttask->kept_real_uid = parent_task ? parent_task->kept_real_uid : -1;\n"
+     "\ttask->corpse_info = NULL; // (juicebox: crash reports)\n\ttask->corpse_info_size = 0;\n",
+     "task->corpse_info = NULL; // (juicebox: crash reports)")
 edit(TK, "\tdtape_psynch_task_destroy(task);\n",
      "\tdtape_psynch_task_destroy(task);\n"
      "\tfree(task->corpse_info); // (juicebox: crash reports)\n\ttask->corpse_info = NULL;\n",
