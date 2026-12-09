@@ -59,6 +59,7 @@ struct darling_applehost_interface
 	int (*set_dyld_info)(unsigned long long address, unsigned long long length); // tells the server where dyld's image list is
 	int (*started_suspended)(bool* suspended); // was the process spawned to start suspended?
 	int (*get_tracer)(int* tracer);            // the process that traces this one, or 0
+	void (**thread_ports)(int port);           // bsdthread_terminate's: the ending thread's port name given back
 };
 extern const struct darling_applehost_interface* __darling_applehost_interface(void);
 static const struct darling_applehost_interface* kernel;
@@ -1620,6 +1621,31 @@ static void thread_adopt_hook(void* thread, int how)
 		}
 	}
 	t->kernel_tsd = kernel_identity(self, block);
+}
+
+// The ending thread's port name goes, as on a Mac (from the emulation's bsdthread_terminate, as late as XNU does it:
+// after the rest of the thread's exit, before it checks out). Two references: the send right libpthread was given at
+// the thread's start and passes as `port` (XNU's bsdthread_terminate gives it back), and the kernel side's own, taken
+// in kernel_identity (its TSD's slot 3) when that is the same name. (A forked child's thread keeps its parent's block,
+// whose name is not the child's: nothing of it is dropped then.) Kept, every thread that ended left its name behind,
+// a dead name with both: a process that had made some hundreds of thousands of threads had that many names, and its
+// new threads then started with no port (libpthread traps at their start; tools/threads/thread-ports.c).
+static void thread_ports_hook(int port)
+{
+	if (!port)
+		return;
+	long none[9] = { 0 };
+	long task = task_self_name ? task_self_name : mach(MACH_TRAP_task_self, none);
+	extern void* sys_thread_get_tsd_base(void);
+	const uint64_t* tsd = (const uint64_t*) sys_thread_get_tsd_base();
+	bool own = tsd && (uint32_t) tsd[3] == (uint32_t) port;
+	long given[9] = { task, (uint32_t) port };
+	mach(18 /* mach_port_deallocate */, given);
+	if (own)
+	{
+		long mine[9] = { task, (uint32_t) port };
+		mach(18 /* mach_port_deallocate */, mine);
+	}
 }
 
 static struct thread_entry* adopt(uint64_t self, uint64_t apple_tsd)
@@ -5512,6 +5538,8 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 		}
 	}
 	*kernel->thread_adopt = thread_adopt_hook;
+	if (kernel->thread_ports)
+		*kernel->thread_ports = thread_ports_hook;
 	*kernel->signal_enter = signal_enter;
 	*kernel->signal_exit = signal_exit;
 	*kernel->app_handler_enter = app_handler_enter;
