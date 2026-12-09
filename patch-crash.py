@@ -622,4 +622,42 @@ edit(TC,
      "\t\t\t\tmemcpy(&unified->ts_64, &user_state->thread_state.ts_64, sizeof(unified->ts_64));\n",
      "its header, then the 64-bit state (XNU's machine_thread_get_state)")
 
+# 6. ARM_EXCEPTION_STATE64 (far, esr): the fault's address and syndrome, which the report shows with the crashed
+#    thread's registers (the Mac's: "esr": "(Data Abort) byte write Translation fault", "far": 16); here the call was
+#    refused ("thread_get_state(EXCEPTION) returned 0x4" in the report's notes). The emulation sends them with the
+#    signal, as it does x86's (Linux's fault_address, and the esr_context record of the signal frame), and
+#    thread_get_state answers them for the frame's thread.
+edit(SX, "\t\texception_err = ctxt->uc_mcontext.gregs.err;\n\t}\n#endif\n",
+     "\t\texception_err = ctxt->uc_mcontext.gregs.err;\n\t}\n"
+     "#elif defined(__aarch64__) || defined(__arm64__)\n"
+     "\t// (juicebox: crash reports) the fault's address and syndrome (Linux's esr_context record), as XNU's\n"
+     "\t// ARM_EXCEPTION_STATE64 (patch-crash.py)\n"
+     "\tif (is_thread_fault(linux_signum, info) && ctxt != NULL)\n\t{\n"
+     "\t\thas_exception_state = true;\n"
+     "\t\texception_fault_address = ctxt->uc_mcontext.gregs.fault_address;\n"
+     "\t\tconst unsigned char* record = (const unsigned char*) ctxt->uc_mcontext.__reserved;\n"
+     "\t\tfor (unsigned int at = 0; at + 16 <= sizeof(ctxt->uc_mcontext.__reserved); )\n\t\t{\n"
+     "\t\t\tuint32_t magic = *(const uint32_t*) (record + at), size = *(const uint32_t*) (record + at + 4);\n"
+     "\t\t\tif (magic == 0 || size < 8)\n\t\t\t\tbreak;\n"
+     "\t\t\tif (magic == 0x45535201 /* ESR_MAGIC */ && size >= 16)\n\t\t\t{\n"
+     "\t\t\t\texception_err = (uint32_t) *(const uint64_t*) (record + at + 8);\n\t\t\t\tbreak;\n\t\t\t}\n"
+     "\t\t\tat += size;\n\t\t}\n\t}\n#endif\n",
+     "ARM_EXCEPTION_STATE64 (patch-crash.py)")
+edit(TC, "\t\t\tcase ARM_DEBUG_STATE64:\n\t\t\t{\n\t\t\t\tif (*state_count < ARM_DEBUG_STATE64_COUNT)\n",
+     "\t\t\tcase ARM_EXCEPTION_STATE64:\n\t\t\t{\n"
+     "\t\t\t\t// (juicebox: crash reports) the fault of the thread's signal frame, as for x86_EXCEPTION_STATE64\n"
+     "\t\t\t\tif (*state_count < ARM_EXCEPTION_STATE64_COUNT)\n\t\t\t\t\treturn KERN_INVALID_ARGUMENT;\n"
+     "\t\t\t\tthread_lock(thread);\n"
+     "\t\t\t\tdtape_thread_user_state_t* current = LIST_FIRST(&dthread->user_states);\n"
+     "\t\t\t\tbool has_exception_state = current->has_exception_state;\n"
+     "\t\t\t\tdtape_exception_state_t exception_state = current->exception_state;\n"
+     "\t\t\t\tthread_unlock(thread);\n"
+     "\t\t\t\tif (!has_exception_state)\n\t\t\t\t\treturn KERN_INVALID_ARGUMENT;\n"
+     "\t\t\t\t// { far, esr, exception }\n"
+     "\t\t\t\tuint64_t far = exception_state.fault_address;\n\t\t\t\tuint32_t esr = exception_state.err, exception = 0;\n"
+     "\t\t\t\tmemcpy((char*) state, &far, 8);\n\t\t\t\tmemcpy((char*) state + 8, &esr, 4);\n\t\t\t\tmemcpy((char*) state + 12, &exception, 4);\n"
+     "\t\t\t\t*state_count = ARM_EXCEPTION_STATE64_COUNT;\n\t\t\t\treturn KERN_SUCCESS;\n\t\t\t}\n"
+     "\t\t\tcase ARM_DEBUG_STATE64:\n\t\t\t{\n\t\t\t\tif (*state_count < ARM_DEBUG_STATE64_COUNT)\n",
+     "the fault of the thread's signal frame, as for x86_EXCEPTION_STATE64")
+
 print("patch-crash.py: applied")
