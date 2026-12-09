@@ -340,15 +340,96 @@ edit(TC, "#include <kern/thread.h>\n", "#include <kern/thread.h>\n#include <kern
 
 # duct-tape: mach_port_kobject() (and its _description), which ReportCrashService asks of the crashed thread's port
 # before it reports (measured: the call answered KERN_FAILURE, and the service answered ReportCrash with result 5).
-# This XNU has them only on MACH_IPC_DEBUG kernels; a release kernel of today's answers the object's type, with the
-# address 0 outside DEVELOPMENT and DEBUG kernels, as here now.
+# This XNU has them only on MACH_IPC_DEBUG kernels and answers KERN_FAILURE otherwise; a release kernel of today's
+# answers the object's type, with the address 0 outside DEVELOPMENT and DEBUG kernels, and so does this now (its
+# MACH_IPC_DEBUG code needs IOKit's types, which darlingserver lacks).
 MD = DS + "/duct-tape/xnu/osfmk/ipc/mach_debug.c"
-edit(MD, "#if !MACH_IPC_DEBUG\nkern_return_t\nmach_port_kobject_from_user(",
-     "#if 0 // (juicebox: crash reports) was !MACH_IPC_DEBUG: a release kernel answers the type (patch-crash.py)\n"
-     "kern_return_t\nmach_port_kobject_from_user(", "#if 0 // (juicebox: crash reports)")
-edit(MD, "#if (DEVELOPMENT || DEBUG)\n\t*addrp = VM_KERNEL_UNSLIDE_OR_PERM(kaddr);\n#endif\n",
-     "\t*addrp = 0; // (juicebox: crash reports) as a release kernel\n"
-     "#if (DEVELOPMENT || DEBUG)\n\t*addrp = VM_KERNEL_UNSLIDE_OR_PERM(kaddr);\n#endif\n", "*addrp = 0; // (juicebox: crash reports)")
+edit(MD, """#if !MACH_IPC_DEBUG
+kern_return_t
+mach_port_kobject_from_user(
+	__unused mach_port_t            port,
+	__unused mach_port_name_t       name,
+	__unused natural_t              *typep,
+	__unused mach_vm_address_t      *addrp)
+{
+	return KERN_FAILURE;
+}
+
+kern_return_t
+mach_port_kobject_description_from_user(
+	__unused mach_port_t            port,
+	__unused mach_port_name_t       name,
+	__unused natural_t              *typep,
+	__unused mach_vm_address_t      *addrp,
+	__unused kobject_description_t  des)
+{
+	return KERN_FAILURE;
+}
+""", """#if !MACH_IPC_DEBUG
+// (juicebox: crash reports) as a release kernel of today's: the type of the right's kernel object, its address 0
+// (patch-crash.py)
+static kern_return_t
+juicebox_port_kobject(mach_port_t task_port, mach_port_name_t name, natural_t *typep, mach_vm_address_t *addrp)
+{
+	ipc_space_t space = convert_port_to_space_check_type(task_port, NULL, TASK_FLAVOR_READ, FALSE);
+	ipc_entry_t entry;
+	ipc_port_t port;
+	kern_return_t kr;
+
+	if (space == IPC_SPACE_NULL) {
+		return KERN_INVALID_ARGUMENT;
+	}
+	kr = ipc_right_lookup_read(space, name, &entry);
+	if (kr != KERN_SUCCESS) {
+		ipc_space_release(space);
+		return kr;
+	}
+	/* space is read-locked and active */
+	if ((entry->ie_bits & MACH_PORT_TYPE_SEND_RECEIVE) == 0) {
+		is_read_unlock(space);
+		ipc_space_release(space);
+		return KERN_INVALID_RIGHT;
+	}
+	port = ip_object_to_port(entry->ie_object);
+	ip_lock(port);
+	is_read_unlock(space);
+	if (!ip_active(port)) {
+		ip_unlock(port);
+		ipc_space_release(space);
+		return KERN_INVALID_RIGHT;
+	}
+	*typep = (natural_t) ip_kotype(port);
+	*addrp = 0;
+	ip_unlock(port);
+	ipc_space_release(space);
+	return KERN_SUCCESS;
+}
+
+kern_return_t
+mach_port_kobject_from_user(
+	mach_port_t                     port,
+	mach_port_name_t                name,
+	natural_t                       *typep,
+	mach_vm_address_t               *addrp)
+{
+	return juicebox_port_kobject(port, name, typep, addrp);
+}
+
+kern_return_t
+mach_port_kobject_description_from_user(
+	mach_port_t                     port,
+	mach_port_name_t                name,
+	natural_t                       *typep,
+	mach_vm_address_t               *addrp,
+	kobject_description_t           des)
+{
+	kern_return_t kr = juicebox_port_kobject(port, name, typep, addrp);
+	if (kr == KERN_SUCCESS && des != NULL) {
+		des[0] = '\\0';
+	}
+	return kr;
+}
+""", "juicebox_port_kobject(mach_port_t")
 
 # darlingserver: the call
 edit(DS + "/scripts/generate-rpc-wrappers.py",
