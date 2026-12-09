@@ -9,6 +9,9 @@ export DPREFIX=${DPREFIX:-$HOME/.macos-prefix}
 LOG=$(mktemp /tmp/macos-boot.XXXXXX)
 stop() { for p in $(ps -eo pid,args | awk -v d="darlingserver $DPREFIX" 'index($0, d) && !/awk/ {print $1}'); do kill -9 "$p"; done; }
 stop; sleep 1
+# iokitd's trace (IOKITD_TRACE in its plist, make-root.sh: every GPU command) is this boot's alone. Kept across boots it
+# only grew: 5.3 GB on a lease that had booted all day, its disk 95% full.
+: > /tmp/iokitd.err
 # As many processors as the container's share of them (its cgroup's cpu.max): where the share is smaller than the
 # processors this may run on (8 of 9 in a Nimbus lease), the boot is held to the first so many of them. What Apple's
 # programs are told is then both what they can use and one more than the highest processor's number (install.sh:

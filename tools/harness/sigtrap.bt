@@ -1,0 +1,11 @@
+// Every SIGTRAP in the lease, raised and delivered, with the user stack of the thread (Apple's code keeps frame
+// pointers): how an Apple process ended by a trap (a failed assertion, libdispatch's crashes), without a debugger.
+// tracefs must be mounted (mount -t tracefs nodev /sys/kernel/tracing); bpftrace from apt.
+//   bpftrace tools/harness/sigtrap.bt > sigtrap.log
+// Addresses map through the process's /proc/<pid>/maps (ui-watch.sh keeps launchd's); dyld's shared cache is fixed.
+tracepoint:signal:signal_generate /args->sig == 5/ {
+  printf("%s SIGTRAP to %d (code %d) from pid %d tid %d comm %s\n%s\n", strftime("%H:%M:%S", nsecs), args->pid, args->code, pid, tid, comm, ustack(perf, 40));
+}
+tracepoint:signal:signal_deliver /args->sig == 5/ {
+  printf("%s SIGTRAP delivered in pid %d tid %d comm %s (code %d)\n%s\n", strftime("%H:%M:%S", nsecs), pid, tid, comm, args->code, ustack(perf, 40));
+}
