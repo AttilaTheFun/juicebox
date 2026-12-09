@@ -282,7 +282,10 @@ memory reaches the simulator's processes as the surface's own pages, not a snaps
 Calendar widget draw). No input (touches, keys),
 no app install tried, no audio, tvOS and watchOS not tried. On the Mac side: see the state below (the default
 wallpaper, Dock icons, shadows). FSEvents streams register and deliver nothing. `sudo` works; real passwords at a
-login window do not (the user is logged in automatically).
+login window do not (the user is logged in automatically). Files are reported as owned by the caller (its effective
+ID; #71), not by their real owner, so whatever checks owners strictly complains: `sudo` with a password (its
+timestamp directory is "the user's"), some installers, codesign's checks, ssh's key-permission checks. tester's
+passwordless `sudo` avoids it.
 
 State (2026-12-01, macOS 27.0.1 26A434, in one Nimbus container lease):
 
