@@ -92,6 +92,19 @@ Xcode 27.2, the iOS 27.2 simulator runtime and Xcode's Metal toolchain already i
 Lease it with `container_lease {image: "juicebox", disk_gb: 120}` and boot it as below (step 3); nothing has to be
 downloaded or copied first.
 
+The name `juicebox` is pinned to a version:
+
+| version | what it is | memory |
+|---|---|---|
+| `local/juicebox:2` (what `juicebox` gets, since 2026-12-09) | `:1` plus `tools/harness/setup.sh` at main (#81) and one completed first boot with a clean Visor build: the system's first-run work (icon caches and the like) is done | 16 GB is enough |
+| `local/juicebox:1` (by its full name) | juicebox v0.1.0, never booted | **24 GB** (`memory_gb: 24`) if its first boot builds anything |
+
+A never-booted image does its first-run work in its first boot, and with a build at the same time the GPU host's
+shared memory (x86Sim's mtlvk) grows past 5 GB: a 16 GB lease ran out of memory and stopped answering. With the
+first boot done, it levels off at about 2.5 GB. So a lease of `:1` (or of any image saved before its first boot)
+gets 24 GB, or its first boot is left to finish before a build starts. The next image to be saved should get its
+first boot first, as `:2` did.
+
 **The image is private and is not to be redistributed.** It contains Apple's software. It stays in Nimbus' own
 store (or a private registry) and never goes to a public registry, a public asset, or anywhere outside. This
 repository holds none of Apple's files and stays that way; a container built from it by the steps below gets them
