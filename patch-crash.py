@@ -571,4 +571,20 @@ edit(SX, "void sigexc_thread_setup(void)\n{\n",
      "\tLINUX_SYSCALL(__NR_prctl, 15 /* PR_SET_NAME */, \"mldr\", 0UL, 0UL, 0UL);\n",
      "(juicebox: thread names) a new thread has no name")
 
+# applehost's way to the emulation's set_thread_handles (its interface, __darling_applehost_interface), with which it
+# registers the main thread's handles as Apple's libpthread has them: its dispatch queue's slot, from which the
+# report names the crashed thread's queue ("com.apple.main-thread" on a Mac; the emulation had registered the kernel
+# side's own pthread, whose slot is always empty)
+BT = D + "/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c"
+edit(BT, "\tvoid* (**user_state)(void*, void**);\n};",
+     "\tvoid* (**user_state)(void*, void**);\n\tvoid (*set_thread_handles)(unsigned long); // (juicebox: thread names)\n};",
+     "void (*set_thread_handles)(unsigned long); // (juicebox: thread names)")
+edit(BT, "\t\t&__darling_user_state_hook,\n\t};",
+     "\t\t&__darling_user_state_hook,\n\t\t(void (*)(unsigned long)) &set_thread_handles,\n\t};",
+     "(void (*)(unsigned long)) &set_thread_handles,")
+edit(BT, "extern void* (*__darling_user_state_hook)(void*, void**);\n",
+     "extern void* (*__darling_user_state_hook)(void*, void**);\n"
+     "extern void set_thread_handles(unsigned long pthread_handle); // (juicebox: thread names)\n",
+     "extern void set_thread_handles(unsigned long pthread_handle);")
+
 print("patch-crash.py: applied")
