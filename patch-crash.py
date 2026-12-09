@@ -508,6 +508,32 @@ void DarlingServer::Call::CrashNotify::processCall() {
 		timeout = (uint32_t) strtoul(setting, nullptr, 10);
 	}
 
+	// A job that crashes again and again is said, whether reports are on or not (boot-run.sh warns of it; the ones
+	// known are disabled: tools/harness/disabled-jobs.py, docs/tracing.md "Jobs disabled in juicebox"): once a name
+	// has crashed three times within a minute.
+	if (process) {
+		std::string crashed = process->executablePath();
+		auto slash = crashed.rfind('/');
+		if (slash != std::string::npos)
+			crashed = crashed.substr(slash + 1);
+		static std::mutex crashTimesLock;
+		static std::map<std::string, std::deque<time_t>> crashTimes;
+		time_t now = time(nullptr);
+		size_t count;
+		{
+			std::unique_lock lock(crashTimesLock);
+			auto& times = crashTimes[crashed];
+			times.push_back(now);
+			while (!times.empty() && times.front() < now - 60)
+				times.pop_front();
+			count = times.size();
+		}
+		if (count == 3) {
+			callLog.error() << "crash loop: " << crashed << " crashed 3 times within a minute (signal " << _body.bsd_signal
+				<< "; docs/tracing.md, \"Jobs disabled in juicebox\")" << callLog.endLog;
+		}
+	}
+
 	if (!thread || !process) {
 		code = -ESRCH;
 	} else if (timeout > 0 && process->nsid() != 1) {
@@ -582,7 +608,8 @@ void DarlingServer::Call::CrashNotify::processCall() {
 
 void DarlingServer::Call::Sigprocess::processCall() {
 """, "void DarlingServer::Call::CrashNotify::processCall() {")
-for inc in ("#include <fstream>\n", "#include <sstream>\n", "#include <algorithm>\n", "#include <iterator>\n"):
+for inc in ("#include <fstream>\n", "#include <sstream>\n", "#include <algorithm>\n", "#include <iterator>\n",
+            "#include <mutex>\n", "#include <ctime>\n"):
     edit(CC, "#include <deque>\n", "#include <deque>\n" + inc, inc) # (after patch-tracing.py's <deque>, not inside its edit)
 
 # the path the process sees (the server keeps the host's: measured, the report said "/root/*/crasher")

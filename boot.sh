@@ -32,6 +32,8 @@ for path in sys.argv[1:3]:
         plistlib.dump(plist, f)
 PY
 : > /tmp/iokitd.err
+# the system jobs kept from starting, which crash again and again in the container (tools/harness/disabled-jobs.py)
+python3 "$(dirname "${BASH_SOURCE[0]}")/tools/harness/disabled-jobs.py" "$DPREFIX"
 # As many processors as the container's share of them (its cgroup's cpu.max): where the share is smaller than the
 # processors this may run on (8 of 9 in a Nimbus lease), the boot is held to the first so many of them. What Apple's
 # programs are told is then both what they can use and one more than the highest processor's number (install.sh:
