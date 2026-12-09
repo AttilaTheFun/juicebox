@@ -1658,3 +1658,91 @@ if "ST_NOSUID" not in s:
 			&& dserver_rpc_get_tracer(&tracer) == 0 && tracer == 0) {
 """, 1)
     open(p, "w").write(s)
+
+# A thread's entry in the table of TSD bases (arm64: the emulation finds a thread's TSD by its Linux thread pointer in
+# a table of 1024) is given back when the thread ends. None was: a process that had seen 1024 thread pointers in its
+# life had a full table, and its next threads found no TSD of their own but the zero page every such thread shares
+# (pthread_self 0, so their cancellation slot at 0x738, and one psynch record for all of them). Bazel's server, its
+# threads coming and going on glibc's stacks, had 770 entries 373 s into its life (79 threads alive) and crashed at
+# 1104 s, in pthread_cond_signal: SIGSEGV at 0x738 in the emulation's shim_uthread_is_cancelled (a waiter's
+# cancellation slot). An entry given back is marked, so that a search goes past it and a new thread may take it; the
+# table is four times larger too. Called by bsdthread_terminate, every thread's last call (workqueue threads too),
+# with signals blocked (psynch_inproc_thread_exit) and nothing after it that reads the TSD.
+p = src + "/xnu_syscall/machdep/impl/tls.c"
+s = open(p).read()
+if "sys_thread_clear_tsd_base" not in s:
+    old = "#define TSD_TABLE_BITS 10\n"
+    assert s.count(old) == 1
+    s = s.replace(old, "#define TSD_TABLE_BITS 12\n/* an entry whose thread has ended: a search goes past it, a new thread may take it */\n#define TSD_GIVEN_BACK (-1L)\n", 1)
+    old = "#define TSD_TABLE_SIZE (1u << TSD_TABLE_BITS)  /* 1024; > expected max thread count */\n"
+    assert s.count(old) == 1
+    s = s.replace(old, "#define TSD_TABLE_SIZE (1u << TSD_TABLE_BITS)  /* 4096: threads alive at once */\n", 1)
+    import re
+    m = re.search(r"static void tsd_set\(long tid, void\* base\)\n\{\n.*?behavior is undefined here\. \*/\n\}\n", s, re.S)
+    assert m, "tsd_set"
+    s = s[:m.start()] + """static void tsd_set(long tid, void* base)
+{
+	unsigned int i = tsd_hash(tid);
+	/* the thread's own entry, if it has one */
+	for (unsigned int step = 0; step < TSD_TABLE_SIZE; step++)
+	{
+		struct tsd_entry* e = &tsd_table[(i + step) & (TSD_TABLE_SIZE - 1)];
+		long entry_tid = e->tid;
+		if (entry_tid == tid)
+		{
+			e->base = base;
+			return;
+		}
+		if (entry_tid == 0)
+			break;
+	}
+	/* else the first entry that is free or given back */
+	for (unsigned int step = 0; step < TSD_TABLE_SIZE; step++)
+	{
+		struct tsd_entry* e = &tsd_table[(i + step) & (TSD_TABLE_SIZE - 1)];
+		long entry_tid = e->tid;
+		if ((entry_tid == 0 || entry_tid == TSD_GIVEN_BACK) && __sync_bool_compare_and_swap(&e->tid, entry_tid, tid))
+		{
+			e->base = base;
+			return;
+		}
+	}
+	/* Table full: more threads alive at once than it has entries. */
+}
+
+/* The calling thread's entry goes back (bsdthread_terminate: the thread's last call). Its base first, then the
+ * mark, so that a new thread that takes the entry finds no base until it has set its own. */
+void sys_thread_clear_tsd_base(void)
+{
+	long tid = current_tid();
+	unsigned int i = tsd_hash(tid);
+	publish_native_tsd_slot((void*) 0);
+	for (unsigned int step = 0; step < TSD_TABLE_SIZE; step++)
+	{
+		struct tsd_entry* e = &tsd_table[(i + step) & (TSD_TABLE_SIZE - 1)];
+		long entry_tid = e->tid;
+		if (entry_tid == tid)
+		{
+			e->base = (void*) 0;
+			__atomic_store_n(&e->tid, TSD_GIVEN_BACK, __ATOMIC_RELEASE);
+			return;
+		}
+		if (entry_tid == 0)
+			return;
+	}
+}
+""" + s[m.end():]
+    open(p, "w").write(s)
+
+p = src + "/xnu_syscall/bsd/impl/bsdthread/bsdthread_terminate.c"
+s = open(p).read()
+if "sys_thread_clear_tsd_base" not in s:
+    old = "	return __darling_thread_terminate(stackaddr, freesize, pthread_obj_size);\n"
+    assert s.count(old) == 1
+    s = s.replace(old, """#if defined(__aarch64__)
+	// (juicebox) the thread's entry in the table of TSD bases goes back: nothing from here on reads the TSD
+	extern void sys_thread_clear_tsd_base(void);
+	sys_thread_clear_tsd_base();
+#endif
+""" + old, 1)
+    open(p, "w").write(s)
