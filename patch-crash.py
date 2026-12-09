@@ -551,4 +551,24 @@ edit(SX, "\t\t\t\tkern_printf(\"sigexc: emulating default signal effects\\n\");\
      "\t\t\t\t}\n",
      "dserver_rpc_crash_notify(")
 
+# 4. Thread names, as the report shows them: a thread's name is its Linux name (comm), which pthread_setname_np sets.
+#    A thread no one named had Linux's: "mldr" (the loader every process is), or its creator's name, where macOS gives
+#    none (measured: the report's crashed thread was "mldr"; the Mac's has no name, only its queue). A new thread now
+#    starts as "mldr", and "mldr" reads as no name.
+edit(DS + "/src/thread.cpp", "\tstd::strncpy(name, comm.c_str(), nameSize - 1);\n\tname[nameSize - 1] = '\\0';\n",
+     "\tif (comm == \"mldr\") {\n\t\tcomm.clear(); // (juicebox: thread names) no one named it (patch-crash.py)\n\t}\n"
+     "\tstd::strncpy(name, comm.c_str(), nameSize - 1);\n\tname[nameSize - 1] = '\\0';\n",
+     "(juicebox: thread names) no one named it")
+PI = D + "/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c"
+edit(PI, "\t\tif (length > 0 && info->pth_name[length-1] == '\\n')\n\t\t\tinfo->pth_name[length-1] = 0;\n",
+     "\t\tif (length > 0 && info->pth_name[length-1] == '\\n')\n\t\t\tinfo->pth_name[length-1] = 0;\n"
+     "\t\t// (juicebox: thread names) Linux's name for a thread no one named (patch-crash.py)\n"
+     "\t\tif (strcmp(info->pth_name, \"mldr\") == 0)\n\t\t\tinfo->pth_name[0] = 0;\n",
+     "(juicebox: thread names) Linux's name for a thread no one named")
+edit(SX, "void sigexc_thread_setup(void)\n{\n",
+     "void sigexc_thread_setup(void)\n{\n"
+     "\t// (juicebox: thread names) a new thread has no name, as on macOS, not its creator's (patch-crash.py)\n"
+     "\tLINUX_SYSCALL(__NR_prctl, 15 /* PR_SET_NAME */, \"mldr\", 0UL, 0UL, 0UL);\n",
+     "(juicebox: thread names) a new thread has no name")
+
 print("patch-crash.py: applied")
