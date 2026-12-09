@@ -483,15 +483,16 @@ edit(TC, "\t\t\tcrash_kc_item(buf, cap, &used, 0x818 /* RESPONSIBLE_PID */, &res
      "\t\t\tcrash_kc_item(buf, cap, &used, 0x1001 /* EXIT_REASON_SNAPSHOT */, &reason, sizeof(reason));\n",
      "0x1001 /* EXIT_REASON_SNAPSHOT */")
 
-edit(DS + "/scripts/generate-rpc-wrappers.py",
-     "\t\t('signum', 'int32_t'),\n\t], [\n\t\t('result', 'int32_t'),\n\t]),\n]\n",
-     "\t\t('signum', 'int32_t'),\n\t], [\n\t\t('result', 'int32_t'),\n\t]),\n\n"
-     "\t# juicebox: a process about to die of a crash signal (see call.cpp, CrashNotify; patch-crash.py)\n"
-     "\t('crash_notify', [\n\t\t('bsd_signal', 'int32_t'),\n\t\t('thread_state', 'uint64_t'),\n\t\t('float_state', 'uint64_t'),\n"
-     "\t], [\n\t\t('result', 'int32_t'),\n\t]),\n]\n",
-     "('crash_notify', [")
+# (after the list, so that the text of the list the other scripts' edits end with stays as they left it: an edit
+# inside it would make them apply again when install.sh runs a second time)
+edit(DS + "/scripts/generate-rpc-wrappers.py", "]\n\nALLOWED_PRIVATE_TYPES = [\n",
+     "]\n\n# juicebox: a process about to die of a crash signal (see call.cpp, CrashNotify; patch-crash.py); last, so that\n"
+     "# no call's number moves\n"
+     "calls.append(('crash_notify', [\n\t('bsd_signal', 'int32_t'),\n\t('thread_state', 'uint64_t'),\n\t('float_state', 'uint64_t'),\n"
+     "], [\n\t('result', 'int32_t'),\n]))\n\nALLOWED_PRIVATE_TYPES = [\n",
+     "calls.append(('crash_notify', [")
 CC = DS + "/src/call.cpp"
-edit(CC, "void DarlingServer::Call::ThreadSuspended::processCall() {\n",
+edit(CC, "void DarlingServer::Call::Sigprocess::processCall() {\n",
      r"""// (juicebox: crash reports) The calling thread's process is about to die of a crash signal: it is reported as XNU
 // reports a corpse (dtape_thread_crash_notify(); patch-crash.py), and the answer comes once the reporter has answered,
 // or the time (JUICEBOX_CRASH_REPORTS, seconds; 0 or unset: off) is up. result: 0 nothing told, 1 told, 2 timed out.
@@ -579,10 +580,10 @@ void DarlingServer::Call::CrashNotify::processCall() {
 	_sendReply(code, result);
 };
 
-void DarlingServer::Call::ThreadSuspended::processCall() {
+void DarlingServer::Call::Sigprocess::processCall() {
 """, "void DarlingServer::Call::CrashNotify::processCall() {")
 for inc in ("#include <fstream>\n", "#include <sstream>\n", "#include <algorithm>\n", "#include <iterator>\n"):
-    edit(CC, "#include <map>\n", "#include <map>\n" + inc, inc)
+    edit(CC, "#include <deque>\n", "#include <deque>\n" + inc, inc) # (after patch-tracing.py's <deque>, not inside its edit)
 
 # the path the process sees (the server keeps the host's: measured, the report said "/root/*/crasher")
 edit(CC, "\t\tstd::string path = process->executablePath();\n",
@@ -626,21 +627,17 @@ edit(SX, "void sigexc_thread_setup(void)\n{\n",
      "\tLINUX_SYSCALL(__NR_prctl, 15 /* PR_SET_NAME */, \"mldr\", 0UL, 0UL, 0UL);\n",
      "(juicebox: thread names) a new thread has no name")
 
-# applehost's way to the emulation's set_thread_handles (its interface, __darling_applehost_interface), with which it
-# registers the main thread's handles as Apple's libpthread has them: its dispatch queue's slot, from which the
-# report names the crashed thread's queue ("com.apple.main-thread" on a Mac; the emulation had registered the kernel
-# side's own pthread, whose slot is always empty)
-BT = D + "/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c"
-edit(BT, "\tvoid* (**user_state)(void*, void**);\n};",
-     "\tvoid* (**user_state)(void*, void**);\n\tvoid (*set_thread_handles)(unsigned long); // (juicebox: thread names)\n};",
-     "void (*set_thread_handles)(unsigned long); // (juicebox: thread names)")
-edit(BT, "\t\t&__darling_user_state_hook,\n\t};",
-     "\t\t&__darling_user_state_hook,\n\t\t(void (*)(unsigned long)) &set_thread_handles,\n\t};",
-     "(void (*)(unsigned long)) &set_thread_handles,")
-edit(BT, "extern void* (*__darling_user_state_hook)(void*, void**);\n",
-     "extern void* (*__darling_user_state_hook)(void*, void**);\n"
-     "extern void set_thread_handles(unsigned long pthread_handle); // (juicebox: thread names)\n",
-     "extern void set_thread_handles(unsigned long pthread_handle);")
+# applehost's way to the emulation's set_thread_handles (a function of its own, exported as the applehost interface
+# is), with which it registers the main thread's handles as Apple's libpthread has them: its dispatch queue's slot,
+# from which the report names the crashed thread's queue ("com.apple.main-thread" on a Mac; the emulation had
+# registered the kernel side's own pthread, whose slot is always empty)
+BR = D + "/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.c"
+edit(BR, "#ifndef VARIANT_DYLD\nextern bool darling_foreign_libsystem(void);\n#endif\n",
+     "// (juicebox: thread names) applehost's: a thread's handles as its program's libpthread has them (patch-crash.py)\n"
+     "__attribute__((visibility(\"default\")))\nvoid __darling_set_thread_handles(uintptr_t pthread_handle)\n{\n"
+     "\tset_thread_handles(pthread_handle);\n}\n\n"
+     "#ifndef VARIANT_DYLD\nextern bool darling_foreign_libsystem(void);\n#endif\n",
+     "void __darling_set_thread_handles(uintptr_t pthread_handle)")
 
 # 5. ARM_THREAD_STATE, the unified flavor (MACHINE_THREAD_STATE), is a header (flavor, count) and then the state, in
 #    XNU's machine_thread_get_state() and _set_state(); darlingserver took and gave the bare 64-bit state, so a reader

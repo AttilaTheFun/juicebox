@@ -61,7 +61,6 @@ struct darling_applehost_interface
 	int (*get_tracer)(int* tracer);            // the process that traces this one, or 0
 	void (**thread_ports)(int port);           // bsdthread_terminate's: the ending thread's port name given back
 	void* (**user_state)(void* uc, void** call_uc); // a stopped thread's registers as a debugger sees them (user_state_hook)
-	void (*set_thread_handles)(unsigned long pthread_handle); // a thread's pthread (and dispatch queue slot) for the server
 };
 extern const struct darling_applehost_interface* __darling_applehost_interface(void);
 static const struct darling_applehost_interface* kernel;
@@ -1910,10 +1909,11 @@ static long bsdthread_register(long* args)
 	// emulation registered the kernel side's own, whose slot is always empty). The server answers the slot's address
 	// (THREAD_IDENTIFIER_INFO's dispatch_qaddr), from which a crash report names a thread's queue, as the Mac's names
 	// the crashed main thread's "com.apple.main-thread". The other threads come in with Apple's pthread already.
+	extern void __darling_set_thread_handles(uintptr_t pthread_handle) __attribute__((weak)); // (patch-crash.py)
 	struct thread_entry* main_thread = thread_entry(linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid), false);
-	if (features >= 0 && kernel->set_thread_handles && main_thread && main_thread->apple_tsd
+	if (features >= 0 && __darling_set_thread_handles && main_thread && main_thread->apple_tsd
 			&& main_thread->apple_tsd != (uint64_t) zero_tsd)
-		kernel->set_thread_handles(main_thread->apple_tsd - apple_tsd_offset);
+		__darling_set_thread_handles(main_thread->apple_tsd - apple_tsd_offset);
 	if (verbose)
 		LOG("applehost: bsdthread_register: Apple's thread_start 0x%llx, start_wqthread 0x%llx, TSD at +0x%llx; features 0x%lx\n",
 			apple_thread_start, apple_wqthread_start, apple_tsd_offset, features);
