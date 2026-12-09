@@ -275,6 +275,9 @@ int dtape_thread_crash_notify(dtape_thread_t* thread, int bsd_signal, const dtap
 	dtape_task_t* task = dtape_task_for_thread(thread);
 	if (xthread != current_thread())
 		return 0;
+	struct crash_hold* hold = malloc(sizeof(*hold));
+	if (hold == NULL)
+		return 0;
 
 	// as proc_prepareexit(): what the crash reporter finds in code[0] (signal, exception type, the code's low 20 bits)
 	mach_exception_data_type_t code[EXCEPTION_CODE_MAX];
@@ -293,9 +296,6 @@ int dtape_thread_crash_notify(dtape_thread_t* thread, int bsd_signal, const dtap
 	xthread->suspend_count++;
 	libsimple_lock_unlock(&thread->suspension_gate);
 
-	struct crash_hold* hold = malloc(sizeof(*hold));
-	if (hold == NULL)
-		return 0;
 	hold->timed_out = false;
 	hold->thread = xthread;
 	thread_reference(xthread);
