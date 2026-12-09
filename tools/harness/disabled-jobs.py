@@ -22,9 +22,7 @@ JOBS = [
 BOOTOUT = [
     ("system", "com.apple.mobileactivationd",
      "mobileactivationd: SIGTRAP after \"libMobileGestalt: invalid product id '(null)'\" and \"cannot find io registry "
-     "entry for IOPMUPrimary\", again every 10 s"),
-    ("system", "com.apple.rtcreportingd", "rtcreportingd: SIGTRAP, again and again"),
-    ("gui/501", "com.apple.avconferenced", "avconferenced: SIGSEGV soon after it starts, again and again"),
+     "entry for IOPMUPrimary\", again every 10 s (booted out at once: measured, no loop after it)"),
 ]
 JOBS = JOBS + BOOTOUT
 
