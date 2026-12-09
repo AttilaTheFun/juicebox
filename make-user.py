@@ -2,7 +2,8 @@
 # A local user in a root made by make-root.sh, without the system running: the user's record in the local
 # directory node (as opendirectoryd keeps it: a property list a user), a home, and, with --autologin, what
 # loginwindow reads to log the user in at boot (there is no keyboard to type a password with yet).
-#   make-user.py <root> <name> <password> [--uid 501] [--admin] [--autologin]
+#   make-user.py <root> <name> <password> [--uid 501] [--admin] [--autologin] [--sudo-nopasswd]
+# --sudo-nopasswd: the user's sudo asks nothing (/etc/sudoers.d/<name>), as a Nimbus Mac VM's runner's does.
 # The password is kept as macOS keeps one: a PBKDF2 (HMAC-SHA512) of it with a salt, in ShadowHashData.
 import argparse, hashlib, os, plistlib, uuid
 
@@ -11,6 +12,7 @@ parser.add_argument("root"); parser.add_argument("name"); parser.add_argument("p
 parser.add_argument("--uid", type=int, default=501)
 parser.add_argument("--admin", action="store_true")
 parser.add_argument("--autologin", action="store_true")
+parser.add_argument("--sudo-nopasswd", action="store_true")
 a = parser.parse_args()
 
 node = os.path.join(a.root, "private/var/db/dslocal/nodes/Default")
@@ -43,6 +45,17 @@ if a.admin:
         with open(group, "wb") as f:
             plistlib.dump(g, f, fmt=plistlib.FMT_BINARY)
 
+if a.sudo_nopasswd:
+    # sudo reads /etc/sudoers.d (the root's sudoers end with #includedir); a file there must be root's and not writable
+    # by others, or sudo ignores it
+    d = os.path.join(a.root, "private/etc/sudoers.d")
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, a.name)
+    with open(path, "w") as f:
+        f.write("%s ALL=(ALL) NOPASSWD: ALL\n" % a.name)
+    os.chown(path, 0, 0)
+    os.chmod(path, 0o440)
+
 home = os.path.join(a.root, "Users", a.name)
 for d in ("", "Library", "Library/Preferences", "Desktop", "Documents", "Downloads"):
     os.makedirs(os.path.join(home, d), exist_ok=True)
@@ -71,4 +84,4 @@ if a.autologin:
     os.makedirs(os.path.dirname(prefs), exist_ok=True)
     with open(prefs, "wb") as f:
         plistlib.dump(p, f, fmt=plistlib.FMT_BINARY)
-print("user %s (%d) in %s%s" % (a.name, a.uid, a.root, ", logged in at boot" if a.autologin else ""))
+print("user %s (%d) in %s%s%s" % (a.name, a.uid, a.root, ", logged in at boot" if a.autologin else "", ", sudo without a password" if a.sudo_nopasswd else ""))
