@@ -55,13 +55,94 @@ The Darling side is in `patch-tracing.py` (run by `install.sh`), applehost's in 
 
 ## Not yet
 
-- **Thread names.** lldb names a thread by its dispatch queue on a Mac (`queue = 'com.apple.main-thread'`). Here it
-  shows `name = 'mldr'`: the main thread's dispatch queue address is told to darlingserver from the kernel side's
-  pthread. Taking the program's pthread for it (an applehost hook) made launchd end by SIGTRAP at start, so it is
-  left as it was.
 - **PT_ATTACH (not EXC) by a process that is not the target's parent** is refused (ENOTSUP): Linux reports a stop
   only to the parent, so that tracer's wait could not see it, and the target would stay stopped. By the parent it
   works, and later signals stop the target once it knows it is traced (a stop for its tracer, a SIGTRAP). macOS has
   deprecated PT_ATTACH, and lldb does not use it.
 - **applehost's fault reporter** (`<root>/private/var/db/applehost-faults`) crashes on lldb's breakpoint trap while
   it reports it. Leave it off while debugging.
+
+## Crash reports (2026-12-09)
+
+A crash in CI is only useful with its report. On a Mac (Nimbus `xcode_27_2`) a program that crashes leaves
+`~/Library/Logs/DiagnosticReports/<name>-<date>.ips` within 2 s: Apple's ReportCrash writes it, with the exception,
+the crashed thread (by its queue, `com.apple.main-thread`) and its frames, symbolicated to file and line. In the
+container nothing was written. `tools/calls/crash-report.sh` checks it, on demand: `JUICEBOX_CRASH_REPORTS=20 bash
+tools/harness/boot-run.sh tools/harness/runs/crash-report.sh 400`. It is not in `regression.sh` while system jobs still
+crash-loop at boot (below): ReportCrash then throttles, and a run's report may not come. It goes back in once it
+passes reliably.
+
+| `crash-report.sh` (crasher.c's bad pointer) | Mac | container before | container now |
+|---|---|---|---|
+| the program ends by SIGSEGV | right | right | right |
+| a report in DiagnosticReports | right, within 2 s | none | right |
+| exception `EXC_BAD_ACCESS ... at 0x10`, termination `Segmentation fault: 11` | right | | right |
+| the crashed thread's queue `com.apple.main-thread`, first frame `crash_here` at `crasher.c:13` | right | | right |
+
+How a Mac does it, and what the container lacked (all in `patch-crash.py`, run by `install.sh`, and `applehost.c`):
+
+1. **launchd gives every process the reporter's port** as its exception port for EXC_RESOURCE and
+   EXC_CORPSE_NOTIFY (measured on the Mac: mask 0x2800, behavior identity-protected with
+   MACH_EXCEPTION_BACKTRACE_PREFERRED), through posix_spawn's exception-port action. The emulation's posix_spawn
+   didn't do that action, and darlingserver refused the backtrace-preferred flag, which its XNU predates.
+2. **The kernel tells that port of a crash once the process is dead**, as a corpse: EXC_CRASH is offered first (no
+   one takes it on a Mac), then EXC_CORPSE_NOTIFY with the crash information (XNU's `populate_corpse_crashinfo`:
+   exception codes, PID, path, the exit reason...), which the reporter maps with `task_map_corpse_info` before it reads
+   the corpse's threads and memory. A Linux process can't be kept once dead, so here the corpse is the dying process,
+   held: the emulation's signal handler, about to let a crash signal (SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGABRT,
+   SIGFPE, SIGSYS, SIGQUIT, SIGEMT) take its default action, asks darlingserver first (a new call, `crash_notify`),
+   which does the above and answers when the reporter has, or when the time is up. Never for launchd.
+3. **What the reporter asks of the corpse** that darlingserver refused or answered wrong: `mach_port_kobject` (only
+   on debug kernels in its XNU), `ARM_THREAD_STATE` without its header (every register one along),
+   `ARM_EXCEPTION_STATE64` (far, esr) and `ARM_PAGEIN_STATE`, and CoreSymbolication's exception port
+   (EXCEPTION_STATE_IDENTITY_PROTECTED).
+4. **Thread names and queues.** A thread no one named showed Linux's name, `mldr`; the main thread's dispatch-queue
+   slot was the kernel side's pthread's, which is always empty. Now no name, and Apple's pthread's slot (applehost,
+   at bsdthread_register), so the report (and lldb) names the queue.
+
+**The switch, off by default:** `JUICEBOX_CRASH_REPORTS` in the boot's environment (`boot.sh` passes it on): a
+number is the seconds a crashing process waits for its reporter (20 is a good one); unset or `0`, off, as before.
+Only crashing processes make the call.
+
+**Why off: the boot's own crashes.** In its first minute a boot has system jobs that crash, and always did, silently:
+cryptexd four times (libimage4 panics in `_darwin_el0_init`), geod again and again (GeoServices can't add its config
+listeners, then traps in a `dispatch_once`), and CleanupPreparePathService. With reports on, each is reported:
+ReportCrash falls behind, some reports outlast the hold, and their ReportCrashService then spins on the dead process
+for a minute and more. Measured, 300 spawns of `/usr/bin/true` after the boot: 1.7 s off, 4.5-4.9 s on. ReportCrash
+also throttles ("Too many events in rapid succession!" in its log): a crash during or just after the storm may get
+no report. The faults are follow-ups (cryptexd first, then geod, then CleanupPreparePathService); the default goes on
+once they are gone.
+
+**A report that won't come is said** in darlingserver's log (`<prefix>/private/var/log/dserver.log`), one line naming
+the process: `crash report: crasher (pid 4274, signal 11): no report, its reporter did not answer in 20 s`, or
+`... no reporter took it` (none set, or ReportCrash refused it).
+
+**Getting a report out of a lease:** the user's are in `<prefix>/Users/tester/Library/Logs/DiagnosticReports`, the
+root's in `<prefix>/Library/Logs/DiagnosticReports` (`<prefix>` is `/root/.macos-prefix`). A report is a JSON header
+line and a JSON body; `plutil -extract exception.type raw` in the container, or `python3` on the lease, reads it.
+
+**Not yet:** the report's `cpuType` reads `00000000` (a Mac's: `ARM-64`; `sysctl.proc_cputype` and
+`PROC_PIDARCHINFO` answer right in the container, so it comes from somewhere else). A simulator app's crash is not
+measured yet.
+
+## Jobs disabled in juicebox
+
+Some system jobs crash again and again in the container, which costs processor time and, with crash reports on, makes
+ReportCrash throttle. darlingserver says each one (`crash loop: <name> crashed 3 times within a minute`, reports on or
+off) and `boot-run.sh` prints it as a WARNING after the boot. `tools/harness/disabled-jobs.py`, run by `boot.sh` at
+every boot, keeps the ones it can off with launchd's own overrides (`<prefix>/private/var/db/com.apple.xpc.launchd/
+disabled.plist` and `disabled.501.plist`, as `launchctl disable` writes them; `launchctl print-disabled system` shows
+them; `--remove` takes them out). Each line there has its job's symptom; once the fault behind it is fixed, the line
+goes.
+
+| job | symptom (local/juicebox:2, 2026-12-09) | kept off? |
+|---|---|---|
+| `com.apple.security.cryptexd` (system) | libimage4 panics in `_darwin_el0_init` (SIGTRAP), every 10 s | yes, by the override |
+| `com.apple.privatecloudcomputed` (gui/501) | SIGTRAP soon after it starts, again and again | yes, by the override |
+| `com.apple.mobileactivationd` (system) | SIGTRAP after "libMobileGestalt: invalid product id '(null)'" and "cannot find io registry entry for IOPMUPrimary", every 10 s | no: launchd here starts it on demand though disabled; `launchctl bootout` early in the boot stops it (next) |
+| `com.apple.rtcreportingd` (system) | SIGTRAP, again and again | no; `launchctl bootout` early in the boot stops it (next) |
+| `com.apple.avconferenced` (gui/501) | SIGSEGV soon after it starts, again and again | no: started on demand though disabled; its gui domain is not up for a bootout at +5 s |
+| geod (GeoServices' XPC service) | SIGTRAP in a `dispatch_once` after "Could not add listener for GEOUseProductionURLs: GEOConfig.Server.Error", every few seconds early in the boot | no: no job of its own starts it |
+
+Next: a boot-time bootout for the jobs launchd starts anyway, then the faults themselves (mobileactivationd,
+cryptexd's libimage4, geod, CleanupPreparePathService and the rest), each its own item.
