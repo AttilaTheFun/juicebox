@@ -1905,6 +1905,15 @@ static long bsdthread_register(long* args)
 	args[0] = (long) applehost_thread_entry;
 	args[1] = (long) applehost_wqthread_entry;
 	long features = bsd(SYS_bsdthread_register, args);
+	// The main thread's handles as Apple's libpthread has them: its pthread, and so its dispatch queue's slot (the
+	// emulation registered the kernel side's own, whose slot is always empty). The server answers the slot's address
+	// (THREAD_IDENTIFIER_INFO's dispatch_qaddr), from which a crash report names a thread's queue, as the Mac's names
+	// the crashed main thread's "com.apple.main-thread". The other threads come in with Apple's pthread already.
+	extern void set_thread_handles(uintptr_t pthread_handle) __attribute__((weak));
+	struct thread_entry* main_thread = thread_entry(linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid), false);
+	if (features >= 0 && set_thread_handles && main_thread && main_thread->apple_tsd
+			&& main_thread->apple_tsd != (uint64_t) zero_tsd)
+		set_thread_handles(main_thread->apple_tsd - apple_tsd_offset);
 	if (verbose)
 		LOG("applehost: bsdthread_register: Apple's thread_start 0x%llx, start_wqthread 0x%llx, TSD at +0x%llx; features 0x%lx\n",
 			apple_thread_start, apple_wqthread_start, apple_tsd_offset, features);
