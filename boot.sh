@@ -2,6 +2,8 @@
 # Boots a container on Apple's root with a program of the root as its first process (Apple's launchd by default) for
 # some seconds, and shows what that process wrote. APPLEHOST_VERBOSE=1: every system call of every Apple process.
 #   boot.sh <Apple root> [program, default /sbin/launchd] [seconds, default 30]
+# Passed on to darlingserver: JUICEBOX_CRASH_REPORTS (crash reports: 0 off, else the seconds a crashing process waits
+# for its reporter; unset, 20; patch-crash.py), DSERVER_LOG_CATEGORIES and DTAPE_LOG_SAFE_STUBS (its logging).
 ROOT=${1:?usage: boot.sh <root> [program] [seconds]}
 INIT=${2:-/sbin/launchd}
 WAIT=${3:-30}
@@ -191,7 +193,7 @@ if [ -z "$METAL_HOST_READY" ] && [ -x "$MTLVK_BIN" ]; then
 	for i in $(seq 1 50); do [ -S "$MTLVK_SOCKET" ] && break; sleep 0.1; done
 fi
 # (a small environment: process 1 inherits it)
-env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" DPREFIX="$DPREFIX" ${APPLEHOST_VERBOSE:+APPLEHOST_VERBOSE=1} DARLING_LOWER_PATH="$ROOT" DSERVER_INIT_LOG="$LOG" DSERVER_INIT="$INIT" setsid timeout "$WAIT" darling shell true > /dev/null 2>&1 < /dev/null &
+env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" DPREFIX="$DPREFIX" ${APPLEHOST_VERBOSE:+APPLEHOST_VERBOSE=1} ${JUICEBOX_CRASH_REPORTS:+JUICEBOX_CRASH_REPORTS="$JUICEBOX_CRASH_REPORTS"} ${DSERVER_LOG_CATEGORIES:+DSERVER_LOG_CATEGORIES="$DSERVER_LOG_CATEGORIES"} ${DTAPE_LOG_SAFE_STUBS:+DTAPE_LOG_SAFE_STUBS=1} DARLING_LOWER_PATH="$ROOT" DSERVER_INIT_LOG="$LOG" DSERVER_INIT="$INIT" setsid timeout "$WAIT" darling shell true > /dev/null 2>&1 < /dev/null &
 sleep "$WAIT"; sleep 1
 stop
 [ -f /tmp/macos-mtlvk.pid ] && kill "$(cat /tmp/macos-mtlvk.pid)" 2>/dev/null
