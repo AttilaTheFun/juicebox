@@ -27,8 +27,17 @@ found yet: the trace of a SIGTRAP gives the trapping process's PID, and under re
 minute later. **Repro:** `echo 40000 > /proc/sys/kernel/pid_max` on a lease that has passed 40000, then
 `tools/harness/ui-watch.sh tools/harness/runs/uitest-catch.sh 15 3`.
 
+**Known issue, not fixed (2026-12-09).** Likely suspects, where a PID stands for a process past its life:
+- darlingserver's process registry, looked up by PID (`processRegistry().lookupEntryByNSID`), and its process kqchans
+  (EVFILT_PROC knotes), set up by PID (`Kqchan::Process::setup`). XNU keys a process knote by the proc itself, not
+  its PID; a generation or unique ID kept beside the PID would make reuse safe there.
+- launchd's and runningboardd's own bookkeeping of jobs by PID, fed by those knotes.
+Finding which one is a separate item.
+
 **For CI:** a job's lease is fresh and makes far fewer than `pid_max` (4194304) tasks; a lease that ran the thread
-stress tests should be rebooted before UI work.
+stress tests should be rebooted before UI work. `tools/harness/boot-run.sh` says so at each boot: a warning when the
+lease's PIDs have wrapped (tasks made since it started, from `/proc/stat`, past `pid_max`), and one when its disk is
+over 90% full.
 
 ## Not the cause (checked)
 
@@ -38,8 +47,9 @@ stress tests should be rebooted before UI work.
 
 ## Found on the way
 
-- iokitd's trace (`IOKITD_TRACE`, every GPU command, `/tmp/iokitd.err`) was never emptied: 5.3 GB, the lease's
-  disk at 95%. `boot.sh` now empties it at each boot.
+- iokitd's trace (`IOKITD_TRACE`, every GPU command, `/tmp/iokitd.err`) was on in every root and never emptied:
+  5.3 GB, the lease's disk at 95%. It is off now (`make-root.sh`; `boot.sh` takes it out of an older root's plist)
+  and on only for a boot with `IOKITD_TRACE=1`, emptied at each boot.
 
 ## Tools
 

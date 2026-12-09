@@ -70,6 +70,7 @@ chmod 755 root/sbin/mount
 touch root/private/var/db/.AppleSetupDone
 # Darling's IOKit server, started by Apple's launchd: a program of Darling's own, with Darling's libraries
 # (IOKITD_MTLVK_SOCKET: where the GPU's commands are executed, the socket of the mtlvk that boot.sh starts.
+# IOKITD_TRACE, every GPU command into /tmp/iokitd.err, is off: boot.sh turns it on for a boot with IOKITD_TRACE=1.
 # IOKITD_STAND_INS: services that are only there, with connections that take any call. The TimeSync driver's three:
 # clocksyncd waits for them, and WindowServer waits for clocksyncd's answer when it starts.)
 cat > root/System/Library/LaunchDaemons/dev.agent-sim.iokitd.plist <<'PLIST'
@@ -87,8 +88,6 @@ cat > root/System/Library/LaunchDaemons/dev.agent-sim.iokitd.plist <<'PLIST'
 	<dict>
 		<key>DYLD_ROOT_PATH</key>
 		<string>/Volumes/SystemRoot/usr/local/libexec/darling</string>
-		<key>IOKITD_TRACE</key>
-		<string>1</string>
 		<key>IOKITD_MTLVK_SOCKET</key>
 		<string>/Volumes/SystemRoot/tmp/macos-mtlvk.sock</string>
 		<key>IOKITD_STAND_INS</key>
