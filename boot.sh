@@ -3,7 +3,7 @@
 # some seconds, and shows what that process wrote. APPLEHOST_VERBOSE=1: every system call of every Apple process.
 #   boot.sh <Apple root> [program, default /sbin/launchd] [seconds, default 30]
 # Passed on to darlingserver: JUICEBOX_CRASH_REPORTS (crash reports: 0 off, else the seconds a crashing process waits
-# for its reporter; unset, 20; patch-crash.py), DSERVER_LOG_CATEGORIES and DTAPE_LOG_SAFE_STUBS (its logging).
+# for its reporter; unset, off; patch-crash.py), DSERVER_LOG_CATEGORIES and DTAPE_LOG_SAFE_STUBS (its logging).
 ROOT=${1:?usage: boot.sh <root> [program] [seconds]}
 INIT=${2:-/sbin/launchd}
 WAIT=${3:-30}

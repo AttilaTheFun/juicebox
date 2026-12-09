@@ -136,7 +136,8 @@ edit(EXC_TYPES, "#define MACH_EXCEPTION_MASK             (MACH_EXCEPTION_CODES |
 #    threads go on meanwhile (XNU's corpse has none running). Never for launchd (Darwin PID 1): a hung PID 1 is worse
 #    than a missing report.
 #    The boot switch: JUICEBOX_CRASH_REPORTS in darlingserver's environment: 0 turns it off; a number is the timeout in
-#    seconds; unset, 20 s. Only crashing processes pay; the others make no call.
+#    seconds; unset, off (the boot's own crashes make it costly for now: docs/tracing.md). Only crashing processes
+#    pay; the others make no call.
 DS = D + "/src/external/darlingserver"
 
 # duct-tape: the Mach exception that became the thread's signal (XNU's uu_exception, uu_code, uu_subcode)
@@ -493,14 +494,15 @@ CC = DS + "/src/call.cpp"
 edit(CC, "void DarlingServer::Call::ThreadSuspended::processCall() {\n",
      r"""// (juicebox: crash reports) The calling thread's process is about to die of a crash signal: it is reported as XNU
 // reports a corpse (dtape_thread_crash_notify(); patch-crash.py), and the answer comes once the reporter has answered,
-// or the time (JUICEBOX_CRASH_REPORTS, seconds; 0: off; unset: 20) is up. result: 0 nothing told, 1 told, 2 timed out.
+// or the time (JUICEBOX_CRASH_REPORTS, seconds; 0 or unset: off) is up. result: 0 nothing told, 1 told, 2 timed out.
+// A report that won't come (the time ran out, or the reporter refused it: it throttles) is said in the server's log.
 // Never for launchd (Darwin PID 1).
 void DarlingServer::Call::CrashNotify::processCall() {
 	int code = 0;
 	int32_t result = 0;
 	auto thread = _thread.lock();
 	auto process = thread ? thread->process() : nullptr;
-	uint32_t timeout = 20;
+	uint32_t timeout = 0; // (off unless asked for: docs/tracing.md, "Crash reports")
 	if (const char* setting = getenv("JUICEBOX_CRASH_REPORTS")) {
 		timeout = (uint32_t) strtoul(setting, nullptr, 10);
 	}
@@ -562,6 +564,13 @@ void DarlingServer::Call::CrashNotify::processCall() {
 			// the crashed thread's registers, as the reporter reads them (thread_get_state)
 			thread->loadStateFromUser(_header.architecture, _body.thread_state, _body.float_state);
 			result = dtape_thread_crash_notify(thread->_dtapeThread, _body.bsd_signal, &info, timeout);
+			if (result == 2) {
+				callLog.error() << "crash report: " << info.name << " (pid " << info.pid << ", signal " << _body.bsd_signal
+					<< "): no report, its reporter did not answer in " << timeout << " s" << callLog.endLog;
+			} else if (result == 0) {
+				callLog.error() << "crash report: " << info.name << " (pid " << info.pid << ", signal " << _body.bsd_signal
+					<< "): no report, no reporter took it (none set, or ReportCrash refused it: it throttles)" << callLog.endLog;
+			}
 		} catch (std::system_error e) {
 			code = -e.code().value(); // (as Sigprocess: the process went meanwhile)
 		}

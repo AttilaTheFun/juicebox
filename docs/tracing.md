@@ -97,9 +97,27 @@ How a Mac does it, and what the container lacked (all in `patch-crash.py`, run b
    slot was the kernel side's pthread's, which is always empty. Now no name, and Apple's pthread's slot (applehost,
    at bsdthread_register), so the report (and lldb) names the queue.
 
-**The switch:** `JUICEBOX_CRASH_REPORTS` in the boot's environment (`boot.sh` passes it on): `0` turns it off; a
-number is the seconds a crashing process waits for its reporter; unset, 20. Only crashing processes make the call.
+**The switch, off by default:** `JUICEBOX_CRASH_REPORTS` in the boot's environment (`boot.sh` passes it on): a
+number is the seconds a crashing process waits for its reporter (20 is a good one); unset or `0`, off, as before.
+Only crashing processes make the call. `regression.sh` runs the tracing checks with it on.
+
+**Why off: the boot's own crashes.** In its first minute a boot has system jobs that crash, and always did, silently:
+cryptexd four times (libimage4 panics in `_darwin_el0_init`), geod again and again (GeoServices can't add its config
+listeners, then traps in a `dispatch_once`), and CleanupPreparePathService. With reports on, each is reported:
+ReportCrash falls behind, some reports outlast the hold, and their ReportCrashService then spins on the dead process
+for a minute and more. Measured, 300 spawns of `/usr/bin/true` after the boot: 1.7 s off, 4.5-4.9 s on. ReportCrash
+also throttles ("Too many events in rapid succession!" in its log): a crash during or just after the storm may get
+no report. The faults are follow-ups (cryptexd first, then geod, then CleanupPreparePathService); the default goes on
+once they are gone.
+
+**A report that won't come is said** in darlingserver's log (`<prefix>/private/var/log/dserver.log`), one line naming
+the process: `crash report: crasher (pid 4274, signal 11): no report, its reporter did not answer in 20 s`, or
+`... no reporter took it` (none set, or ReportCrash refused it).
 
 **Getting a report out of a lease:** the user's are in `<prefix>/Users/tester/Library/Logs/DiagnosticReports`, the
 root's in `<prefix>/Library/Logs/DiagnosticReports` (`<prefix>` is `/root/.macos-prefix`). A report is a JSON header
 line and a JSON body; `plutil -extract exception.type raw` in the container, or `python3` on the lease, reads it.
+
+**Not yet:** the report's `cpuType` reads `00000000` (a Mac's: `ARM-64`; `sysctl.proc_cputype` and
+`PROC_PIDARCHINFO` answer right in the container, so it comes from somewhere else). A simulator app's crash is not
+measured yet.

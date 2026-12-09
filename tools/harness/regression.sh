@@ -22,7 +22,8 @@ rm -f "$P/private/var/db/applehost-no-direct"
 bash "$H/boot-run.sh" "$H/runs/xloop.sh" 900 || echo "the thread tests did not finish"
 grep -v "posix_spawn\|^start$\|^done$" /root/shots/xloop.txt
 # what a debugger needs (runs/tracing.sh): PT_TRACE_ME, TASK_DYLD_INFO, pthread_cancel of a Mach receive, lldb
-bash "$H/boot-run.sh" "$H/runs/tracing.sh" 600 || echo "the tracing checks did not finish"
+# (with crash reports on, for crash-report.sh: they are off by default)
+JUICEBOX_CRASH_REPORTS=20 bash "$H/boot-run.sh" "$H/runs/tracing.sh" 600 || echo "the tracing checks did not finish"
 grep -E ": (right|WRONG)" /root/shots/tracing.txt
 bash "$H/boot-run.sh" "$H/runs/screens.sh" 1000 || echo "the screens did not finish"
 grep "boot \|home after" /tmp/agent-sim-run.out
