@@ -181,7 +181,7 @@ edit(TK,
      "\tdtape_task_t* to = dtape_task_for_xnu_task(task);\n"
      "\tvoid* info = corpse->corpse_info;\n\tsize_t size = corpse->corpse_info_size;\n"
      "\tif (info == NULL)\n\t\treturn KERN_INVALID_ARGUMENT; // (not a corpse, as XNU answers)\n"
-     "\tuintptr_t address = dtape_hooks->task_allocate_pages(to->context, dtape_byte_count_to_page_count_round_up(size), VM_PROT_READ | VM_PROT_WRITE, 0, 0);\n"
+     "\tuintptr_t address = dtape_hooks->task_allocate_pages(to->context, 1 /* (it is at most 4 KiB: dtape_thread_crash_notify()) */, VM_PROT_READ | VM_PROT_WRITE, 0, 0);\n"
      "\tif (address == 0)\n\t\treturn KERN_RESOURCE_SHORTAGE;\n"
      "\tif (!dtape_hooks->task_write_memory(to->context, address, info, size))\n\t\treturn KERN_FAILURE;\n"
      "\t*kcd_addr_begin = address;\n\t*kcd_size = size;\n\treturn KERN_SUCCESS;\n};\n",
