@@ -1745,4 +1745,37 @@ if "sys_thread_clear_tsd_base" not in s:
 	sys_thread_clear_tsd_base();
 #endif
 """ + old, 1)
+# A thread's port name goes when the thread ends, as on a Mac: XNU's bsdthread_terminate gives back the send right a
+# thread is given at its start, and the kernel side holds one more of its own (applehost's kernel_identity). Kept,
+# every thread that ended left its name behind, and a process that had made some hundreds of thousands of threads
+# started new ones without a port (tools/threads/thread-ports.c). The emulation's bsdthread_terminate calls applehost
+# for it last, after the rest of the thread's exit (psynch, the joiner's semaphore, the guard table) and before the
+# thread's entry in the table of TSD bases goes and the thread checks out: as late as XNU does it, so that the name,
+# free again, can't be another right's while the thread is still on its way out.
+p = src + "/xnu_syscall/bsd/impl/bsdthread/bsdthread_terminate.c"
+s = open(p).read()
+if "__darling_thread_ports_hook" not in s:
+    old = "extern void _xtrace_thread_exit(void);\n"
+    assert s.count(old) == 1
+    s = s.replace(old, old + "\n// (juicebox) applehost's: the ending thread's port name given back (bsdthread_terminate's `port`)\nvoid (*__darling_thread_ports_hook)(int port) = 0;\n", 1)
+    call = "	// (juicebox) the thread's port name goes, as XNU's bsdthread_terminate gives it back\n	if (__darling_thread_ports_hook)\n		__darling_thread_ports_hook(port);\n"
+    tsd = "#if defined(__aarch64__)\n	// (juicebox) the thread's entry in the table of TSD bases goes back"
+    old = "	return __darling_thread_terminate(stackaddr, freesize, pthread_obj_size);\n"
+    assert s.count(old) == 1
+    anchor = tsd if tsd in s else old
+    s = s.replace(anchor, call + anchor, 1)
+    open(p, "w").write(s)
+
+p = src + "/xnu_syscall/bsd/bsd_syscall_table.c"
+s = open(p).read()
+if "thread_ports" not in s and "__darling_applehost_interface" in s:
+    old = "	int (*get_tracer)(int*);\n};"
+    assert s.count(old) == 1
+    s = s.replace(old, "	int (*get_tracer)(int*);\n	void (**thread_ports)(int);\n};", 1)
+    old = "		&dserver_rpc_get_tracer,\n	};"
+    assert s.count(old) == 1
+    s = s.replace(old, "		&dserver_rpc_get_tracer,\n		&__darling_thread_ports_hook,\n	};", 1)
+    old = "extern int dserver_rpc_get_tracer(int*);\n"
+    assert old in s
+    s = s.replace(old, old + "extern void (*__darling_thread_ports_hook)(int);\n", 1)
     open(p, "w").write(s)
