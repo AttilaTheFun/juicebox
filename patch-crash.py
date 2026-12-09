@@ -659,5 +659,15 @@ edit(TC, "\t\t\tcase ARM_DEBUG_STATE64:\n\t\t\t{\n\t\t\t\tif (*state_count < ARM
      "\t\t\t\t*state_count = ARM_EXCEPTION_STATE64_COUNT;\n\t\t\t\treturn KERN_SUCCESS;\n\t\t\t}\n"
      "\t\t\tcase ARM_DEBUG_STATE64:\n\t\t\t{\n\t\t\t\tif (*state_count < ARM_DEBUG_STATE64_COUNT)\n",
      "the fault of the thread's signal frame, as for x86_EXCEPTION_STATE64")
+# and ARM_PAGEIN_STATE, the error of a page-in that failed (XNU's thread->t_pagein_error): there are none here, so 0;
+# the report asked for it and noted the refusal
+edit(TC, "\t\t\tcase ARM_EXCEPTION_STATE64:\n\t\t\t{\n\t\t\t\t// (juicebox: crash reports) the fault of the thread's signal frame",
+     "\t\t\tcase ARM_PAGEIN_STATE:\n\t\t\t{\n"
+     "\t\t\t\t// (juicebox: crash reports) no page-in fails here (XNU: the thread's t_pagein_error)\n"
+     "\t\t\t\tif (*state_count < ARM_PAGEIN_STATE_COUNT)\n\t\t\t\t\treturn KERN_INVALID_ARGUMENT;\n"
+     "\t\t\t\tmemset(state, 0, ARM_PAGEIN_STATE_COUNT * sizeof(uint32_t));\n"
+     "\t\t\t\t*state_count = ARM_PAGEIN_STATE_COUNT;\n\t\t\t\treturn KERN_SUCCESS;\n\t\t\t}\n"
+     "\t\t\tcase ARM_EXCEPTION_STATE64:\n\t\t\t{\n\t\t\t\t// (juicebox: crash reports) the fault of the thread's signal frame",
+     "no page-in fails here (XNU: the thread's t_pagein_error)")
 
 print("patch-crash.py: applied")
