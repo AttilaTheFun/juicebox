@@ -55,10 +55,6 @@ The Darling side is in `patch-tracing.py` (run by `install.sh`), applehost's in 
 
 ## Not yet
 
-- **Thread names.** lldb names a thread by its dispatch queue on a Mac (`queue = 'com.apple.main-thread'`). Here it
-  shows `name = 'mldr'`: the main thread's dispatch queue address is told to darlingserver from the kernel side's
-  pthread. Taking the program's pthread for it (an applehost hook) made launchd end by SIGTRAP at start, so it is
-  left as it was.
 - **PT_ATTACH (not EXC) by a process that is not the target's parent** is refused (ENOTSUP): Linux reports a stop
   only to the parent, so that tracer's wait could not see it, and the target would stay stopped. By the parent it
   works, and later signals stop the target once it knows it is traced (a stop for its tracer, a SIGTRAP). macOS has

@@ -6,7 +6,8 @@
 #   lldb launch to a breakpoint: right
 #   * thread #1, queue = 'com.apple.main-thread', stop reason = signal SIGSTOP ... libsystem_kernel.dylib`__semwait_signal + 8
 #   lldb attach, backtrace through work: right
-# (In the container the thread is named 'mldr' for now, not by its queue.)
+# The container names the thread by its queue as well, since patch-crash.py (thread names) and applehost's main-thread
+# handles (2026-12-09).
 cd "$(dirname "$0")"
 xcrun clang -g -O0 -o lldb-target lldb-target.c || exit 1
 L=$(xcrun -f lldb)
