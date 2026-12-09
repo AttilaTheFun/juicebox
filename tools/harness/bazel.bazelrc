@@ -1,0 +1,11 @@
+# Bazel's system rc in the juicebox image (/etc/bazel.bazelrc in the root; setup.sh puts it there). Every user's
+# Bazel reads it before their own ~/.bazelrc (where Nimbus writes the address and key of its shared cache) and the
+# workspace's. docs/build-time.md has the numbers.
+
+# A disk cache in the lease: a clean build after another in the same lease reads what the first made (Visor: 292 s,
+# then 5-10 s; some 560 MB). It sits beside a remote cache, not instead of one.
+build --disk_cache=~/.cache/bazel-disk
+
+# --config=nosandbox: actions run without the darwin-sandbox (Visor's clean build: 202 s against 247-292 s). For
+# interactive and agent builds only, and off unless asked for: in CI the sandbox is the check for undeclared inputs.
+build:nosandbox --spawn_strategy=local

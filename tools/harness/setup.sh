@@ -28,6 +28,9 @@ cd "$J" && git fetch -q origin && git checkout -q -B run "origin/${BRANCH:-main}
 bash install.sh > /root/install.log 2>&1 || { echo "install.sh failed: /root/install.log"; exit 1; }
 ! grep -q "AssertionError\|FAILED\|error:" /root/install.log || { echo "install.sh reported errors: /root/install.log"; exit 1; }
 mkdir -p "$T" /root/shots
+# Bazel's system rc (tools/harness/bazel.bazelrc: a disk cache in the lease, --config=nosandbox), into the root so that
+# a saved image has it
+install -m 644 -o 0 -g 0 "$J/tools/harness/bazel.bazelrc" "${ROOT:-/root/macos2/root}/private/etc/bazel.bazelrc"
 rm -rf "$T/uitest" && cp -R "$J/tools/uitest" "$T/uitest"
 cp "$J"/tools/threads/*.c "$J"/tools/calls/*.c "$J"/tools/signals/*.c "$T/"
 OWNER=$(stat -c %u:%g "$T")
