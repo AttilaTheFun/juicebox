@@ -338,6 +338,18 @@ extern int ux_exception(int exception, mach_exception_code_t code, mach_exceptio
 edit(TC, "#include <kern/thread.h>\n", "#include <kern/thread.h>\n#include <kern/thread_call.h> // (juicebox: crash reports)\n",
      "#include <kern/thread_call.h> // (juicebox: crash reports)")
 
+# duct-tape: mach_port_kobject() (and its _description), which ReportCrashService asks of the crashed thread's port
+# before it reports (measured: the call answered KERN_FAILURE, and the service answered ReportCrash with result 5).
+# This XNU has them only on MACH_IPC_DEBUG kernels; a release kernel of today's answers the object's type, with the
+# address 0 outside DEVELOPMENT and DEBUG kernels, as here now.
+MD = DS + "/duct-tape/xnu/osfmk/ipc/mach_debug.c"
+edit(MD, "#if !MACH_IPC_DEBUG\nkern_return_t\nmach_port_kobject_from_user(",
+     "#if 0 // (juicebox: crash reports) was !MACH_IPC_DEBUG: a release kernel answers the type (patch-crash.py)\n"
+     "kern_return_t\nmach_port_kobject_from_user(", "#if 0 // (juicebox: crash reports)")
+edit(MD, "#if (DEVELOPMENT || DEBUG)\n\t*addrp = VM_KERNEL_UNSLIDE_OR_PERM(kaddr);\n#endif\n",
+     "\t*addrp = 0; // (juicebox: crash reports) as a release kernel\n"
+     "#if (DEVELOPMENT || DEBUG)\n\t*addrp = VM_KERNEL_UNSLIDE_OR_PERM(kaddr);\n#endif\n", "*addrp = 0; // (juicebox: crash reports)")
+
 # darlingserver: the call
 edit(DS + "/scripts/generate-rpc-wrappers.py",
      "\t\t('signum', 'int32_t'),\n\t], [\n\t\t('result', 'int32_t'),\n\t]),\n]\n",
