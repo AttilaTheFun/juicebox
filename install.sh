@@ -574,13 +574,6 @@ edit("/src/task.c", "dtape_task_audit_token(", [
 """),
     ("			*audit_token_p = task->xnu_task.audit_token;\n",
      "			*audit_token_p = dtape_task_audit_token(&task->xnu_task);\n"),
-    ("""		task->audit_token.val[6] = (unsigned int) task_info_in[0];
-		task->audit_token.val[0] = (unsigned int) task_info_in[1];
-""", """		dtape_task_audit_token_change_begin(task);
-		dtape_task_audit_token_set(task, 6, (unsigned int) task_info_in[0]);
-		dtape_task_audit_token_set(task, 0, (unsigned int) task_info_in[1]);
-		dtape_task_audit_token_change_end(task);
-"""),
 ])
 edit("/xnu/osfmk/ipc/ipc_kmsg.c", "dtape_task_audit_token(", [
     ("	trailer->msgh_audit = current_thread()->task->audit_token;\n",
@@ -756,17 +749,21 @@ new = """	if (task == TASK_NULL) {
 	if (flavor == 0x41554454 && task_info_count >= 2) {
 		// agent-sim (macos): the task's audit session and audit user
 		task_lock(task);
-		task->audit_token.val[6] = (unsigned int) task_info_in[0];
-		task->audit_token.val[0] = (unsigned int) task_info_in[1];
+		// (the token's words as one change: a reader sees all or none of it; see dtape_task_audit_token())
+		dtape_task_audit_token_change_begin(task);
+		dtape_task_audit_token_set(task, 6, (unsigned int) task_info_in[0]);
+		dtape_task_audit_token_set(task, 0, (unsigned int) task_info_in[1]);
+		dtape_task_audit_token_change_end(task);
 		task_unlock(task);
 		dtape_sq_task_tokens_changed(dtape_task_for_xnu_task(task));
 		return KERN_SUCCESS;
 	}
 	return flavor == TASK_TRACE_MEMORY_INFO ? KERN_NOT_SUPPORTED : KERN_INVALID_ARGUMENT;
 """
-if "task_info_in[1];" not in s:
+if new not in s:
     if "0x41554454" in s:
-        # (an earlier form of this edit, which took the session alone)
+        # (an earlier form of this edit: the session alone, or both words set one by one, which a reader could see half
+        # changed; until 2026-12-10 the later one was put back on every run over a tree an earlier run had patched)
         a = s.index("	if (flavor == 0x41554454")
         s = s[:a] + s[s.index("	return flavor == TASK_TRACE_MEMORY_INFO", a):]
     assert s.count(old) == 1
