@@ -3,7 +3,8 @@
 # found by darlingserver's "crash loop:" line, which boot-run.sh warns of; docs/tracing.md, "Jobs disabled in
 # juicebox"). They are disabled with launchd's own overrides, the files `launchctl disable` writes, so that
 # `launchctl print-disabled system` (or gui/501) shows them, and they stop being disabled with --remove, or when a line
-# goes from this list. The fault behind each is its own item: once it is fixed, the line goes.
+# moves to FIXED. The fault behind each is its own item: once it is fixed, its line moves to FIXED, whose overrides are
+# taken out at every boot (a lease's prefix keeps the ones an earlier boot wrote).
 # launchd here still starts some disabled jobs when their service is asked for: those (BOOTOUT) are also booted out at
 # boot, by a LaunchDaemon of the prefix's (dev.juicebox.bootout, in <prefix>/Library/LaunchDaemons), the system's at
 # once and a gui domain's once it is there; what it did is in /tmp/juicebox-bootout.out of the lease.
@@ -13,8 +14,6 @@ import os, plistlib, sys
 # (domain, label, symptom: what it does in the container, measured on local/juicebox:2, 2026-12-09): jobs the override
 # keeps off. (geod is an XPC service, which no job of its own starts: docs/tracing.md.)
 JOBS = [
-    ("system", "com.apple.security.cryptexd",
-     "cryptexd: libimage4 panics in _darwin_el0_init (SIGTRAP), again every 10 s"),
     ("gui/501", "com.apple.privatecloudcomputed", "privatecloudcomputed: SIGTRAP soon after it starts, again and again"),
 ]
 
@@ -26,15 +25,25 @@ BOOTOUT = [
 ]
 JOBS = JOBS + BOOTOUT
 
+# (domain, label, what fixed it): jobs this list kept off once, whose fault is fixed; their overrides are taken out
+FIXED = [
+    ("system", "com.apple.security.cryptexd",
+     "libimage4's panic: the device tree's /chosen, /defaults and the manifest's properties (iokitd), and "
+     "FSIOC_GET_GRAFT_INFO (applehost)"),
+]
+
 prefix = sys.argv[1]
 remove = "--remove" in sys.argv[2:]
 d = os.path.join(prefix, "private/var/db/com.apple.xpc.launchd")
 os.makedirs(d, exist_ok=True)
-for domain in sorted({j[0] for j in JOBS}):
+for domain in sorted({j[0] for j in JOBS + FIXED}):
     name = "disabled.plist" if domain == "system" else "disabled.%s.plist" % domain.split("/")[1]
     path = os.path.join(d, name)
     overrides = plistlib.load(open(path, "rb")) if os.path.exists(path) else {}
     wanted = dict(overrides)
+    for dom, label, _ in FIXED:
+        if dom == domain:
+            wanted.pop(label, None)
     for dom, label, _ in JOBS:
         if dom == domain:
             if remove:
