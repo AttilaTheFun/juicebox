@@ -104,9 +104,7 @@ so an older one may be gone:
 
 A never-booted image does its first-run work in its first boot, and with a build at the same time the GPU host's
 shared memory (x86Sim's mtlvk) grows past 5 GB: a 16 GB lease ran out of memory and stopped answering. With the
-first boot done, it levels off at about 2.5 GB. (Why it grew: iokitd never gave back what a process had made at
-the GPU's host once the process was gone, and a first boot has thousands of short-lived processes that draw. Fixed:
-a process's GPU client now deletes its objects at the host, and its shared memory, when it goes.) So a lease of `:1` (or of any image saved before its first boot)
+first boot done, it levels off at about 2.5 GB. So a lease of `:1` (or of any image saved before its first boot)
 gets 24 GB, or its first boot is left to finish before a build starts. The next image to be saved should get its
 first boot first, as `:2` and `:3` did.
 
