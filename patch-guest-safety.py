@@ -128,4 +128,35 @@ edit(MEM, "\tkern_return_t kr;\n\n\t// x86Sim: a large copy from a task",
      "\t// x86Sim: a large copy from a task",
      "a size that wraps the allocation or the range")
 
+# 10. Shared message queues (mach_sq.c, sq/mach-sq.c): their region is memory the task can write at any time, and the
+# server reads it as hostile (docs/guest-safety.md, "mach_sq.c"). Two loops were bounded by the task's own writes:
+SQ = DS + "/sq/mach-sq.c"
+MSQ = DS + "/duct-tape/src/mach_sq.c"
+# - the next set stamp went round again whenever the shared counter came to 0, which a task's own stores to the counter
+#   could make happen again and again, the server holding the region's lock (dtape_sq_pset_add()): 0 now gives 1
+edit(SQ, "\tfor (;;)\n\t{\n\t\tuint32_t s = __atomic_add_fetch(&v->q->stamp, 1, __ATOMIC_RELAXED);\n\t\tif (s != 0)\n"
+     "\t\t\treturn s;\n\t}\n",
+     "\t// (juicebox: guest safety; patch-guest-safety.py) not again until it is not 0: the task can write the counter\n"
+     "\tuint32_t s = __atomic_add_fetch(&v->q->stamp, 1, __ATOMIC_RELAXED);\n\treturn s != 0 ? s : 1;\n",
+     "the task can write the counter")
+# - a receive on a set tried its selection up to 64 times, and each may walk every member's queue (511 of them, 1280
+#   nodes each): a task can make every walk a retry. After a few retries the set leaves the mode, as when it is empty,
+#   and the receive goes on as XNU's own.
+edit(MSQ, "#define SQ_ATTEMPTS 64\n",
+     "#define SQ_ATTEMPTS 64\n"
+     "// (juicebox: guest safety; patch-guest-safety.py) a set's selections that come back to be tried again, before the set\n"
+     "// leaves the mode: each may walk every member's queue\n"
+     "#define SQ_SET_RETRIES 4\n",
+     "#define SQ_SET_RETRIES ")
+edit(MSQ, "\tfor (uint32_t attempt = 0; attempt < SQ_ATTEMPTS; attempt++) {\n\t\tdsq_set_pick_t pick;\n",
+     "\tuint32_t retries = 0; // (juicebox: guest safety)\n"
+     "\tfor (uint32_t attempt = 0; attempt < SQ_ATTEMPTS; attempt++) {\n\t\tdsq_set_pick_t pick;\n",
+     "uint32_t retries = 0; // (juicebox: guest safety)")
+edit(MSQ, "\t\tresult = dsq_set_select(&region->view, pslot->index, DSQ_EPOCH_ANY, &pick);\n\t\tif (result == DSQ_RETRY) {\n"
+     "\t\t\tdsq_set_exit(&region->view, pslot->index);\n\t\t\tcontinue;\n\t\t}\n",
+     "\t\tresult = dsq_set_select(&region->view, pslot->index, DSQ_EPOCH_ANY, &pick);\n\t\tif (result == DSQ_RETRY) {\n"
+     "\t\t\tdsq_set_exit(&region->view, pslot->index);\n"
+     "\t\t\tif (++retries >= SQ_SET_RETRIES) {\n\t\t\t\tgoto leave;\n\t\t\t}\n\t\t\tcontinue;\n\t\t}\n",
+     "if (++retries >= SQ_SET_RETRIES)")
+
 print("patch-guest-safety.py: applied")
