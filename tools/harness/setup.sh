@@ -30,9 +30,11 @@ cd "$J" && git fetch -q origin && git checkout -q -B run "origin/${BRANCH:-main}
 # new one copies)
 [ -z "$JUICEBOX_SETUP_AGAIN" ] && JUICEBOX_SETUP_AGAIN=1 exec bash "$J/tools/harness/setup.sh" "$@"
 bash install.sh > /root/install.log 2>&1 || { echo "install.sh failed: /root/install.log"; exit 1; }
-# (a compiler's or ninja's failure, or a Python edit's: install.log has the whole Darling build since its forks, whose
-# warnings name selectors such as "…filterResourceFork:error:")
-! grep -q "AssertionError\|^FAILED:\|: error:\|: fatal error:" /root/install.log || { echo "install.sh reported errors: /root/install.log"; exit 1; }
+# (a failed build ends install.sh with an error, above: build-darling.sh's second ninja pass must succeed. Its first pass
+# fails on purpose for Ruby's bundles, which link against CFNetwork before it is built, and the log has those
+# failures, and warnings that name selectors such as "…filterResourceFork:error:": so only a Python edit's failure,
+# which install.sh does not stop for, is looked for here)
+! grep -q "AssertionError" /root/install.log || { echo "install.sh reported errors: /root/install.log"; exit 1; }
 mkdir -p "$T" /root/shots
 # Bazel's system rc (tools/harness/bazel.bazelrc: a disk cache in the lease, --config=nosandbox), into the root so that
 # a saved image has it
