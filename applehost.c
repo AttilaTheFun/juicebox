@@ -1941,6 +1941,7 @@ static struct own_sysctl
 	// stopped and xcodebuild waited.
 	{ "security.mac.amfi.developer_mode_status", { 1 }, 4 },
 	{ "security.mac.sandbox.sentinel", "sb-0000000000000000", 20 },
+	{ "hw.machine", "arm64", 6 }, // (a Mac's; the emulation says Linux's "aarch64")
 	{ "hw.mempath", { 0 }, 4 },
 	{ "hw.model", "VirtualMac2,1", 14 }, // (with hw.target below: a virtual Mac. trustd's analytics throw without a model)
 	{ "hw.osenvironment", "", 1 },
@@ -2951,6 +2952,16 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				*(size_t*) args[3] = 2 * sizeof(int);
 				ret = 0;
 			}
+			break;
+		}
+		// hw.machine and hw.model by their numbers ({ CTL_HW, HW_MACHINE } and { CTL_HW, HW_MODEL }): ours, as by name.
+		// avconferenced's hardware settings ask for the model so, and compared the NULL the emulation's ENOENT left:
+		// a crash at every start.
+		if (args[1] == 2 && args[0] && ((const int*) args[0])[0] == 6 /* CTL_HW */
+			&& (((const int*) args[0])[1] == 1 || ((const int*) args[0])[1] == 2))
+		{
+			const char* name = ((const int*) args[0])[1] == 1 ? "hw.machine" : "hw.model";
+			ret = own_sysctl(own_sysctl_index(name, strlen(name) + 1), (void*) args[2], (size_t*) args[3], NULL, 0);
 			break;
 		}
 		// kern.hostid, which the emulation does not have: 0, as a Mac's is. libbsm reads it for the host of an

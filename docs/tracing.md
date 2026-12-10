@@ -149,11 +149,10 @@ goes.
 | `com.apple.privatecloudcomputed` (gui/501) | SIGTRAP soon after it starts, again and again | yes, by the override |
 | `com.apple.mobileactivationd` (system) | SIGTRAP after "libMobileGestalt: invalid product id '(null)'" and "cannot find io registry entry for IOPMUPrimary", every 10 s | yes: launchd starts it on demand though disabled, so it is also booted out at boot (`dev.juicebox.bootout`, from `disabled-jobs.py`) |
 | `com.apple.rtcreportingd` (system) | SIGTRAP, again and again | no: seen looping in some boots; not booted out yet |
-| `com.apple.avconferenced` | SIGSEGV soon after it starts, again and again | no: started on demand though disabled; no bootout found its job (gui/501, user/501) |
 
 Also seen looping now and then: the speech synthesizers' audio units (KonaSynthesizer, MacinTalkAUSP, MauiAUSP,
 SiriAUSP, WardaSynthesizer: SIGABRT) and cloudd (SIGABRT). Measured with the bootout (3 boots, reports on): the
-crash-report check passed once; geod and avconferenced still looped, and ReportCrash throttled.
+crash-report check passed once; geod and avconferenced still looped, and ReportCrash throttled (both fixed since).
 
 **geod, fixed.** It trapped at every start (SIGTRAP, every 4-7 s) because MobileGestalt answered its ProductType
 with nil: GeoServices reads the device's product type, name, version and class as it starts and force-unwraps each.
@@ -161,7 +160,18 @@ MobileGestalt takes ProductType from `sysctl hw.product`, which macOS 27 has bes
 on a virtual Mac) and the emulation lacked. applehost now answers it; geod starts once and stays up
 (measured: 5 boots with reports on, no geod crash; before, one every 4-7 s).
 
-Next: the faults themselves (avconferenced, cryptexd's libimage4, mobileactivationd, CleanupPreparePathService and
+**avconferenced, fixed.** (Its job is the LaunchAgent `com.apple.videoconference.camera`, which is why no bootout by
+its own name found it.) It crashed at every start, a NULL read 0.25 s in: its hardware settings ask for the model by
+number, `{ CTL_HW, HW_MODEL }`, which the emulation does not have, and compare the string they never got. applehost
+now answers `hw.model` and `hw.machine` by number as by name (and `hw.machine` as a Mac's, `arm64`, not Linux's
+`aarch64`). Found with applehost's trace (`applehost-verbose`: its last calls and the fault's backtrace), because
+ReportCrash's report of it has no threads and lldb, attached to a running process, is not told of its crash.
+Measured: 4 boots with reports on, avconferenced started once each and stayed up; before, a crash every 10 s. In
+those 4 boots no job crash-looped at all: the speech synthesizers' audio units, which had in 2 of the 3 boots before,
+did not either (not yet known why). Each boot still has one crash of CleanupPreparePathService and one of
+CarbonComponentScannerXPC.
+
+Next: the faults themselves (cryptexd's libimage4, mobileactivationd, CleanupPreparePathService and
 the rest), each its own item. The "libMobileGestalt: invalid product id '(null)'" line that mobileactivationd and
 many others log is another missing answer: a Mac's device tree has a `product-id` under `/product`, the container's
 none.
