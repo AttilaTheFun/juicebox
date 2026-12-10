@@ -10,6 +10,8 @@ import json
 import os
 import sys
 
+import patchedit
+
 D = sys.argv[1]
 EMU = D + "/src/external/xnu/darling/src/libsystem_kernel/emulation"
 SERVER = D + "/src/external/darlingserver"
@@ -23,19 +25,10 @@ EARLIER = {(e["file"], e["old"]): e["new_81"]
            for e in json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "patch-tracing-81.json")))}
 
 
-def edit(rel, old, new, count=1):
-    p = root + "/" + rel
-    s = open(p).read()
-    # (applied already: the new text is there; for a deletion, the old text is gone)
-    if (new and new in s) or (not new and old not in s):
-        return
-    earlier = EARLIER.get((rel, old))
-    if earlier and s.count(earlier) == 1:
-        open(p, "w").write(s.replace(earlier, new))
-        return
-    if s.count(old) != count:
-        sys.exit(f"patch-tracing.py: {p}: expected {count} of {old[:60]!r}, found {s.count(old)}")
-    open(p, "w").write(s.replace(old, new))
+def edit(rel, old, new, count=1, earlier=()):
+    # (patchedit.py) #81's text of the edit, where it has changed since, is an earlier version too
+    known = list(earlier) + ([EARLIER[(rel, old)]] if (rel, old) in EARLIER else [])
+    patchedit.edit(root + "/" + rel, old, new, earlier=known, count=count)
 
 
 # ---- PT_ATTACHEXC's stop as a Mach exception

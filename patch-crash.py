@@ -16,16 +16,15 @@
 #   patch-crash.py <darling checkout>       (run by install.sh before its build)
 import sys
 
+import patchedit
+
 D = sys.argv[1]
 
 
-def edit(path, old, new, marker):
-    s = open(path).read()
-    if marker in s:
-        return
-    assert s.count(old) == 1, (path, old[:60])
-    s = s.replace(old, new, 1)
-    open(path, "w").write(s)
+# (patchedit.py: done when the new text is there; an earlier version of it is brought up to this one; a version of it
+# that the edit does not list, found by its marker, fails)
+def edit(path, old, new, marker, earlier=()):
+    patchedit.edit(path, old, new, earlier=earlier, marker=marker)
 
 
 SPAWN = D + "/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/posix_spawn.c"
@@ -783,12 +782,11 @@ edit(ET, "#define EXCEPTION_IDENTITY_PROTECTED   4\n",
      "// (juicebox: crash reports) as xnu://12377 osfmk/mach/exception_types.h (patch-crash.py)\n"
      "#define EXCEPTION_STATE_IDENTITY_PROTECTED 5\n", "#define EXCEPTION_STATE_IDENTITY_PROTECTED 5")
 IT = DS + "/duct-tape/xnu/osfmk/kern/ipc_tt.c"
-s = open(IT).read()
-if "case EXCEPTION_STATE_IDENTITY_PROTECTED:" not in s:
-    old = "\t\tcase EXCEPTION_IDENTITY_PROTECTED: // xnu://10002.1.13\n"
-    assert s.count(old) == 4, "ipc_tt.c behaviors"
-    s = s.replace(old, old + "\t\tcase EXCEPTION_STATE_IDENTITY_PROTECTED: // (juicebox: crash reports; patch-crash.py)\n")
-    open(IT, "w").write(s)
+# (in each of the four switches on a behavior)
+patchedit.edit(IT, "\t\tcase EXCEPTION_IDENTITY_PROTECTED: // xnu://10002.1.13\n",
+               "\t\tcase EXCEPTION_IDENTITY_PROTECTED: // xnu://10002.1.13\n"
+               "\t\tcase EXCEPTION_STATE_IDENTITY_PROTECTED: // (juicebox: crash reports; patch-crash.py)\n",
+               marker="case EXCEPTION_STATE_IDENTITY_PROTECTED:", count=4)
 EX = DS + "/duct-tape/xnu/osfmk/kern/exception.c"
 edit(EX, "\tdefault:\n\t\tpanic(\"bad exception behavior!\");\n",
      "\t// (juicebox: crash reports) set, not delivered: no message for it here (patch-crash.py)\n"
