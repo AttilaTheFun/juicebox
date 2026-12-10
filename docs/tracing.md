@@ -193,4 +193,6 @@ none.
 `BootPolicy` service (a virtual Mac's AppleVPBootPolicy). With such a service registered, it opens its user client and
 traps on method 0's empty answer. On a Mac that user client refuses programs without Apple's private entitlement
 (`kIOReturnNotPermitted`, root included), so its answers can't be measured from outside, and a guessed answer would
-not be a fix. The override and the bootout keep it from looping.
+not be a fix. The override and the bootout keep it from looping. If it ever matters, the way on is to read how
+mobileactivationd takes method 0's reply apart (decompiling Apple's code is allowed for juicebox, unlike for Apple
+Cross) and answer in that form.
