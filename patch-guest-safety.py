@@ -204,4 +204,39 @@ edit(THREADCPP, "\t\t// perform the work\n\t\tfunc();\n",
      "\t\t\tthreadLog.error() << \"kernel work threw; dropped, not the server\" << threadLog.endLog;\n\t\t}\n",
      "kernel work threw (")
 
+# 13. (docs/guest-safety.md #10) A thread whose interrupted call was resumed (an interrupt's call made a syscall-return
+# into it) and blocked again with a continuation, getting another interrupt or call meanwhile: doWork threw "both a
+# pending call and a pending continuation", or after it "Need to schedule interrupt for processing, but thread has
+# pending call". Server::_worker caught it, but doWork holds the thread's _rwlock there by hand (it may keep no locals
+# with destructors), so the lock stayed held: the next look at the thread hung, or threw through C. Now the pending
+# call waits with the interrupts, as setPendingCall queues one, and the interrupts wait for a pending call.
+edit(THREADCPP,
+     "\t\t\tif (_pendingCallOverride) {\n"
+     "\t\t\t\tthrow std::runtime_error(\"Thread has both a pending call and a pending continuation\");\n\t\t\t}\n",
+     "\t\t\tif (_pendingCallOverride) {\n"
+     "\t\t\t\t// (juicebox: guest safety; patch-guest-safety.py) an interrupted call resumed and blocked again: the new\n"
+     "\t\t\t\t// call waits its turn with the interrupts (a throw here left _rwlock held)\n"
+     "\t\t\t\tmicrothreadLog.warning() << _tid << \"(\" << _nstid << \"): pending call \" << static_cast<int>(_pendingCall->number()) << \" while a resumed interrupted call waits: queued\" << microthreadLog.endLog;\n"
+     "\t\t\t\t_pendingInterrupts.push(std::exchange(_pendingCall, nullptr));\n"
+     "\t\t\t}\n\t\t\telse {\n",
+     "while a resumed interrupted call waits: queued")
+edit(THREADCPP,
+     "\t\t\tmicrothreadLog.error() << _tid << \"(\" << _nstid << \"): pending call \" << static_cast<int>(_pendingCall->number()) << \" and a pending continuation: continuation dropped\" << microthreadLog.endLog;\n"
+     "\t\t\t_continuationCallback = nullptr;\n\t\t}\n",
+     "\t\t\tmicrothreadLog.error() << _tid << \"(\" << _nstid << \"): pending call \" << static_cast<int>(_pendingCall->number()) << \" and a pending continuation: continuation dropped\" << microthreadLog.endLog;\n"
+     "\t\t\t_continuationCallback = nullptr;\n\t\t\t}\n\t\t}\n",
+     "\t\t\t_continuationCallback = nullptr;\n\t\t\t}\n\t\t}\n")
+edit(THREADCPP,
+     "\t\tif (!_terminating && !_dead && !_pendingInterrupts.empty()) {\n"
+     "\t\t\tif (_pendingCall) {\n"
+     "\t\t\t\tthrow std::runtime_error(\"Need to schedule interrupt for processing, but thread has pending call\");\n\t\t\t}\n\n",
+     "\t\tif (!_terminating && !_dead && !_pendingInterrupts.empty() && _pendingCall) {\n"
+     "\t\t\t// (juicebox: guest safety; patch-guest-safety.py) a call is pending: the interrupts wait for it (they are\n"
+     "\t\t\t// taken when it is done, here again); a throw here left _rwlock held\n"
+     "\t\t\tif (!_pendingCallOverride)\n"
+     "\t\t\t\tServer::sharedInstance().scheduleThread(shared_from_this());\n"
+     "\t\t}\n"
+     "\t\telse if (!_terminating && !_dead && !_pendingInterrupts.empty()) {\n",
+     "the interrupts wait for it (they are")
+
 print("patch-guest-safety.py: applied")

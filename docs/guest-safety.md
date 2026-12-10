@@ -20,7 +20,7 @@ an assert, a hook meant for the server's own kernel threads, or the server's own
 | 7 | `mach_vm_region` on a dead task's port: an ESRCH thrown through C code | yes: no region |
 | 8 | the memory hooks catch only `system_error` | not reachable (audited 2026-12-10): what they call throws only `system_error` (and `bad_alloc`); `catch (...)` everywhere would be cheap hardening |
 | 9 | a copy-in from a task whose size wraps its buffer's allocation | yes: KERN_INVALID_ARGUMENT |
-| 10 | an interrupt entered while an interrupted call is resumed and blocks again (`_pendingCallOverride`): `doWork` throws ("both a pending call and a pending continuation", or at `doneWorking` "... thread has pending call") | caught (`Server::_worker`), but the thread's `_rwlock` stays locked: a later hang, or a throw through C. A queue instead is next |
+| 10 | an interrupt entered while an interrupted call is resumed and blocks again (`_pendingCallOverride`): `doWork` throws ("both a pending call and a pending continuation", or at `doneWorking` "... thread has pending call") | yes: no throw; the pending call waits with the interrupts, and the interrupts for a pending call (before: caught by `Server::_worker`, but the thread's `_rwlock` stayed held, a later hang or a throw through C) |
 | 11 | an exception message to the kernel's handler for a thread in its crash report: a pending signal with no interrupt | yes, by 3 |
 | 12 | the kernel's threads (through the kernel task): terminating or suspending one hangs the server | yes, by 1 |
 | 13 | the thread suspension hook threw for a thread not current, or with interrupts off | not reachable (audited 2026-12-10): every caller passes the current thread, and nothing disables interrupts while a call runs |
