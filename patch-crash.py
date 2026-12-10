@@ -516,6 +516,8 @@ edit(DS + "/scripts/generate-rpc-wrappers.py", "]\n\nALLOWED_PRIVATE_TYPES = [\n
      "], [\n\t('result', 'int32_t'),\n]))\n\nALLOWED_PRIVATE_TYPES = [\n",
      "calls.append(('crash_notify', [")
 CC = DS + "/src/call.cpp"
+# (the path in it is the one the process sees: the server keeps the host's, and measured, the report said
+# "/root/*/crasher". It was an edit of its own into this one's text, which made this one's never a patched tree's.)
 edit(CC, "void DarlingServer::Call::Sigprocess::processCall() {\n",
      r"""// (juicebox: crash reports) The calling thread's process is about to die of a crash signal: it is reported as XNU
 // reports a corpse (dtape_thread_crash_notify(); patch-crash.py), and the answer comes once the reporter has answered,
@@ -574,6 +576,9 @@ void DarlingServer::Call::CrashNotify::processCall() {
 		auto uuid = process->executableUuid();
 		memcpy(info.uuid, uuid.data(), sizeof(info.uuid));
 		std::string path = process->executablePath();
+		std::string vchroot = process->vchrootPath(); // (as the process sees it: inside its root)
+		if (!vchroot.empty() && path.size() > vchroot.size() && path.compare(0, vchroot.size(), vchroot) == 0 && path[vchroot.size()] == '/')
+			path = path.substr(vchroot.size());
 		strncpy(info.path, path.c_str(), sizeof(info.path) - 1);
 		auto slash = path.rfind('/');
 		std::string name = (slash == std::string::npos) ? path : path.substr(slash + 1);
@@ -632,17 +637,10 @@ void DarlingServer::Call::CrashNotify::processCall() {
 
 void DarlingServer::Call::Sigprocess::processCall() {
 """, "void DarlingServer::Call::CrashNotify::processCall() {")
-for inc in ("#include <fstream>\n", "#include <sstream>\n", "#include <algorithm>\n", "#include <iterator>\n",
-            "#include <mutex>\n", "#include <ctime>\n"):
-    edit(CC, "#include <deque>\n", "#include <deque>\n" + inc, inc) # (after patch-tracing.py's <deque>, not inside its edit)
-
-# the path the process sees (the server keeps the host's: measured, the report said "/root/*/crasher")
-edit(CC, "\t\tstd::string path = process->executablePath();\n",
-     "\t\tstd::string path = process->executablePath();\n"
-     "\t\tstd::string vchroot = process->vchrootPath(); // (as the process sees it: inside its root)\n"
-     "\t\tif (!vchroot.empty() && path.size() > vchroot.size() && path.compare(0, vchroot.size(), vchroot) == 0 && path[vchroot.size()] == '/')\n"
-     "\t\t\tpath = path.substr(vchroot.size());\n",
-     "std::string vchroot = process->vchrootPath(); // (as the process sees it")
+# (after patch-tracing.py's <deque>, not inside its edit; one edit, in the order the six edits it was left them)
+edit(CC, "#include <deque>\n",
+     "#include <deque>\n#include <ctime>\n#include <mutex>\n#include <iterator>\n#include <algorithm>\n#include <sstream>\n"
+     "#include <fstream>\n", "#include <fstream>\n")
 
 # the emulation: a crash signal's default action is preceded by the call
 SX = D + "/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c"
