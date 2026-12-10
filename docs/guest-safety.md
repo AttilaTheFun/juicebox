@@ -18,13 +18,18 @@ an assert, a hook meant for the server's own kernel threads, or the server's own
 | 5 | `interrupt_exit` with no interrupt entered: `top()`/`pop()` of an empty stack; the thread's default state freed | yes: refused (`patch-guest-safety.py`), and the default state is never freed (#88) |
 | 6 | `checkout` with an exec listener descriptor epoll refuses: `addMonitor` threw | by G1 (the process is ended) |
 | 7 | `mach_vm_region` on a dead task's port: an ESRCH thrown through C code | yes: no region |
-| 8 | the memory hooks catch only `system_error` | by G1 where they run in a call; not yet everywhere |
+| 8 | the memory hooks catch only `system_error` | not reachable (audited 2026-12-10): what they call throws only `system_error` (and `bad_alloc`); `catch (...)` everywhere would be cheap hardening |
 | 9 | a copy-in from a task whose size wraps its buffer's allocation | yes: KERN_INVALID_ARGUMENT |
-| 10 | an interrupt entered while a call is queued: `doWork` threw | by G1 (the process is ended); a queue instead is next |
+| 10 | an interrupt entered while an interrupted call is resumed and blocks again (`_pendingCallOverride`): `doWork` throws ("both a pending call and a pending continuation", or at `doneWorking` "... thread has pending call") | caught (`Server::_worker`), but the thread's `_rwlock` stays locked: a later hang, or a throw through C. A queue instead is next |
 | 11 | an exception message to the kernel's handler for a thread in its crash report: a pending signal with no interrupt | yes, by 3 |
 | 12 | the kernel's threads (through the kernel task): terminating or suspending one hangs the server | yes, by 1 |
-| 13 | the thread suspension hook threw for a thread not current, or with interrupts off | not yet |
+| 13 | the thread suspension hook threw for a thread not current, or with interrupts off | not reachable (audited 2026-12-10): every caller passes the current thread, and nothing disables interrupts while a call runs |
 | 14 | the crash hold: its timer, an assert in exception delivery, a dying thread suspended or resumed | yes (#88) |
+| 15 | the debug lists (`dserverdbg`'s `ps`, `lsport`, `lspset`, `lsmsg`): every entry written into a pipe before the reply that hands it over; a list past the pipe's 64 KB (a process with a few thousand ports, any process may ask of any) blocked the server's thread for good, and three never closed the pipe's writing end | yes: a memory file, rewound for the reader (`patch-guest-safety.py`) |
+| 16 | the kernel's own work (`kernelAsync`: timers' callouts, the calls of no thread) had no catch: a throw there ended the server | yes: said and dropped |
+| 17 | `push_reply`: the only call whose body size is not checked against what came (a short message is read past its end); its `reply_size` is the guest's (a huge one throws `bad_alloc`, which the main loop catches) | not yet |
+| 18 | a call for a thread whose call is suspended, sent by another thread of its process with its TID, replaces the suspended call (its stack freed while it may still be queued on a wait) | not yet (plausible, not traced to the end) |
+| 19 | a throw G1 catches leaves whatever locks the call held below it | hang risk, not a crash; not yet |
 
 ## mach_sq.c: the shared Mach queues
 

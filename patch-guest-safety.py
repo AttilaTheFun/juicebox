@@ -14,8 +14,8 @@ DS = D + "/src/external/darlingserver"
 
 # (patchedit.py: done when the new text is there; an earlier version of it is brought up to this one; a version of it
 # that the edit does not list, found by its marker, fails)
-def edit(path, old, new, marker, earlier=()):
-    patchedit.edit(path, old, new, earlier=earlier, marker=marker)
+def edit(path, old, new, marker, earlier=(), count=1):
+    patchedit.edit(path, old, new, earlier=earlier, marker=marker, count=count)
 
 
 THREAD = DS + "/src/thread.cpp"
@@ -158,5 +158,50 @@ edit(MSQ, "\t\tresult = dsq_set_select(&region->view, pslot->index, DSQ_EPOCH_AN
      "\t\t\tdsq_set_exit(&region->view, pslot->index);\n"
      "\t\t\tif (++retries >= SQ_SET_RETRIES) {\n\t\t\t\tgoto leave;\n\t\t\t}\n\t\t\tcontinue;\n\t\t}\n",
      "if (++retries >= SQ_SET_RETRIES)")
+
+# 11. The debug lists (a process's ports, a port set's members, the processes): each entry was written into a fresh
+# pipe before the reply that hands the reader its end, so a list longer than the pipe's 64 KB (a process with a few
+# thousand ports; any process may ask, of any process) blocked the server's thread for good. Three of them never
+# closed the pipe's writing end either. Now a memory file, which a write never blocks on, rewound for the reader.
+CALL = DS + "/src/call.cpp"
+edit(CALL, "void DarlingServer::Call::DebugListProcesses::processCall() {\n",
+     "// (juicebox: guest safety; patch-guest-safety.py) where a debug list is written before it is sent: a memory file (a\n"
+     "// pipe's write blocked once it was full, the reader having nothing yet); [1] writes, [0] goes to the reader\n"
+     "static int juiceboxDebugList(int ends[2]) {\n"
+     "\tends[0] = memfd_create(\"dserver-debug-list\", MFD_CLOEXEC);\n"
+     "\tends[1] = ends[0] >= 0 ? dup(ends[0]) : -1;\n"
+     "\treturn ends[1] >= 0 ? 0 : -errno;\n"
+     "}\n\n"
+     "static void juiceboxDebugListDone(int ends[2]) {\n"
+     "\tif (ends[1] >= 0)\n\t\tclose(ends[1]);\n"
+     "\tends[1] = -1;\n"
+     "\tif (ends[0] >= 0)\n\t\tlseek(ends[0], 0, SEEK_SET);\n"
+     "}\n\n"
+     "void DarlingServer::Call::DebugListProcesses::processCall() {\n",
+     "static int juiceboxDebugList(int ends[2]) {")
+edit(CALL, "\tcode = pipe(pipes);\n\tif (code == 0) {\n\t\tfor (const auto& process",
+     "\tcode = juiceboxDebugList(pipes);\n\tif (code == 0) {\n\t\tfor (const auto& process",
+     "\tcode = juiceboxDebugList(pipes);\n\tif (code == 0) {\n\t\tfor (const auto& process")
+edit(CALL, "\t\t\twrite(pipes[1], &debugProcess, sizeof(debugProcess));\n\t\t}\n\n\t\tclose(pipes[1]);\n\t}\n\n"
+     "\t_sendReply(code, processes.size(), pipes[0]);\n",
+     "\t\t\twrite(pipes[1], &debugProcess, sizeof(debugProcess));\n\t\t}\n\t}\n\n"
+     "\tjuiceboxDebugListDone(pipes);\n\t_sendReply(code, processes.size(), pipes[0]);\n",
+     "\tjuiceboxDebugListDone(pipes);\n\t_sendReply(code, processes.size(), pipes[0]);\n")
+edit(CALL, "\t\tcode = pipe(pipes);\n", "\t\tcode = juiceboxDebugList(pipes);\n", "\t\tcode = juiceboxDebugList(pipes);\n",
+     count=3)
+edit(CALL, "\t_sendReply(code, portCount, pipes[0]);\n", "\tjuiceboxDebugListDone(pipes);\n\t_sendReply(code, portCount, pipes[0]);\n",
+     "\tjuiceboxDebugListDone(pipes);\n\t_sendReply(code, portCount, pipes[0]);\n", count=3)
+
+# 12. Work the kernel runs on its own (kernelAsync: timers' callouts, the calls of no thread such as the debug lists):
+# a throw in it had no catch on the way up, so std::terminate ended the server. Now it is said, and the work dropped.
+THREADCPP = DS + "/src/thread.cpp"
+edit(THREADCPP, "\t\t// perform the work\n\t\tfunc();\n",
+     "\t\t// perform the work\n"
+     "\t\ttry { // (juicebox: guest safety; patch-guest-safety.py) a throw ended the server\n\t\t\tfunc();\n"
+     "\t\t} catch (const std::exception& e) {\n"
+     "\t\t\tthreadLog.error() << \"kernel work threw (\" << e.what() << \"); dropped, not the server\" << threadLog.endLog;\n"
+     "\t\t} catch (...) {\n"
+     "\t\t\tthreadLog.error() << \"kernel work threw; dropped, not the server\" << threadLog.endLog;\n\t\t}\n",
+     "kernel work threw (")
 
 print("patch-guest-safety.py: applied")
