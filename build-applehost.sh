@@ -12,7 +12,7 @@
 #   build-applehost.sh [darling checkout] [output]
 set -e
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-D=${1:-$HOME/darling}
+D=${1:-$([ -d "$HOME/darling-juicebox/.git" ] && echo "$HOME/darling-juicebox" || echo "$HOME/darling")}
 OUT=${2:-/usr/local/libexec/darling/usr/libexec/darling/applehost}
 SDK=$D/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
 SDKB=$D/build/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
