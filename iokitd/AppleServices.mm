@@ -3139,6 +3139,40 @@ void registerAppleServices(ServiceRegistry* registry)
 		@"display-scale": number(2),
 	});
 	chosen->registerInPlane(kIODeviceTreePlane, "chosen", IORegistryEntry::root());
+	// ... and under it the properties of the manifest the system was booted with, and of its objects: a virtual Mac's,
+	// what is that machine's own (its nonces, chip id, digests) zeros of their size
+	auto number64 = [](uint64_t value) { return [NSData dataWithBytes: &value length: 8]; };
+	static AppleService* manifest = new AppleService("IOService", @{
+		@"name": text("manifest-properties"),
+		@"CHIP": number64(0xfe00),
+		@"BORD": number64(0x20),
+		@"CEPO": number64(1),
+		@"SDOM": number64(1),
+		@"CPRO": number(1),
+		@"CSEC": number(1),
+		@"ECID": zeros(8),
+		@"BNCH": zeros(32),
+		@"snon": zeros(20),
+		@"snuf": zeros(48),
+		@"srvn": zeros(20),
+		@"tstp": zeros(8),
+		@"vugs": zeros(8),
+		@"apmv": text("27.0.1"),
+		@"love": text("26.1.434.0.0,0"),
+		@"prtp": text("VirtualMac2,1"),
+		@"sdkp": text("macosx"),
+		@"tagt": text("VMA2MACOSAP"),
+		@"tatp": text("vma2macos"),
+	});
+	manifest->registerInPlane(kIODeviceTreePlane, "manifest-properties", chosen);
+	static AppleService* manifestObject = new AppleService("IOService", @{
+		@"name": text("manifest-object-properties"),
+		@"DGST": zeros(48),
+		@"EKEY": number(1),
+		@"EPRO": number(1),
+		@"ESEC": number(1),
+	});
+	manifestObject->registerInPlane(kIODeviceTreePlane, "manifest-object-properties", chosen);
 	// /defaults: the platform's settings for the kernel, as a virtual Mac's (libimage4 looks it up after /chosen and
 	// /product, "failed to get defaults node")
 	static AppleService* defaults = new AppleService("IOPlatformDevice", @{
