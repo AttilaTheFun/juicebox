@@ -3090,6 +3090,55 @@ void registerAppleServices(ServiceRegistry* registry)
 		@"role": text("APV_GFX"),
 	});
 	gfx->registerInPlane(kIODeviceTreePlane, "gfx", armIO);
+	// /chosen: what the boot loader leaves the system about how it was booted and how securely, as a virtual Mac's
+	// (macOS 27.0.1) says it, without what is that machine's own (its chip's unique id, nonces, the boot volume's
+	// manifest hash and addresses: zeros or none). libimage4 reads it as a process starts (cryptexd panicked at every
+	// start, "failed to get chosen node").
+	auto zeros = [](size_t length) { return [NSMutableData dataWithLength: length]; };
+	static AppleService* chosen = new AppleService("IOService", @{
+		@"name": text("chosen"),
+		@"chip-id": number(0xfe00),
+		@"board-id": number(0x20),
+		@"chip-epoch": number(1),
+		@"security-domain": number(1),
+		@"certificate-production-status": number(1),
+		@"certificate-security-mode": number(1),
+		@"effective-production-status-ap": number(1),
+		@"effective-security-mode-ap": number(1),
+		@"effective-production-status-sep": number(0),
+		@"effective-security-mode-sep": number(0),
+		@"production-cert": number(1),
+		@"development-cert": number(0),
+		@"secure-boot": number(1),
+		@"security-downgradable": number(1),
+		@"mix-n-match-prevention-status": number(1),
+		@"system-trusted": number(1),
+		@"debug-enabled": number(0),
+		@"uid-aes-key": number(1),
+		@"gid-aes-key": number(1),
+		@"image4-supported": [NSData data],
+		@"image4-cert-type": number(0),
+		@"crypto-hash-method": text("sha2-384"),
+		@"boot-nonce-hash-method": text("sha2-384"),
+		@"secureboot-certificate-format": text("x509"),
+		@"secureboot-key-scheme": text("rsa4096"),
+		@"cryptex1-certificate-format": text("x509"),
+		@"cryptex1-key-scheme": text("rsa4096"),
+		@"cs-system-policy": text("default"),
+		@"boot-type": text("local"),
+		@"unique-chip-id": zeros(8),
+		@"die-id": zeros(8),
+		@"boot-manifest-hash": zeros(48),
+		@"osenvironment": zeros(32),
+		@"ephemeral-storage": number(0),
+		@"external-boot": number(0),
+		@"internal-use-only-unit": number(0),
+		@"engineering-use-only-unit": number(0),
+		@"darwinos-security-environment": number(0),
+		@"non-apple-or-untrusted-code": number(1),
+		@"display-scale": number(2),
+	});
+	chosen->registerInPlane(kIODeviceTreePlane, "chosen", IORegistryEntry::root());
 
 	// The disk the root is on, as a Mac has it: an APFS container (disk3) with the system volume (disk3s1), the
 	// sealed snapshot of it that is mounted as / (disk3s1s1) and the data volume (disk3s5). applehost names
