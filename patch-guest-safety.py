@@ -6,17 +6,16 @@
 #   patch-guest-safety.py <darling checkout>       (run by install.sh before its build, after patch-crash.py)
 import sys
 
+import patchedit
+
 D = sys.argv[1]
 DS = D + "/src/external/darlingserver"
 
 
-def edit(path, old, new, marker):
-    s = open(path).read()
-    if marker in s:
-        return
-    assert s.count(old) == 1, (path, old[:70], s.count(old))
-    s = s.replace(old, new, 1)
-    open(path, "w").write(s)
+# (patchedit.py: done when the new text is there; an earlier version of it is brought up to this one; a version of it
+# that the edit does not list, found by its marker, fails)
+def edit(path, old, new, marker, earlier=()):
+    patchedit.edit(path, old, new, earlier=earlier, marker=marker)
 
 
 THREAD = DS + "/src/thread.cpp"
