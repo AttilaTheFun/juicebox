@@ -25,3 +25,8 @@ the Mac VM's (`compare.py`), Visor's clean build with the container's processor 
 **Measuring a change**: compare two builds in one boot, swapping them every few seconds, with an A/A of the same
 build first for the noise; start each sample in a fresh shell (a long-lived shell keeps what it decided at its own
 start); time nothing in a boot's first minute; and note `/proc/loadavg` beside every number (docs/process-start.md).
+
+**A flake's A/B**: `ab.sh <run script> <rounds> <name>=<applehost>,<iokitd>...` boots the builds in turn, one boot
+each, `rounds` times, under `ui-watch.sh` (so launchd's end is caught as it happens), and counts the boots whose
+launchd ended (`/root/ab.out`). Alternating on one lease keeps what the lease has been through the same for both.
+For a failure that shows in one boot in four, 10 boots a side tells little; give the fix 20-30 (docs/ui-flake.md).
