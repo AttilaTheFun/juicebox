@@ -75,7 +75,8 @@ How a process is put together (`applehost.c` has the long version):
 |---|---|
 | `dscbake.c` | the dyld cache as files a Linux process maps as they are |
 | `applehost.c`, `build-applehost.sh` | the kernel side of an Apple process |
-| `build-darling.sh`, `install.sh` | Darling and x86Sim's mtlvk built from AttilaTheFun's forks at pinned commits, with juicebox's changes to them as commits there (`docs/darling-forks.md`: which forks, and how to change Darling); then applehost |
+| `build-darling.sh`, `install.sh` | Darling built from AttilaTheFun's forks at a pinned commit, with juicebox's changes to it as commits there (`docs/darling-forks.md`: which forks, and how to change Darling); mtlvk (`mtlvk/`) on AttilaTheFun/metal2vulkan; then applehost |
+| `mtlvk/` | the GPU's host: x86Sim's mtlvk (Metal's work on Vulkan through metal2vulkan), taken in on 2026-12-10 (`mtlvk/NOTICE`) |
 | `make-root.sh` | Apple's system volume and cache into a root directory |
 | `tools/metal/` | Metal programs that draw, read back and say what they got, for the Mac side and the simulator (its README) |
 | `tools/surface-picture.py` | a surface dumped by iokitd (`IOKITD_DUMP_SURFACES`, `IOKITD_DUMP_DISPLAY_ONLY`) as a picture: the composed desktop is the RGBA16Float one of the display's size |
@@ -323,9 +324,8 @@ State (2026-12-01, macOS 27.0.1 26A434, in one Nimbus container lease):
   launching and installing apps, input.
 - Compute passes run at the host (2026-12-01): a compute pipeline, its textures, samplers and buffers and its
   dispatches go to mtlvk as render passes do. Kernels with an imageblock (CoreAnimation's blurs, CoreImage's) need
-  mtlvk to be told the imageblock's size: apply `patches/mtlvk-imageblock-size.patch` in `~/x86sim` and build
-  `linux/mtlvk` again (`cargo build --release`). With an mtlvk as it comes, set `IOKITD_NO_IMAGEBLOCK_KERNELS` for
-  iokitd, or the first blur stops mtlvk.
+  mtlvk to be told the imageblock's size (`mtlvk/` has it; an x86Sim mtlvk without it needs
+  `IOKITD_NO_IMAGEBLOCK_KERNELS` set for iokitd, or the first blur stops mtlvk).
 - File watches work (kqueue's vnode events; no file was ever watched on arm64 before: see `install.sh` and
   `patch-kernel.py`), and FSEvents streams register (fseventsd starts; it delivers no events yet).
 - `sample <process>` works on a hung program (addresses only; `ipsw dyld a2s` on the root's own cache names them),
