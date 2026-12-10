@@ -799,6 +799,55 @@ class ParavirtGPUClient : public AppleUserClient
 public:
 	ParavirtGPUClient(uint32_t type) : AppleUserClient("AppleParavirtGPU", type, 0, nullptr) {}
 
+	// A client goes when its process lets go of it (iokitd deletes an object whose port has no senders left): what it
+	// made goes with it. The host's objects are under one connection of iokitd's for every process, which never ends,
+	// so the host could not tell: a process's buffers, textures and surfaces' memory stayed mapped in mtlvk for the
+	// whole boot, and its shared memory in iokitd (a first boot, with its thousands of short-lived processes that draw,
+	// grew mtlvk past 5 GB). Deleting an object the host doesn't have is nothing to it.
+	~ParavirtGPUClient() override
+	{
+		MetalHost* to = m_hostBase ? MetalHost::shared() : nullptr;
+		if (to)
+		{
+			auto gone = [&](uint64_t kind, uint32_t reference) {
+				vkmtl::Writer object;
+				object.u64(m_hostBase | kind | reference);
+				to->send(vkmtl::kObjectDelete, object.bytes);
+			};
+			// (what is over something before what it is over: pipelines, then functions and their libraries; textures,
+			// then the buffers and surfaces under them)
+			for (auto& p : m_hostPipelines)
+				gone(kHostPipeline, p.first);
+			for (auto& f : m_hostFunctions)
+				gone(kHostFunction, f.first);
+			for (uint32_t l : m_hostLibraries)
+				gone(kHostLibrary, l);
+			for (auto& t : m_hostTextures)
+				gone(kHostTexture, t.first);
+			for (auto& t : m_hostSamplers)
+				gone(kHostSampler, t.first);
+			for (uint32_t d : m_hostDepthStencils)
+				gone(kHostDepthStencil, d);
+			for (auto& b : m_hostBuffers)
+				gone(kHostBuffer, b.first);
+			for (auto& f : m_hostSurfaces)
+				gone(kHostSurface, f.first);
+			gone(kHostQueue, 0);
+			if (getenv("IOKITD_TRACE"))
+				fprintf(stderr, "iokitd: GPU client %p is gone: %zu textures, %zu buffers and %zu surfaces at the host deleted\n", this,
+					m_hostTextures.size(), m_hostBuffers.size(), m_hostSurfaces.size());
+		}
+		for (auto& m : m_memory)
+		{
+			if (m.second.bytes)
+				munmap(m.second.bytes, m.second.size);
+			if (m.second.fd >= 0)
+				close(m.second.fd);
+		}
+		for (auto& n : m_notificationPorts)
+			mach_port_deallocate(mach_task_self(), n.second);
+	}
+
 	// (client memory types: the two regions; then a notification queue, a piece of memory for command lists, a
 	// further block of resources' slots, a resource's own memory, each by its number)
 	enum : uint32_t { kMemoryFirstRegion = 1, kMemorySecondRegion = 2, kMemoryNotificationQueues = 0x100, kMemoryShared = 0x400,
@@ -1671,6 +1720,7 @@ private:
 		// the function's metallib is a library of the host's, of which it is the one function
 		vkmtl::Writer library;
 		library.u64(m_hostBase | kHostLibrary | reference).u64(length).put(memory->second.bytes + offset, length);
+		m_hostLibraries.insert(reference);
 		std::vector<uint8_t> answer;
 		std::string name;
 		if (to->call(vkmtl::kLibraryNew, library.bytes, &answer) && answer.size() >= 16 && *(const int32_t*) answer.data() == 0
@@ -1884,6 +1934,7 @@ private:
 		}
 		vkmtl::Writer made;
 		made.u64(m_hostBase | kHostDepthStencil | reference).put(&state, sizeof(state));
+		m_hostDepthStencils.insert(reference);
 		std::vector<uint8_t> answer;
 		bool taken = to->call(vkmtl::kDepthStencilNew, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
 		if (getenv("IOKITD_TRACE"))
@@ -2908,6 +2959,7 @@ private:
 	struct BufferTexture { uint32_t resource; uint64_t offset, length; };
 	std::map<uint32_t, BufferTexture> m_bufferTextures; // (for the trace: where a texture over a buffer has its bytes)
 	std::map<uint32_t, bool> m_hostSamplers;
+	std::set<uint32_t> m_hostLibraries, m_hostDepthStencils; // (for the client's end: what to delete at the host)
 	uint64_t m_lastBuffer[2][32] = {}; // (the buffer last bound to each vertex and fragment slot, as the host's)
 	uint32_t m_commandQueues = 0, m_notificationQueues = 0, m_resources = 0, m_sharedMemories = 0;
 	uint64_t m_resourceCursor = 0x114000;
