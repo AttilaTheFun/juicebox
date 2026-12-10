@@ -383,6 +383,9 @@ static struct thread_entry* thread_entry(long tid, bool make)
 #define SYS_coalition_info 459
 #define SYS_coalition_ledger 532
 #define SYS_dup2 90
+#define SYS_fsctl 242
+#define SYS_ffsctl 245
+#define FSIOC_GET_GRAFT_INFO 0xc0104a66ul // _IOWR('J', 102, fsioc_get_graft_info_t)
 #define SYS_mprotect 74
 #define SYS_madvise 75
 #define SYS_crossarch_trap 38
@@ -2994,6 +2997,19 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				LOG("applehost[%d]: sysctl { %d, %d, %d } (%ld numbers) = %ld\n", trace_pid, ((const int*) args[0])[0],
 					((const int*) args[0])[1], args[1] >= 3 ? ((const int*) args[0])[2] : 0, args[1], ret);
 		}
+		break;
+	case SYS_fsctl:
+	case SYS_ffsctl:
+		// FSIOC_GET_GRAFT_INFO: how many cryptexes are grafted on a volume (and whether a file is in one). None here:
+		// the OS cryptex's files are part of the root. cryptexd asks it of /System/Volumes/Preboot as it starts, and
+		// with the emulation's ENOTTY aborted ("Failed to copy grafted system cryptexes").
+		if ((unsigned long) args[1] == FSIOC_GET_GRAFT_INFO && args[2])
+		{
+			memset((void*) args[2], 0, 8); // count, index, in a graft, padding; the buffer pointer stays
+			ret = 0;
+			break;
+		}
+		ret = bsd(nr, args);
 		break;
 	case SYS_dup2:
 		// onto itself: the descriptor, if it is one (Linux has only dup3, which refuses that)

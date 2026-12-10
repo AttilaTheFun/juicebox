@@ -105,12 +105,12 @@ number is the seconds a crashing process waits for its reporter (20 is a good on
 Only crashing processes make the call.
 
 **Why off: the boot's own crashes.** In its first minute a boot has system jobs that crash, and always did, silently:
-cryptexd four times (libimage4 panics in `_darwin_el0_init`), geod again and again until `hw.product` (below), and
+cryptexd four times until the device tree's `/chosen` (below), geod again and again until `hw.product` (below), and
 CleanupPreparePathService. With reports on, each is reported:
 ReportCrash falls behind, some reports outlast the hold, and their ReportCrashService then spins on the dead process
 for a minute and more. Measured, 300 spawns of `/usr/bin/true` after the boot: 1.7 s off, 4.5-4.9 s on. ReportCrash
 also throttles ("Too many events in rapid succession!" in its log): a crash during or just after the storm may get
-no report. The faults are follow-ups (cryptexd first, then CleanupPreparePathService; geod's is fixed); the default goes on
+no report. The faults are follow-ups (CleanupPreparePathService; cryptexd's, geod's and avconferenced's are fixed); the default goes on
 once they are gone.
 
 **A report that won't come is said** in darlingserver's log (`<prefix>/private/var/log/dserver.log`), one line naming
@@ -141,17 +141,18 @@ off) and `boot-run.sh` prints it as a WARNING after the boot. `tools/harness/dis
 every boot, keeps the ones it can off with launchd's own overrides (`<prefix>/private/var/db/com.apple.xpc.launchd/
 disabled.plist` and `disabled.501.plist`, as `launchctl disable` writes them; `launchctl print-disabled system` shows
 them; `--remove` takes them out). Each line there has its job's symptom; once the fault behind it is fixed, the line
-goes.
+moves to the script's `FIXED` list, whose overrides are taken out at every boot (a prefix keeps what earlier boots
+wrote).
 
 | job | symptom (local/juicebox:2, 2026-12-09) | kept off? |
 |---|---|---|
-| `com.apple.security.cryptexd` (system) | libimage4 panics in `_darwin_el0_init` (SIGTRAP), every 10 s | yes, by the override |
 | `com.apple.privatecloudcomputed` (gui/501) | SIGTRAP soon after it starts, again and again | yes, by the override |
 | `com.apple.mobileactivationd` (system) | SIGTRAP after "libMobileGestalt: invalid product id '(null)'" and "cannot find io registry entry for IOPMUPrimary", every 10 s | yes: launchd starts it on demand though disabled, so it is also booted out at boot (`dev.juicebox.bootout`, from `disabled-jobs.py`) |
 | `com.apple.rtcreportingd` (system) | SIGTRAP, again and again | no: seen looping in some boots; not booted out yet |
 
 Also seen looping now and then: the speech synthesizers' audio units (KonaSynthesizer, MacinTalkAUSP, MauiAUSP,
-SiriAUSP, WardaSynthesizer: SIGABRT) and cloudd (SIGABRT). Measured with the bootout (3 boots, reports on): the
+SiriAUSP, WardaSynthesizer: SIGABRT), cloudd (SIGABRT) and intelligencetasksd (SIGTRAP, in a regression's simulator
+boot). Measured with the bootout (3 boots, reports on): the
 crash-report check passed once; geod and avconferenced still looped, and ReportCrash throttled (both fixed since).
 
 **geod, fixed.** It trapped at every start (SIGTRAP, every 4-7 s) because MobileGestalt answered its ProductType
@@ -167,11 +168,23 @@ now answers `hw.model` and `hw.machine` by number as by name (and `hw.machine` a
 `aarch64`). Found with applehost's trace (`applehost-verbose`: its last calls and the fault's backtrace), because
 ReportCrash's report of it has no threads and lldb, attached to a running process, is not told of its crash.
 Measured: 4 boots with reports on, avconferenced started once each and stayed up; before, a crash every 10 s. In
-those 4 boots no job crash-looped at all: the speech synthesizers' audio units, which had in 2 of the 3 boots before,
-did not either (not yet known why). Each boot still has one crash of CleanupPreparePathService and one of
+those 4 short idle boots no job crash-looped at all; the speech synthesizers' audio units still do now and then (seen
+again in a regression's busier boots). Each boot still has one crash of CleanupPreparePathService and one of
 CarbonComponentScannerXPC.
 
-Next: the faults themselves (cryptexd's libimage4, mobileactivationd, CleanupPreparePathService and
+**cryptexd, fixed.** It panicked at every start (SIGTRAP, four times a boot until the override kept it off):
+libimage4, as the process starts, reads how the system was booted from the device tree, and the container's had no
+`/chosen` ("failed to get chosen node"), then no `/defaults`, then no `/chosen/manifest-properties`. iokitd now has
+them, with a virtual Mac's values (macOS 27.0.1); what is a machine's own there (its chip's unique id, nonces,
+digests) is zeros of its size. Next cryptexd aborted on `FSIOC_GET_GRAFT_INFO` ("Failed to copy grafted system
+cryptexes": the emulation's ENOTTY): applehost answers it as for a volume with no grafts, which is the container's
+case (the OS cryptex's files are part of the root). cryptexd now starts once at boot, makes its
+`/private/var/run/com.apple.security.cryptexd` and exits, as it does on a Mac; its override is gone (`FIXED`).
+Measured, with its override gone: 8 boots (3 idle, and the 5 of a full `regression.sh`, which passed), no cryptexd
+crash; before, 4 a boot. (With applehost's trace on for cryptexd, libkqueue aborted it once as it exited, a filter's
+copyout failing: not seen untraced; open.)
+
+Next: the faults themselves ( mobileactivationd, CleanupPreparePathService and
 the rest), each its own item. The "libMobileGestalt: invalid product id '(null)'" line that mobileactivationd and
 many others log is another missing answer: a Mac's device tree has a `product-id` under `/product`, the container's
 none.
