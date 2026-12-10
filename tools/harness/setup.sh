@@ -25,6 +25,10 @@ J=${JUICEBOX:-/root/juicebox}; P=${DPREFIX:-/root/.macos-prefix}; T=$P/Users/tes
 SUDOERS=${ROOT:-/root/macos2/root}/private/etc/sudoers.d/tester
 [ -f "$SUDOERS" ] || { mkdir -p "$(dirname "$SUDOERS")" && echo "tester ALL=(ALL) NOPASSWD: ALL" > "$SUDOERS" && chown 0:0 "$SUDOERS" && chmod 440 "$SUDOERS"; }
 cd "$J" && git fetch -q origin && git checkout -q -B run "origin/${BRANCH:-main}" && git log --oneline -1
+# The checkout has just replaced this file, which bash is still reading: the rest is run from the new one, once
+# (otherwise the rest of the old file runs, at the new file's offsets: an image's older setup.sh left out what the
+# new one copies)
+[ -z "$JUICEBOX_SETUP_AGAIN" ] && JUICEBOX_SETUP_AGAIN=1 exec bash "$J/tools/harness/setup.sh" "$@"
 bash install.sh > /root/install.log 2>&1 || { echo "install.sh failed: /root/install.log"; exit 1; }
 ! grep -q "AssertionError\|FAILED\|error:" /root/install.log || { echo "install.sh reported errors: /root/install.log"; exit 1; }
 mkdir -p "$T" /root/shots
