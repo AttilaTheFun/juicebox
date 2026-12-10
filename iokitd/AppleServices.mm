@@ -3139,6 +3139,21 @@ void registerAppleServices(ServiceRegistry* registry)
 		@"display-scale": number(2),
 	});
 	chosen->registerInPlane(kIODeviceTreePlane, "chosen", IORegistryEntry::root());
+	// /defaults: the platform's settings for the kernel, as a virtual Mac's (libimage4 looks it up after /chosen and
+	// /product, "failed to get defaults node")
+	static AppleService* defaults = new AppleService("IOPlatformDevice", @{
+		@"name": text("defaults"),
+		@"avp-encryption-version": number(0),
+		@"ean-storage-present": [NSData data],
+		@"force-sep-nonce": number(1),
+		@"has-xart": number(1),
+		@"kern.vm_compressor": number(4),
+		@"no-effaceable-storage": [NSData data],
+		@"pmap-max-asids": number(0x4000),
+		@"sleep-disabled": number(1),
+		@"vmm-present": number(1),
+	});
+	defaults->registerInPlane(kIODeviceTreePlane, "defaults", IORegistryEntry::root());
 
 	// The disk the root is on, as a Mac has it: an APFS container (disk3) with the system volume (disk3s1), the
 	// sealed snapshot of it that is mounted as / (disk3s1s1) and the data volume (disk3s5). applehost names
