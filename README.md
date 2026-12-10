@@ -104,9 +104,7 @@ so an older one may be gone:
 
 A never-booted image does its first-run work in its first boot, and with a build at the same time the GPU host's
 shared memory (x86Sim's mtlvk) grows past 5 GB: a 16 GB lease ran out of memory and stopped answering. With the
-first boot done, it levels off at about 2.5 GB. (Why it grew: iokitd never gave back what a process had made at
-the GPU's host once the process was gone, and a first boot has thousands of short-lived processes that draw. Fixed:
-a process's GPU client now deletes its objects at the host, and its shared memory, when it goes.) So a lease of `:1` (or of any image saved before its first boot)
+first boot done, it levels off at about 2.5 GB. So a lease of `:1` (or of any image saved before its first boot)
 gets 24 GB, or its first boot is left to finish before a build starts. The next image to be saved should get its
 first boot first, as `:2` and `:3` did.
 
@@ -287,7 +285,10 @@ memory reaches the simulator's processes as the surface's own pages, not a snaps
 Calendar widget draw). No input (touches, keys),
 no app install tried, no audio, tvOS and watchOS not tried. On the Mac side: see the state below (the default
 wallpaper, Dock icons, shadows). FSEvents streams register and deliver nothing. `sudo` works; real passwords at a
-login window do not (the user is logged in automatically).
+login window do not (the user is logged in automatically). Files are reported as owned by the caller (its effective
+ID; #71), not by their real owner, so whatever checks owners strictly complains: `sudo` with a password (its
+timestamp directory is "the user's"), some installers, codesign's checks, ssh's key-permission checks. tester's
+passwordless `sudo` avoids it.
 
 State (2026-12-01, macOS 27.0.1 26A434, in one Nimbus container lease):
 
