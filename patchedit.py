@@ -16,6 +16,9 @@
 # Done when new is in the file. When an edit's new text changes, its text before the change goes in its `earlier`
 # (with its marker, if it had none: a text only this edit writes), and stays there as long as images patched by that
 # version are in use.
+#
+# Not on it yet: patch-kernel.py and patch-pid-reuse.py (each one block behind one marker) and install.sh's own edits.
+# When one of those changes, it moves to edit() here, with its text before the change as `earlier`.
 import sys
 
 
