@@ -30,7 +30,9 @@ cd "$J" && git fetch -q origin && git checkout -q -B run "origin/${BRANCH:-main}
 # new one copies)
 [ -z "$JUICEBOX_SETUP_AGAIN" ] && JUICEBOX_SETUP_AGAIN=1 exec bash "$J/tools/harness/setup.sh" "$@"
 bash install.sh > /root/install.log 2>&1 || { echo "install.sh failed: /root/install.log"; exit 1; }
-! grep -q "AssertionError\|FAILED\|error:" /root/install.log || { echo "install.sh reported errors: /root/install.log"; exit 1; }
+# (a compiler's or ninja's failure, or a Python edit's: install.log has the whole Darling build since its forks, whose
+# warnings name selectors such as "…filterResourceFork:error:")
+! grep -q "AssertionError\|^FAILED:\|: error:\|: fatal error:" /root/install.log || { echo "install.sh reported errors: /root/install.log"; exit 1; }
 mkdir -p "$T" /root/shots
 # Bazel's system rc (tools/harness/bazel.bazelrc: a disk cache in the lease, --config=nosandbox), into the root so that
 # a saved image has it
