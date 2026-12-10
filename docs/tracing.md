@@ -167,8 +167,8 @@ now answers `hw.model` and `hw.machine` by number as by name (and `hw.machine` a
 `aarch64`). Found with applehost's trace (`applehost-verbose`: its last calls and the fault's backtrace), because
 ReportCrash's report of it has no threads and lldb, attached to a running process, is not told of its crash.
 Measured: 4 boots with reports on, avconferenced started once each and stayed up; before, a crash every 10 s. In
-those 4 boots no job crash-looped at all: the speech synthesizers' audio units, which had in 2 of the 3 boots before,
-did not either (not yet known why). Each boot still has one crash of CleanupPreparePathService and one of
+those 4 short idle boots no job crash-looped at all; the speech synthesizers' audio units still do now and then (seen
+again in a regression's busier boots). Each boot still has one crash of CleanupPreparePathService and one of
 CarbonComponentScannerXPC.
 
 Next: the faults themselves (cryptexd's libimage4, mobileactivationd, CleanupPreparePathService and
