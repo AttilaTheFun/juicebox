@@ -383,6 +383,9 @@ static struct thread_entry* thread_entry(long tid, bool make)
 #define SYS_coalition_info 459
 #define SYS_coalition_ledger 532
 #define SYS_dup2 90
+#define SYS_fsctl 242
+#define SYS_ffsctl 245
+#define FSIOC_GET_GRAFT_INFO 0xc0104a66ul // _IOWR('J', 102, fsioc_get_graft_info_t)
 #define SYS_mprotect 74
 #define SYS_madvise 75
 #define SYS_crossarch_trap 38
@@ -1905,6 +1908,15 @@ static long bsdthread_register(long* args)
 	args[0] = (long) applehost_thread_entry;
 	args[1] = (long) applehost_wqthread_entry;
 	long features = bsd(SYS_bsdthread_register, args);
+	// The main thread's handles as Apple's libpthread has them: its pthread, and so its dispatch queue's slot (the
+	// emulation registered the kernel side's own, whose slot is always empty). The server answers the slot's address
+	// (THREAD_IDENTIFIER_INFO's dispatch_qaddr), from which a crash report names a thread's queue, as the Mac's names
+	// the crashed main thread's "com.apple.main-thread". The other threads come in with Apple's pthread already.
+	extern void __darling_set_thread_handles(uintptr_t pthread_handle) __attribute__((weak)); // (patch-crash.py)
+	struct thread_entry* main_thread = thread_entry(linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid), false);
+	if (features >= 0 && __darling_set_thread_handles && main_thread && main_thread->apple_tsd
+			&& main_thread->apple_tsd != (uint64_t) zero_tsd)
+		__darling_set_thread_handles(main_thread->apple_tsd - apple_tsd_offset);
 	if (verbose)
 		LOG("applehost: bsdthread_register: Apple's thread_start 0x%llx, start_wqthread 0x%llx, TSD at +0x%llx; features 0x%lx\n",
 			apple_thread_start, apple_wqthread_start, apple_tsd_offset, features);
@@ -1932,9 +1944,13 @@ static struct own_sysctl
 	// stopped and xcodebuild waited.
 	{ "security.mac.amfi.developer_mode_status", { 1 }, 4 },
 	{ "security.mac.sandbox.sentinel", "sb-0000000000000000", 20 },
+	{ "hw.machine", "arm64", 6 }, // (a Mac's; the emulation says Linux's "aarch64")
 	{ "hw.mempath", { 0 }, 4 },
 	{ "hw.model", "VirtualMac2,1", 14 }, // (with hw.target below: a virtual Mac. trustd's analytics throw without a model)
 	{ "hw.osenvironment", "", 1 },
+	// (what MobileGestalt answers ProductType from, as macOS 27 has it beside hw.model: without it the answer is nil,
+	// and geod, whose GeoServices force-unwraps it at its start, ends with a trap at every start, a crash loop)
+	{ "hw.product", "VirtualMac2,1", 14 },
 	{ "hw.target", "VMA2MACOSAP", 12 },
 	// (hw.tbfrequency is the emulation's: the host counter's 24 MHz, which is the Mac's and agrees with apple_ticks)
 	{ "kern.bootobjectspath", "", 1 },
@@ -2941,6 +2957,16 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			}
 			break;
 		}
+		// hw.machine and hw.model by their numbers ({ CTL_HW, HW_MACHINE } and { CTL_HW, HW_MODEL }): ours, as by name.
+		// avconferenced's hardware settings ask for the model so, and compared the NULL the emulation's ENOENT left:
+		// a crash at every start.
+		if (args[1] == 2 && args[0] && ((const int*) args[0])[0] == 6 /* CTL_HW */
+			&& (((const int*) args[0])[1] == 1 || ((const int*) args[0])[1] == 2))
+		{
+			const char* name = ((const int*) args[0])[1] == 1 ? "hw.machine" : "hw.model";
+			ret = own_sysctl(own_sysctl_index(name, strlen(name) + 1), (void*) args[2], (size_t*) args[3], NULL, 0);
+			break;
+		}
 		// kern.hostid, which the emulation does not have: 0, as a Mac's is. libbsm reads it for the host of an
 		// audit session's terminal, and loginwindow gives a login up when that fails ("Error calling set terminal").
 		if (args[1] == 2 && args[0] && ((const int*) args[0])[0] == 1 && ((const int*) args[0])[1] == 11)
@@ -2971,6 +2997,19 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				LOG("applehost[%d]: sysctl { %d, %d, %d } (%ld numbers) = %ld\n", trace_pid, ((const int*) args[0])[0],
 					((const int*) args[0])[1], args[1] >= 3 ? ((const int*) args[0])[2] : 0, args[1], ret);
 		}
+		break;
+	case SYS_fsctl:
+	case SYS_ffsctl:
+		// FSIOC_GET_GRAFT_INFO: how many cryptexes are grafted on a volume (and whether a file is in one). None here:
+		// the OS cryptex's files are part of the root. cryptexd asks it of /System/Volumes/Preboot as it starts, and
+		// with the emulation's ENOTTY aborted ("Failed to copy grafted system cryptexes").
+		if ((unsigned long) args[1] == FSIOC_GET_GRAFT_INFO && args[2])
+		{
+			memset((void*) args[2], 0, 8); // count, index, in a graft, padding; the buffer pointer stays
+			ret = 0;
+			break;
+		}
+		ret = bsd(nr, args);
 		break;
 	case SYS_dup2:
 		// onto itself: the descriptor, if it is one (Linux has only dup3, which refuses that)

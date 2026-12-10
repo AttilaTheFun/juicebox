@@ -1449,6 +1449,10 @@ python3 "$HERE/patch-tracing.py" "$D"
 # darlingserver, when Linux gives a PID out again before the server has handled its earlier process's death
 # (patch-pid-reuse.py)
 python3 "$HERE/patch-pid-reuse.py" "$D"
+# what a crash report needs of the kernel: launchd's reporter port given to each process (patch-crash.py)
+python3 "$HERE/patch-crash.py" "$D"
+# darlingserver: no call of a guest's ends the server (patch-guest-safety.py; docs/guest-safety.md)
+python3 "$HERE/patch-guest-safety.py" "$D"
 cd "$D/build" && ninja system_loader system_kernel mldr darlingserver darling iokitd 2>&1 | grep -E "error|FAILED|warning: unused" | head -15
 # installed by rename: running processes keep the files they mapped
 put() { cp "$1" "$2.new" && mv "$2.new" "$2"; }

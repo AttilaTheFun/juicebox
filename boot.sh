@@ -2,6 +2,8 @@
 # Boots a container on Apple's root with a program of the root as its first process (Apple's launchd by default) for
 # some seconds, and shows what that process wrote. APPLEHOST_VERBOSE=1: every system call of every Apple process.
 #   boot.sh <Apple root> [program, default /sbin/launchd] [seconds, default 30]
+# Passed on to darlingserver: JUICEBOX_CRASH_REPORTS (crash reports: 0 off, else the seconds a crashing process waits
+# for its reporter; unset, off; patch-crash.py), DSERVER_LOG_CATEGORIES and DTAPE_LOG_SAFE_STUBS (its logging).
 ROOT=${1:?usage: boot.sh <root> [program] [seconds]}
 INIT=${2:-/sbin/launchd}
 WAIT=${3:-30}
@@ -30,6 +32,8 @@ for path in sys.argv[1:3]:
         plistlib.dump(plist, f)
 PY
 : > /tmp/iokitd.err
+# the system jobs kept from starting, which crash again and again in the container (tools/harness/disabled-jobs.py)
+python3 "$(dirname "${BASH_SOURCE[0]}")/tools/harness/disabled-jobs.py" "$DPREFIX"
 # As many processors as the container's share of them (its cgroup's cpu.max): where the share is smaller than the
 # processors this may run on (8 of 9 in a Nimbus lease), the boot is held to the first so many of them. What Apple's
 # programs are told is then both what they can use and one more than the highest processor's number (install.sh:
@@ -191,7 +195,7 @@ if [ -z "$METAL_HOST_READY" ] && [ -x "$MTLVK_BIN" ]; then
 	for i in $(seq 1 50); do [ -S "$MTLVK_SOCKET" ] && break; sleep 0.1; done
 fi
 # (a small environment: process 1 inherits it)
-env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" DPREFIX="$DPREFIX" ${APPLEHOST_VERBOSE:+APPLEHOST_VERBOSE=1} DARLING_LOWER_PATH="$ROOT" DSERVER_INIT_LOG="$LOG" DSERVER_INIT="$INIT" setsid timeout "$WAIT" darling shell true > /dev/null 2>&1 < /dev/null &
+env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" DPREFIX="$DPREFIX" ${APPLEHOST_VERBOSE:+APPLEHOST_VERBOSE=1} ${JUICEBOX_CRASH_REPORTS:+JUICEBOX_CRASH_REPORTS="$JUICEBOX_CRASH_REPORTS"} ${DSERVER_LOG_CATEGORIES:+DSERVER_LOG_CATEGORIES="$DSERVER_LOG_CATEGORIES"} ${DTAPE_LOG_SAFE_STUBS:+DTAPE_LOG_SAFE_STUBS=1} DARLING_LOWER_PATH="$ROOT" DSERVER_INIT_LOG="$LOG" DSERVER_INIT="$INIT" setsid timeout "$WAIT" darling shell true > /dev/null 2>&1 < /dev/null &
 sleep "$WAIT"; sleep 1
 stop
 [ -f /tmp/macos-mtlvk.pid ] && kill "$(cat /tmp/macos-mtlvk.pid)" 2>/dev/null
