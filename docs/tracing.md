@@ -188,3 +188,9 @@ Next: the faults themselves ( mobileactivationd, CleanupPreparePathService and
 the rest), each its own item. The "libMobileGestalt: invalid product id '(null)'" line that mobileactivationd and
 many others log is another missing answer: a Mac's device tree has a `product-id` under `/product`, the container's
 none.
+
+**mobileactivationd: stays booted out.** Traced with `/chosen` in place, it traps at start after asking IOKit for the
+`BootPolicy` service (a virtual Mac's AppleVPBootPolicy). With such a service registered, it opens its user client and
+traps on method 0's empty answer. On a Mac that user client refuses programs without Apple's private entitlement
+(`kIOReturnNotPermitted`, root included), so its answers can't be measured from outside, and a guessed answer would
+not be a fix. The override and the bootout keep it from looping.
