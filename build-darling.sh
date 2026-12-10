@@ -7,7 +7,7 @@
 #   build-darling.sh [darling checkout, default ~/darling-juicebox] [x86sim checkout, default ~/x86sim-juicebox]
 # Run as root on arm64 Linux (Ubuntu 24.04 or 26.04): a fresh machine gets its packages first. JOBS: parallel jobs.
 set -Eeuo pipefail
-DARLING_PIN=fd3a61f6218099a3df007abb0483433b27fe819a   # AttilaTheFun/darling, branch juicebox-pins
+DARLING_PIN=8c7f4d14f5d1c327b25f4656b895e58b32be3ba4   # AttilaTheFun/darling, branch juicebox-pins
 X86SIM_PIN=06a604d523fcca6bddec1cfac81c4d9a308c54fe    # AttilaTheFun/x86sim, branch juicebox
 D=${1:-$HOME/darling-juicebox}
 X=${2:-$HOME/x86sim-juicebox}

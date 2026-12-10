@@ -42,9 +42,35 @@ is gone, its death is handled on the spot and the caller takes its place. `tools
 `pid_max` 2000: before, it hung within the first thousand; after, 3000 of 3000 exits, each to its own source once, with
 2707 PIDs used again. A boot only gets there after some 4 million processes, so this was latent, not the flake.
 
-**Known issue, parked (2026-12-09).** launchd's death under Linux-PID reuse is not explained. The same stress check
-passes with the lease's PIDs wrapping every few thousand, and the server says nothing (its errors only: it logs no
-warnings by default). Next, when it is taken up again:
+**Explained and fixed (2026-12-10): launchd's death is the kevent emulation's knote table filling.** It was not
+PID reuse as such: first simulator boots (`screens`) on a fresh lease die the same way, about one boot in four. The
+emulation's workqueue (darling-xnu, `kqueue/kevent_qos.c`, x86Sim's code) remembered each knote's QoS and workloop in a
+table of 1024 per process. A simulator's launchd watches every process with two proc knotes and has some 860-880 of
+them alone by the middle of a boot, besides its ports and timers: the table filled. From then on a new knote went
+unrecorded, so its event found no workloop and went to a plain kevent thread instead of the thread servicing launchd's
+workloop; and liveness checks were off for the whole process. The workloop's servicer meanwhile cancelled the source:
+libdispatch deletes a workloop's knote with `EV_DELETE|EV_ENABLE` and frees the unote at once ("unregistering from a
+workloop is always safe": on XNU only the servicer gets a workloop's events). The kevent thread then merged the exit
+event into the freed unote: the trap above. (More processes, as under PID wrap, means more knotes, sooner.)
+
+Measured with tracefs uprobes (no debugger): libdispatch's `_dispatch_kevent_merge` in the baked shared cache (its
+offset in `dyld_shared_cache_arm64e.01`, registered through `/proc/<a boot's mldr>/root/…`, the boot's mount
+namespace), and applehost's `knote_disable`, `knote_delete` (the submitted change's flags from `x19`, the caller's
+frames by walking `x29`), `wq_qos_record`, `wq_deliver` and the table's full branch; the unote's `du_state` (offset 16)
+read at the delete and at the merge; `ipsw dyld a2s` named the cache's addresses. In the deaths: the knote was recorded
+with a workloop, its exit event went out through `wq_deliver`, and the merge found `du_state` 0; the full branch had
+fired in that launchd. A probe on every kevent change (`kevent_copyin_one`) hides it: timing.
+
+**Fix** (darling-xnu `juicebox`, "knotes in a hash that grows"): the knotes are in a hash that grows (by ident, and by
+the shared kqueue's ident for a workloop's timers), so none goes unrecorded; a knote that is not recorded is not live
+and its events are dropped, with a line on stderr should memory for one ever run out; and the manager checks liveness
+and looks up the workloop in one step under the lock (checked apart, a knote deleted between the two came out live
+but with no workloop). Screens boots alternating on one lease: 0 launchd deaths in 30 with the fix (10 of them with
+#99's GPU-client teardown back on top, which made the deaths likelier before) and 2 in 10 without; 7 in 28 without
+over the day's runs.
+
+**Still open: SpringBoard's end, and launchd under Linux-PID reuse proper.** The notes from 2026-12-09, for when they
+are taken up again:
 - UI boots under a Linux-PID wrap, with darlingserver's dropped calls now logged as errors, and `sigtrap.bt` running.
 - What darlingserver keys by Linux ID: its registries' `_map` (a new entry with a reused Linux ID overwrites the stale
   one, which then can't be unregistered and stays in `_nsmap`), the thread constructor's TID search (it skips Linux
