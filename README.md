@@ -98,7 +98,7 @@ so an older one may be gone:
 
 | version | what it is | memory | kept |
 |---|---|---|---|
-| `local/juicebox:3` (what `juicebox` gets, since 2026-12-10) | `:2` plus `tools/harness/setup.sh` at main (d68bfa1: #91-#94; geod, avconferenced and cryptexd fixed, crash reports off) and one completed first boot with a clean Visor build (578 s) | 16 GB is enough | yes |
+| `local/juicebox:3` (what `juicebox` gets, since 2026-12-10) | `:2` plus `tools/harness/setup.sh` at main (d68bfa1: #91-#94; geod, avconferenced and cryptexd fixed, crash reports off) and one completed first boot with a clean Visor build (578 s); `tools/processes`' sources put in tester's home by hand (setup.sh had run the image's older copy line: #96) | 16 GB is enough | yes |
 | `local/juicebox:2` (by its full name) | `:1` plus `tools/harness/setup.sh` at main (#81) and one completed first boot with a clean Visor build: the system's first-run work (icon caches and the like) is done | 16 GB is enough | yes |
 | `local/juicebox:1` (by its full name) | juicebox v0.1.0, never booted | **24 GB** (`memory_gb: 24`) if its first boot builds anything | may be pruned |
 
