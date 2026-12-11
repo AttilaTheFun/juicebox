@@ -2521,8 +2521,16 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			{
 				char* fs = all + i * ENTRY; // struct statfs64: f_fstypename at 72, f_mntonname at 88, f_mntfromname at 1112
 				bool root = strcmp(fs + 88, "/") == 0;
-				if (root != (pass == 0) || strncmp(fs + 88, "/Volumes/SystemRoot", 19) == 0)
+				// /Volumes/SystemRoot itself stays: the container's own files (a CI job's checkout, the caches) are
+				// on it, and without its entry Foundation finds no volume for them and takes them for missing
+				// (FileWrapper, a file reference URL: "couldn't be opened because there is no such file", which
+				// stopped actool's icon export, ictool, on Visor.icon). It is marked not to be browsed. The mounts
+				// below it, the host's, go.
+				bool system_root = strcmp(fs + 88, "/Volumes/SystemRoot") == 0;
+				if (root != (pass == 0) || (!system_root && strncmp(fs + 88, "/Volumes/SystemRoot/", 20) == 0))
 					continue;
+				if (system_root)
+					*(uint32_t*) (fs + 64) |= 0x00100000; // MNT_DONTBROWSE
 				// (Linux's /proc, which Darling mounts in the container: no volume of a Mac's. fseventsd took it for
 				// one, could not make its event log there and never finished starting.)
 				if (strcmp(fs + 88, "/proc") == 0)
