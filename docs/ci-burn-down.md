@@ -49,11 +49,12 @@ proxy's variables passed in. It's a shell prototype that becomes a Swift executa
 
    Whatever won't build that way builds in juicebox instead. Visor's own container build already runs there:
    `bazel build` with Darwin's sandbox and Nimbus's remote cache.
-7. **The `isomer-ios` and `playground-ios` labels** stay on agent-sim's image, with its mounted Apple files,
-   for now. Their steps call agent-sim's tools (`agent-sim phones up`, its simctl stand-in). They move once
-   isomer's proof shoot passes on juicebox through the entry point and Xcode's own simctl, within the
-   pictures' tolerance. Then Nimbus points both sizes at `local/juicebox:3`, without `appleFiles`, since
-   juicebox carries its own runtime.
+7. **The iOS labels** `isomer-ios`, `playground-ios` and `nimbus-ios` (Visor's) run on image `nimbus-base`
+   with Nimbus's mounted Apple files (`appleFiles`; 8 CPUs, 10 GB, 40 GB). Their steps call agent-sim's tools
+   (`agent-sim phones up`, its simctl stand-in). They move once isomer's proof shoot passes on juicebox
+   through the entry point and Xcode's own simctl, within the pictures' tolerance. At that point Nimbus
+   points all three sizes at `local/juicebox:3`, without `appleFiles`, since juicebox carries its own
+   runtime. The workflows move to the entry point and simctl in the same step.
 
 ## The hard classes
 
