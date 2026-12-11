@@ -1,16 +1,16 @@
 #!/bin/bash
 # Darling for juicebox, built from AttilaTheFun's forks: juicebox's changes to Darling are commits there (each fork's
 # `juicebox` branch: darlinghq's commit, x86Sim's fork merged, agent-sim's arm64 port, then juicebox's own;
-# docs/darling-forks.md), pinned here by the superproject's commit. And x86Sim's mtlvk, the GPU's host, from
-# AttilaTheFun/x86sim's `juicebox` branch, pinned here too. Nothing of agent-sim's is needed. Re-runnable: a checkout
-# at another pin is moved to this one and built again (ninja builds what changed); one at this pin, built, is left.
-#   build-darling.sh [darling checkout, default ~/darling-juicebox] [x86sim checkout, default ~/x86sim-juicebox]
+# docs/darling-forks.md), pinned here by the superproject's commit. Then mtlvk, the GPU's host (x86Sim's, in mtlvk/ here),
+# with AttilaTheFun/metal2vulkan at the commit mtlvk/Cargo.toml pins. Nothing of agent-sim's or x86Sim's repository is
+# needed. Re-runnable: a checkout at another pin is moved to this one and built again (ninja builds what changed); one
+# at this pin, built, is left.
+#   build-darling.sh [darling checkout, default ~/darling-juicebox]
 # Run as root on arm64 Linux (Ubuntu 24.04 or 26.04): a fresh machine gets its packages first. JOBS: parallel jobs.
 set -Eeuo pipefail
 DARLING_PIN=8c7f4d14f5d1c327b25f4656b895e58b32be3ba4   # AttilaTheFun/darling, branch juicebox-pins
-X86SIM_PIN=06a604d523fcca6bddec1cfac81c4d9a308c54fe    # AttilaTheFun/x86sim, branch juicebox
 D=${1:-$HOME/darling-juicebox}
-X=${2:-$HOME/x86sim-juicebox}
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 JOBS=${JOBS:-$(nproc)}
 log() { printf '\n==> %s\n' "$*"; }
 die() { printf 'build-darling.sh: %s\n' "$*" >&2; exit 1; }
@@ -56,15 +56,8 @@ NO_SWIFT_PATH=$(printf '%s\n' "$PATH" | tr ':' '\n' | while read -r p; do [ -x "
 	# (twice: Ruby's bundles link against CFNetwork, which the build does not wait for; the second run finishes them)
 	{ ninja -j "$JOBS" -k 0 || ninja -j "$JOBS"; } && ninja install > /dev/null)
 
-log "mtlvk at ${X86SIM_PIN:0:12}"
-if [ ! -d "$X/.git" ]; then
-	git clone -q --filter=blob:none https://github.com/AttilaTheFun/x86sim.git "$X"
-fi
-if [ "$(git -C "$X" rev-parse HEAD)" != "$X86SIM_PIN" ]; then
-	git -C "$X" fetch -q origin juicebox
-	git -C "$X" checkout -q "$X86SIM_PIN"
-fi
-git -C "$X" submodule update -q --init external/metal2vulkan
+M2V=$(sed -n 's/.*AttilaTheFun\/metal2vulkan", rev = "\([0-9a-f]*\)".*/\1/p' "$HERE/mtlvk/Cargo.toml" | head -1)
+log "mtlvk, with metal2vulkan at ${M2V:0:12}"
 command -v cargo > /dev/null || [ -x "$HOME/.cargo/bin/cargo" ] || die "no cargo: install Rust (rustup) first"
-(cd "$X/linux/mtlvk" && PATH="$HOME/.cargo/bin:$PATH" cargo build --release -q)
-echo "build-darling.sh: done (Darling ${DARLING_PIN:0:12}, mtlvk ${X86SIM_PIN:0:12})"
+(cd "$HERE/mtlvk" && PATH="$HOME/.cargo/bin:$PATH" cargo build --release --locked -q)
+echo "build-darling.sh: done (Darling ${DARLING_PIN:0:12}, metal2vulkan ${M2V:0:12})"

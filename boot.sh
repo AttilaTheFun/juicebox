@@ -180,10 +180,13 @@ for path, labels in lists.items():
 	with open(path, "wb") as f: plistlib.dump(disabled, f)
 PY
 fi
-# The GPU's host for this boot: x86Sim's mtlvk (Metal on Vulkan; Mesa's lavapipe without a GPU), where iokitd sends
-# what Metal draws (iokitd/MetalHost.h). setup-arm64.sh builds it; without it nothing is drawn.
-MTLVK_BIN=${MTLVK:-$HOME/x86sim-juicebox/linux/mtlvk/target/release/mtlvk}
-[ -x "$MTLVK_BIN" ] || MTLVK_BIN=$HOME/x86sim/linux/mtlvk/target/release/mtlvk # (an image set up before build-darling.sh)
+# The GPU's host for this boot: mtlvk (x86Sim's, in mtlvk/: Metal on Vulkan through metal2vulkan; Mesa's lavapipe
+# without a GPU), where iokitd sends what Metal draws (iokitd/MetalHost.h). build-darling.sh builds it; without it
+# nothing is drawn.
+MTLVK_BIN=${MTLVK:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/mtlvk/target/release/mtlvk}
+# (an image set up before mtlvk was here: its x86sim checkout's)
+[ -x "$MTLVK_BIN" ] || MTLVK_BIN=$HOME/x86sim-juicebox/linux/mtlvk/target/release/mtlvk
+[ -x "$MTLVK_BIN" ] || MTLVK_BIN=$HOME/x86sim/linux/mtlvk/target/release/mtlvk
 MTLVK_SOCKET=/tmp/macos-mtlvk.sock
 # (METAL_HOST_READY=1: something else already listens there, metalhost/relay.py for a Mac's own Metal: left alone)
 [ -f /tmp/macos-mtlvk.pid ] && kill "$(cat /tmp/macos-mtlvk.pid)" 2>/dev/null
