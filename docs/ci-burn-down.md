@@ -167,13 +167,27 @@ yet. Pictures differ from the emulator's renderer, so this is class C's choice a
 
 Four jobs. They go onto Chromium, using Chrome for Testing from the isomer-ci image, which is ready.
 
-## Release signing on Nimbus runners
+### I. Release signing and notarization
 
-Logan decided (2026-12-11): release keys reach the CI jobs that need them through Nimbus's secret service, and
-never reach agents' VM or container leases. So the signing and notarization jobs are in scope too, including
-visor, isomer, playground and p2prc `alpha` and `release`. Nimbus's secret gate scopes each key to its
-repository and job. A signing job moves like any other: it shadows first, and the result must match the old
-job's (same signature checks, and class A's verdicts on the signed artifacts).
+Jobs: visor, isomer, playground and p2prc `alpha` and `release`, and every other job that signs, notarizes or
+staples with a release key. They are all already Linux jobs (rcodesign, build_tools `sign apple` and
+`sign android`).
+
+Where the keys come from (Logan, 2026-12-11): release keys reach the CI jobs that need them through Nimbus's
+secret service, and never reach agents', sessions' or people's leases. Nimbus's policy:
+- each repo's signing jobs live in their own workflow file, such as `release.yml`;
+- the CI grant for a key names that file, the job, the refs (`main` or `v*` tags) and the events;
+- Nimbus #424 stops a CI secret from also reaching ordinary leases.
+
+Moving these jobs:
+- a repo whose signing jobs share a workflow file with other jobs first splits them out into their own file;
+- the job then moves like any other, shadowing first. Signing produces new signatures each run, so parity
+  means:
+  - the same signing identity and entitlements;
+  - the same files apart from signatures and notarization tickets;
+  - class A's verdicts on the signed artifacts.
+
+## Public repositories
 
 Public repositories also change policy here. Running every job in Nimbus containers supersedes the 2026-11-15
 rule that public app repositories run purely on GitHub. Visor's workflows still say "GitHub runners only".
