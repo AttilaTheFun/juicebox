@@ -165,10 +165,11 @@ Four jobs. They go onto Chromium, using Chrome for Testing from the isomer-ci im
 
 ## Release signing on Nimbus runners
 
-Release signing on Nimbus runners is a separate decision. The Linux signing jobs of visor, isomer, playground
-and p2prc (`alpha` and `release`) keep their keys off Nimbus runners on purpose. Moving them needs Logan's
-decision on keys in Nimbus's secret service, raised through Manager when the burn-down reaches them. Until
-then they stay where they are.
+Logan decided (2026-12-11): release keys reach the CI jobs that need them through Nimbus's secret service, and
+never reach agents' VM or container leases. So the signing and notarization jobs are in scope too, including
+visor, isomer, playground and p2prc `alpha` and `release`. Nimbus's secret gate scopes each key to its
+repository and job. A signing job moves like any other: it shadows first, and the result must match the old
+job's (same signature checks, and class A's verdicts on the signed artifacts).
 
 Public repositories also change policy here. Running every job in Nimbus containers supersedes the 2026-11-15
 rule that public app repositories run purely on GitHub. Visor's workflows still say "GitHub runners only".
