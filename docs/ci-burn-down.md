@@ -1,0 +1,175 @@
+# Every CI job in Nimbus containers: the burn-down
+
+Logan (2026-12-11): "ultimately i want *all* of my repos to run ci on juicebox containers for *every* job and only
+need vms for agents to lease to test stuff".
+
+End state:
+- **macOS and iOS jobs:** every repo's jobs run in Nimbus containers. That means juicebox, Apple's userland on
+  Darling, under the `juicebox` label.
+- **Other platforms:** Linux, web, Windows and Android jobs run in Nimbus's Linux, Chromium, Wine and Waydroid
+  images.
+- **Mac VMs:** they stay only for agents' interactive leases.
+
+The starting point is Manager's inventory of 203 jobs in 20 repos (2026-12-11). Of those:
+- 43 already run in Nimbus Linux containers;
+- 12 run in containers that lease a Mac VM for a step;
+- 2 use the old agent-sim labels;
+- 147 run on GitHub.
+
+## How a job moves over
+
+1. **Shadow.** The juicebox copy of the job runs beside the existing one and isn't required. It uses the same
+   commit and the same inputs.
+2. **Compare.** Each class below says what "the same" means for its jobs: exit status, test results, files
+   byte for byte, verdicts, or pictures.
+3. **Gate.** A job cuts over after 20 consecutive shadow runs, over at least a week, with no failure that only
+   juicebox saw. Every difference gets a cause and a fix (in juicebox, Darling or the job), never a retry.
+4. **Cut over.** The juicebox job becomes required and the old one is removed. The repo's Mac VM config is then
+   kept only for agents.
+
+The entry point is `tools/ci/juicebox-ci`. `up` boots macOS once per job. `run -- <step>` runs a step as
+`tester`, in the job's checkout (macOS sees it under `/Volumes/SystemRoot`), with CI's, Nimbus's and the
+proxy's variables passed in. It's a shell prototype that becomes a Swift executable once its shape settles.
+
+## The easy jobs, in order
+
+1. **Plain macOS `swift test`:** build_tools, server_kit and swift_sql, plus the swift-test half of
+   shireworks_kit. Each needs only a Darwin Swift toolchain and Foundation.
+2. **Library Bazel tests that lease a whole VM today:** safari_migrator `verify` and images `verify`. images
+   needs CryptoKit.
+3. **The test half of nimbus and shireworks `verify`:** `mac_vm_tests.sh`. The picture half follows class C
+   below.
+4. **xctest bundles:** visor `test` first, then agent_ui `build-tests` and `test`, whose tests draw windows.
+5. **iOS simulator proofs:** visor `proof-ios`, agent_ui `verify`, and overcast's iPhone and iPad half. These
+   are also bound by class C's pictures.
+6. **Apple builds that need no Darling at all:** these build with `--config=apple_on_linux` in a plain Linux
+   container, as isomer, playground and p2prc do already:
+   - visor `container-apple`, `populate-apple`, `build-apple` and `e2e-container-tool`;
+   - agent_ui `build-tests`.
+
+   Whatever won't build that way builds in juicebox instead. Visor's own container build already runs there:
+   `bazel build` with Darwin's sandbox and Nimbus's remote cache.
+7. **The old `isomer-ios` and `playground-ios` labels** move onto the juicebox image. Their jobs run only for
+   releases and proofs, and haven't run in weeks.
+
+## The hard classes
+
+Each class needs the same three things: what juicebox has to do exactly, how parity is proved, and what is
+still open.
+
+### A. "macOS accepts it": launch checks and sign-parity
+
+Jobs: visor `alpha-launch` and `release-launch`; nimbus and shireworks `sign-parity`.
+
+What they check:
+- `codesign --verify --deep --strict`;
+- `spctl --assess`;
+- `stapler validate`;
+- a real `open` of the app.
+
+What juicebox needs:
+- Apple's own Security framework, `syspolicyd`, `amfid` and the trust settings, running as on a Mac. In
+  Darling today they run, but the kernel side of code signing (AMFI, CS flags, the code directory checks at
+  exec) is Darling's, not Apple's.
+- `stapler` reads the ticket stapled to the app, which works offline. Notarization lookups go to Apple's
+  servers, through the job's egress.
+
+Proof of parity:
+- Build a corpus of artifacts, each with its verdict on a Mac VM:
+  - correctly signed and notarized apps;
+  - one that is signed but not notarized;
+  - one with no signature at all;
+  - one with a binary changed after signing;
+  - one with a nested framework changed;
+  - one with an expired or revoked certificate;
+  - one with the wrong entitlements.
+- juicebox must give the same verdict and the same exit status for every artifact.
+- The corpus runs on every juicebox image change.
+- The release jobs move only after the corpus has passed and one real release has shadowed cleanly.
+
+### B. Release builds made with Xcode itself
+
+Jobs:
+- isomer and playground `release-apple`;
+- the Alpha half of isomer and playground `apple-mac`, which needs Xcode's icon rendering (`actool`).
+
+What juicebox needs: `xcodebuild`, `actool`, `ibtool` and `assetutil`. These reach for CoreSimulator and
+CoreImage, which is already the hard part for Visor's build.
+
+Proof of parity: rules_applecross's `tools/xcode_equivalence.py` compares an IPA built in juicebox with the
+same commit's IPA built in a Mac VM. Visor's IPA has cleared that bar once. Each of these jobs must clear it
+for every shadowed release, not only once.
+
+### C. Pictures compared pixel for pixel
+
+Jobs:
+- visor `proof-mac` and `screenshots/pictures`;
+- isomer and playground `apple-mac`;
+- the picture half of nimbus, shireworks, overcast and github_drive `verify`;
+- the iOS simulator proofs.
+
+What juicebox needs: every frame is drawn by Apple's frameworks. On a Mac VM the last step, Metal on the GPU,
+is Apple's paravirtual device. In juicebox it's mtlvk, Metal on Vulkan, which may round, blend or sample
+differently. CoreText's glyphs are drawn on the CPU and should match already.
+
+There are two routes; Logan picks one per repo:
+1. **Agreement.** Make juicebox's pictures match the VM's within the comparison's tolerance (the "second bar"
+   in juicebox's notes). Work is in mtlvk, plus software fallbacks where exactness matters more than speed.
+2. **A new baseline.** Show that juicebox's pictures are:
+   - deterministic: identical across 20 runs;
+   - correct: reviewed side by side with the VM's.
+
+   Then switch the baseline once, at a release. From then on, proofs compare juicebox with juicebox.
+
+Either way, the shadow runs record both the VM's and juicebox's pictures and the difference between them, so
+the choice is made on data.
+
+### D. Jobs that test real Xcode
+
+Jobs: rules_applecross `local_smoke_tests`, `rbe_smoke_tests` and `multi-platform_rbe_smoke_tests`.
+
+juicebox runs Apple's own Xcode binaries, so these test real Xcode. The difference is the system under it.
+Parity means the same outputs as on the VM, checked with `xcode_equivalence.py`, which already lives in that
+repo.
+
+### E. iOS simulator with Safari
+
+Job: p2prc `proof`.
+
+What juicebox needs:
+- WebKit in the simulator, including its JIT or its no-JIT mode;
+- the simulator service protocol (boot, screenshot, input), which is planned with Nimbus anyway.
+
+Parity is as in class C.
+
+### F. Windows
+
+Jobs:
+- isomer `container-windows`, `populate-windows` and `verify-windows`;
+- swift_sql `tests-windows`;
+- isomer_hermetic_toolchains `tests`.
+
+These need Nimbus's `wine` image (not built yet) and Swift's Windows toolchain under Wine.
+
+Proof of parity: test results match GitHub's Windows runner for 20 runs. Anything that fails only under Wine
+is a Wine fix or a documented skip, never a silent one.
+
+### G. Android
+
+Six jobs: emulator jobs and screenshots, onto Nimbus's Waydroid image. The image exists but has no CI label
+yet. Pictures differ from the emulator's renderer, so this is class C's choice again.
+
+### H. Web
+
+Four jobs. They go onto Chromium, using Chrome for Testing from the isomer-ci image, which is ready.
+
+## Release signing on Nimbus runners
+
+Release signing on Nimbus runners is a separate decision. The Linux signing jobs of visor, isomer, playground
+and p2prc (`alpha` and `release`) keep their keys off Nimbus runners on purpose. Moving them needs Logan's
+decision on keys in Nimbus's secret service, raised through Manager when the burn-down reaches them. Until
+then they stay where they are.
+
+Public repositories also change policy here. Running every job in Nimbus containers supersedes the 2026-11-15
+rule that public app repositories run purely on GitHub. Visor's workflows still say "GitHub runners only".
+AGENTS.md's CI section needs Manager's update when the first public repo cuts over.
