@@ -6,7 +6,8 @@
 #                                <command> inside macOS, as the user `tester` (--root: as root), in the directory
 #                                this was called from (the Linux side's directory as macOS sees it, under
 #                                /Volumes/SystemRoot), its output streamed here; exits with the command's status.
-#                                -e passes one more variable from here (CI, GITHUB_* and RUNNER_* always go).
+#                                -e passes one more variable from here (CI, GITHUB_*, RUNNER_*, NIMBUS_GRANT,
+#                                NIMBUS_SERVERS and the proxy's always go).
 #   juicebox-ci down             end the boot.
 #   juicebox-ci status           up or down, and the boot's age.
 # Paths: ROOT (Apple's root, default /root/macos2/root), JUICEBOX (default the checkout this is in).
@@ -52,6 +53,12 @@ up() {
 	down > /dev/null 2>&1
 	mkdir -p "$Q" && chmod 1777 "$Q" && rm -f "$Q"/*
 	agent_script > "$ROOT/private/var/db/agent-sim-run.sh"
+	# Nimbus' CI writes its Bazel cache settings into root's ~/.bazelrc and ~/.netrc (the remote cache, and a populate
+	# job's write grant): the same for tester, whose Bazel the steps run
+	local th="$ROOT/Users/tester"
+	for f in .bazelrc .netrc; do
+		[ -f "$HOME/$f" ] && cp "$HOME/$f" "$th/$f" && chown 501:20 "$th/$f" && chmod 600 "$th/$f"
+	done
 	chmod 755 "$ROOT/private/var/db/agent-sim-run.sh"
 	# (boot.sh ends the boot after its seconds: a day, which no job outlasts)
 	setsid bash "$JUICEBOX/boot.sh" "$ROOT" /sbin/launchd 86400 > "$Q/boot.log" 2>&1 < /dev/null &
@@ -66,7 +73,8 @@ up() {
 }
 
 run() {
-	local asroot= envs=(CI) e
+	# (always: CI's, the job's Nimbus grant and servers, and the egress proxy where the repository's egress is locked)
+	local asroot= envs=(CI NIMBUS_GRANT NIMBUS_SERVERS HTTPS_PROXY HTTP_PROXY https_proxy http_proxy NO_PROXY no_proxy) e
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			--root) asroot=1; shift ;;
