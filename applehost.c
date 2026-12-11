@@ -3341,6 +3341,8 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		ret = bsd(nr, args);
 		break;
 	case SYS_pipe:
+	case 148: // pipe2(descriptors, flags), Darwin 27's: its stub takes them from the registers too (it stored x1, the
+	          // flags, as the second descriptor when only the array was filled)
 	{
 		// XNU answers both descriptors in registers
 		int fds[2] = { -1, -1 };
