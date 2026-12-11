@@ -94,7 +94,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "metal2vulkan"
 version = "0.2.0"
-source = "git+https://github.com/AttilaTheFun/metal2vulkan?rev=e228ed94205e5b6b73fff53fecfc3fb2f4fc03ea#e228ed94205e5b6b73fff53fecfc3fb2f4fc03ea"
+source = "git+https://github.com/AttilaTheFun/metal2vulkan?rev=8aa46b2218b8620c130189e5136492fbf63276c0#8aa46b2218b8620c130189e5136492fbf63276c0"
 dependencies = [
  "ash",
  "metal2vulkan-air",
@@ -105,7 +105,7 @@ dependencies = [
 [[package]]
 name = "metal2vulkan-air"
 version = "0.2.0"
-source = "git+https://github.com/AttilaTheFun/metal2vulkan?rev=e228ed94205e5b6b73fff53fecfc3fb2f4fc03ea#e228ed94205e5b6b73fff53fecfc3fb2f4fc03ea"
+source = "git+https://github.com/AttilaTheFun/metal2vulkan?rev=8aa46b2218b8620c130189e5136492fbf63276c0#8aa46b2218b8620c130189e5136492fbf63276c0"
 dependencies = [
  "sha2",
 ]
@@ -113,7 +113,7 @@ dependencies = [
 [[package]]
 name = "metal2vulkan-runtime"
 version = "0.2.0"
-source = "git+https://github.com/AttilaTheFun/metal2vulkan?rev=e228ed94205e5b6b73fff53fecfc3fb2f4fc03ea#e228ed94205e5b6b73fff53fecfc3fb2f4fc03ea"
+source = "git+https://github.com/AttilaTheFun/metal2vulkan?rev=8aa46b2218b8620c130189e5136492fbf63276c0#8aa46b2218b8620c130189e5136492fbf63276c0"
 dependencies = [
  "ash",
  "libc",

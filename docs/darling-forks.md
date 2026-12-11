@@ -14,7 +14,7 @@ them as commits that keep their authors, and offered upstream.
 | Darling (the top level) | AttilaTheFun/darling, `juicebox-pins` | darlinghq's `master` at agent-sim's pin, x86Sim's fork merged, agent-sim's arm64 port, juicebox's commits; its `.gitmodules` points the ten submodules below at AttilaTheFun's forks (relative URLs, branch `juicebox`) and every other one at darlinghq's (absolute URLs, darlinghq's commits) |
 | xnu, darlingserver, libkqueue, iokitd, dyld, libplatform, libpthread, libunwind, sqlite, libnetwork | AttilaTheFun/darling-xnu, AttilaTheFun/darlingserver, AttilaTheFun/darling-<name>, `juicebox` | the same layers, each: darlinghq's commit agent-sim pinned (patches/darling-arm64/BASE.txt), a merge of x86Sim's fork (x86sim/<repo>, its `x86sim` branch; history kept, conflicts resolved as agent-sim did), "agent-sim: the arm64 port", then juicebox's |
 | mtlvk | juicebox's `mtlvk/` | x86Sim's mtlvk (linux/mtlvk at AttilaTheFun/x86sim 06a604d523fc, with juicebox's two fixes), taken in on 2026-12-10; `mtlvk/NOTICE` |
-| metal2vulkan | AttilaTheFun/metal2vulkan, `juicebox` | steelbrain/metal2vulkan's `master`, then what mtlvk needs of x86Sim's fork (x86sim/metal2vulkan) as cherry-picks that keep their authors (`Device::forget_idle_contents`); `mtlvk/Cargo.toml` pins its commit |
+| metal2vulkan | AttilaTheFun/metal2vulkan, `juicebox-steelbrain` | steelbrain/metal2vulkan's `master`, nothing of ours on it: `Device::forget_idle_contents`, what mtlvk needed of x86Sim's fork, is upstream since steelbrain/metal2vulkan#45 (designgears' commits, sent by Upstream, merged 2026-12-11). `mtlvk/Cargo.toml` pins the commit; a change of ours would go on a branch of the fork, then upstream |
 
 agent-sim is no longer needed to build juicebox; its tree was the starting point, and its arm64 port is a commit in
 each fork.
@@ -34,7 +34,7 @@ build them.
 3. Put `juicebox-pins`' new commit in `build-darling.sh` (`DARLING_PIN`) in a juicebox pull request, tested as before
    (`tools/harness/setup.sh` then `regression.sh`).
 
-metal2vulkan the same way: a commit on AttilaTheFun/metal2vulkan's `juicebox`, then its commit in `mtlvk/Cargo.toml`
+metal2vulkan the same way: a commit on a branch of AttilaTheFun/metal2vulkan (the bot cannot push its `master`), then its commit in `mtlvk/Cargo.toml`
 (both crates' `rev`, and `cargo update -p metal2vulkan -p metal2vulkan-runtime` for `Cargo.lock`) in a juicebox pull
 request. mtlvk itself is juicebox's code now: change it here.
 
