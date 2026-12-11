@@ -1,0 +1,130 @@
+#!/bin/bash
+# juicebox-ci: a CI job's steps in the container's macOS (Apple's userland on Darling), one boot for the whole job.
+#   juicebox-ci up [seconds]     boot macOS (Apple's launchd) with a resident agent; returns once it answers
+#                                (default: wait up to 600 s). A boot already up is left as it is.
+#   juicebox-ci run [--root] [-e NAME]... -- <command> [args...]
+#                                <command> inside macOS, as the user `tester` (--root: as root), in the directory
+#                                this was called from (the Linux side's directory as macOS sees it, under
+#                                /Volumes/SystemRoot), its output streamed here; exits with the command's status.
+#                                -e passes one more variable from here (CI, GITHUB_* and RUNNER_* always go).
+#   juicebox-ci down             end the boot.
+#   juicebox-ci status           up or down, and the boot's age.
+# Paths: ROOT (Apple's root, default /root/macos2/root), JUICEBOX (default the checkout this is in).
+# Prototype (2026-12-11): to become a Swift executable once its shape settles (Logan's tooling rule).
+set -uo pipefail
+ROOT=${ROOT:-/root/macos2/root}
+JUICEBOX=${JUICEBOX:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}
+Q=/var/tmp/juicebox-ci          # the queue, as Linux sees it
+QM=/Volumes/SystemRoot$Q        # and as macOS sees it
+PIDFILE=$Q/boot.pid
+die() { echo "juicebox-ci: $*" >&2; exit 2; }
+
+agent_script() {
+	# Runs once as root about 15 s into the boot (make-root.sh's dev.agent-sim.run job), and stays: each request
+	# <id>.go in the queue runs as `tester` (or root) and leaves <id>.out and then <id>.rc.
+	cat <<EOF
+#!/bin/bash
+Q=$QM
+echo "\$(date -u +%T) agent up" > \$Q/ready
+while true; do
+	for go in \$Q/*.go; do
+		[ -e "\$go" ] || continue
+		id=\$(basename "\$go" .go)
+		mv "\$go" "\$Q/\$id.running" 2>/dev/null || continue
+		if [ -e "\$Q/\$id.asroot" ]; then
+			/bin/bash "\$Q/\$id.cmd" > "\$Q/\$id.out" 2>&1
+		else
+			/bin/launchctl asuser 501 /usr/bin/sudo -u tester -H /bin/bash "\$Q/\$id.cmd" > "\$Q/\$id.out" 2>&1
+		fi
+		echo \$? > "\$Q/\$id.rc.tmp" && mv "\$Q/\$id.rc.tmp" "\$Q/\$id.rc"
+		rm -f "\$Q/\$id.running"
+	done
+	sleep 0.3
+done
+EOF
+}
+
+up() {
+	local wait=${1:-600}
+	if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null && [ -f "$Q/ready" ]; then
+		echo "juicebox-ci: up since $(cat "$Q/ready")"; return 0
+	fi
+	down > /dev/null 2>&1
+	mkdir -p "$Q" && chmod 1777 "$Q" && rm -f "$Q"/*
+	agent_script > "$ROOT/private/var/db/agent-sim-run.sh"
+	chmod 755 "$ROOT/private/var/db/agent-sim-run.sh"
+	# (boot.sh ends the boot after its seconds: a day, which no job outlasts)
+	setsid bash "$JUICEBOX/boot.sh" "$ROOT" /sbin/launchd 86400 > "$Q/boot.log" 2>&1 < /dev/null &
+	echo $! > "$PIDFILE"
+	local s=$SECONDS
+	while [ ! -f "$Q/ready" ]; do
+		kill -0 "$(cat "$PIDFILE")" 2>/dev/null || { tail -20 "$Q/boot.log" >&2; die "the boot ended before its agent answered"; }
+		[ $((SECONDS - s)) -lt "$wait" ] || die "no answer from the boot's agent after ${wait} s"
+		sleep 1
+	done
+	echo "juicebox-ci: up after $((SECONDS - s)) s"
+}
+
+run() {
+	local asroot= envs=(CI) e
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--root) asroot=1; shift ;;
+			-e) envs+=("$2"); shift 2 ;;
+			--) shift; break ;;
+			*) break ;;
+		esac
+	done
+	[ $# -gt 0 ] || die "run: no command"
+	[ -f "$Q/ready" ] || die "not up (juicebox-ci up)"
+	local id; id=$(date +%s%N)-$$
+	{
+		echo "#!/bin/bash"
+		echo "export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+		for e in "${envs[@]}" $(compgen -e | grep -E '^(GITHUB_|RUNNER_)'); do
+			[ -n "${!e+x}" ] && printf 'export %s=%q\n' "$e" "${!e}"
+		done
+		printf 'cd %q || exit 125\n' "/Volumes/SystemRoot$PWD"
+		printf 'exec'; printf ' %q' "$@"; echo
+	} > "$Q/$id.cmd"
+	[ -n "$asroot" ] && touch "$Q/$id.asroot"
+	touch "$Q/$id.out"
+	touch "$Q/$id.go"
+	tail -n +1 -f "$Q/$id.out" &
+	local tailer=$!
+	while [ ! -f "$Q/$id.rc" ]; do
+		kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null || { kill $tailer; die "the boot ended under the command"; }
+		sleep 0.5
+	done
+	sleep 0.5; kill $tailer 2>/dev/null; wait $tailer 2>/dev/null
+	local rc; rc=$(cat "$Q/$id.rc")
+	rm -f "$Q/$id".*
+	return "$rc"
+}
+
+down() {
+	[ -f "$PIDFILE" ] && kill "$(cat "$PIDFILE")" 2>/dev/null
+	# (the boot's processes outlive boot.sh's own end: its server, then every Apple process)
+	for p in $(ps -eo pid,args | awk '/juicebox\/boo[t]\.sh/ {print $1}'); do kill -9 "$p" 2>/dev/null; done
+	P=$(pgrep -x darlingserver | tr '\n' ' '); [ -n "$P" ] && kill -9 $P 2>/dev/null
+	for i in 1 2 3 4 5; do P=$(pgrep -x mldr | tr '\n' ' '); [ -n "$P" ] || break; kill -9 $P 2>/dev/null; sleep 1; done
+	rm -f "$PIDFILE" "$Q/ready"
+	echo "juicebox-ci: down"
+}
+
+status() {
+	if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null && [ -f "$Q/ready" ]; then
+		echo "up since $(cat "$Q/ready")"
+	else
+		echo down; return 1
+	fi
+}
+
+cmd=${1:-}; shift || true
+case "$cmd" in
+	up) up "$@" ;;
+	run) run "$@" ;;
+	down) down ;;
+	status) status ;;
+	*) die "usage: juicebox-ci up [seconds] | run [--root] [-e NAME]... -- <command> | down | status" ;;
+esac
