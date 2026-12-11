@@ -10,10 +10,11 @@
 #                                NIMBUS_SERVERS and the proxy's always go).
 #   juicebox-ci down             end the boot.
 #   juicebox-ci status           up or down, and the boot's age.
-# Paths: ROOT (Apple's root, default /root/macos2/root), JUICEBOX (default the checkout this is in).
+# Paths: ROOT (Apple's root, default /root/macos2/root), DPREFIX (Darling's prefix, as boot.sh's), JUICEBOX (default the checkout this is in).
 # Prototype (2026-12-11): to become a Swift executable once its shape settles (Logan's tooling rule).
 set -uo pipefail
 ROOT=${ROOT:-/root/macos2/root}
+DPREFIX=${DPREFIX:-$HOME/.macos-prefix}   # as boot.sh's
 JUICEBOX=${JUICEBOX:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}
 Q=/var/tmp/juicebox-ci          # the queue, as Linux sees it
 QM=/Volumes/SystemRoot$Q        # and as macOS sees it
@@ -55,7 +56,8 @@ up() {
 	agent_script > "$ROOT/private/var/db/agent-sim-run.sh"
 	# Nimbus' CI writes its Bazel cache settings into root's ~/.bazelrc and ~/.netrc (the remote cache, and a populate
 	# job's write grant): the same for tester, whose Bazel the steps run
-	local th="$ROOT/Users/tester"
+	# (tester's home is in Darling's prefix, the writable layer over Apple's root)
+	local th="$DPREFIX/Users/tester"
 	for f in .bazelrc .netrc; do
 		[ -f "$HOME/$f" ] && cp "$HOME/$f" "$th/$f" && chown 501:20 "$th/$f" && chmod 600 "$th/$f"
 	done
