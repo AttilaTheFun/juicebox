@@ -16,6 +16,9 @@
 #                               lease: there, `tar -C /root -cpf - --numeric-owner --xattrs --xattrs-include='*' --acls
 #                               macos2 .macos-prefix > /dev/tcp/<this lease's address>/9000`
 #   build-ci.sh record <nimbus-base digest>   /root/README.txt and /etc/ci-image: what this image is made of
+#   build-ci.sh check           what the image must do: Linux Swift on PATH (Nimbus' runner tool needs it), Rosetta's
+#                               libraries, gh/buildah/adb, isomer's job_tools.sh installing nothing, Waydroid and
+#                               juicebox up at once
 #   build-ci.sh clean           build trees, caches, logs and credentials out, before the save
 set -euo pipefail
 HERE=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)
@@ -115,6 +118,30 @@ clean() {
 	df -h / | tail -1
 }
 
-[ $# -gt 0 ] || { sed -n '2,23p' "$0"; exit 2; }
+check() {
+	# What the image must do before it is saved; any failure stops here.
+	say "Linux Swift on PATH (Nimbus builds the runner's own tool, /opt/nimbus/bin, with it: without it a runner never connects)"
+	command -v swift && swift --version
+	say "Rosetta's x86_64 libraries"
+	ls /lib/x86_64-linux-gnu/libc.so.6 /lib/x86_64-linux-gnu/libstdc++.so.6
+	say "gh, buildah, adb, Chrome"
+	gh --version | head -1; buildah --version; command -v adb android-start
+	say "isomer's job tools install nothing (ISOMER_PLATFORMS=linux android web)"
+	rm -rf /tmp/isomer-check && git clone -q --depth 1 https://github.com/AttilaTheFun/isomer.git /tmp/isomer-check
+	(cd /tmp/isomer-check && ISOMER_PLATFORMS="linux android web" bash tools/ci/job_tools.sh)
+	rm -rf /tmp/isomer-check
+	say "Waydroid and juicebox at once"
+	android-start 1080x2400 420 > /tmp/android-start.log 2>&1 &
+	juicebox-ci up 600
+	juicebox-ci run -- sw_vers
+	for i in $(seq 1 60); do grep -q "android: ready" /tmp/android-start.log && break; sleep 5; done
+	grep "android: ready" /tmp/android-start.log
+	[ "$(adb devices | grep -cw device)" = 1 ]
+	juicebox-ci run -- xcrun simctl list runtimes
+	juicebox-ci down
+	say "check passed"
+}
+
+[ $# -gt 0 ] || { sed -n '2,26p' "$0"; exit 2; }
 stage=$1; shift
 "$stage" "$@"
