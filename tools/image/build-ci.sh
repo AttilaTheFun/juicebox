@@ -1,0 +1,100 @@
+#!/bin/bash
+# build-ci.sh: Nimbus' CI image (local/ci:N) on a lease of isomer-ci, the public base (ghcr.io/attilathefun/isomer-ci:
+# Ubuntu noble arm64, Rosetta's amd64 libraries, Bazel, Swift, Java, the Android SDK and NDK, Waydroid, Chromium), with
+# what every repository's jobs need beside it and the private juicebox layer (macOS and iOS: Darling, applehost, mtlvk
+# built here; Apple's root, its prefix and Xcode copied from a juicebox lease). The result is saved by Nimbus' admin
+# (container-save) into Nimbus' own store only: it contains Apple's software and is never pushed anywhere.
+#
+# Lease it with a disk made at the size its leases will want (an ext4 cannot grow past about 1.07 times what it was
+# made at): `container_lease {image: <isomer-ci digest>, disk_gb: 320, cpus: 8, memory_gb: 16, virtualization: true,
+# rosetta: true}`. Run as root, stage by stage or all:
+#   build-ci.sh packages        gh, buildah, Rust (for mtlvk)
+#   build-ci.sh juicebox [ref]  this repository at <ref> (default main) in /root/juicebox, built and installed
+#                               (install.sh: Darling at DARLING_PIN, mtlvk, applehost); juicebox-ci on PATH
+#   build-ci.sh apple           Apple's root and the prefix, received as one tar stream on port 9000 from a juicebox
+#                               lease: there, `tar -C /root -cpf - --numeric-owner --xattrs --xattrs-include='*' --acls
+#                               macos2 .macos-prefix > /dev/tcp/<this lease's address>/9000`
+#   build-ci.sh record <isomer-ci digest>   /root/README.txt and /etc/ci-image: what this image is made of
+#   build-ci.sh clean           build trees, caches, logs and credentials out, before the save
+set -euo pipefail
+HERE=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)
+say() { printf '\n==> %s\n' "$*"; }
+
+packages() {
+	say "gh, buildah"
+	export DEBIAN_FRONTEND=noninteractive
+	install -d -m 755 /etc/apt/keyrings
+	curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg
+	echo "deb [arch=arm64 signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+		> /etc/apt/sources.list.d/github-cli.list
+	apt-get update -q
+	apt-get install -y -q --no-install-recommends gh buildah
+	say "Rust (mtlvk is built with it)"
+	command -v cargo > /dev/null || [ -x "$HOME/.cargo/bin/cargo" ] || \
+		curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal
+}
+
+juicebox() {
+	local ref=${1:-main}
+	say "juicebox at $ref"
+	[ -d /root/juicebox/.git ] || git clone -q https://github.com/AttilaTheFun/juicebox.git /root/juicebox
+	git -C /root/juicebox fetch -q origin && git -C /root/juicebox checkout -q --detach "origin/$ref" 2>/dev/null || git -C /root/juicebox checkout -q --detach "$ref"
+	git -C /root/juicebox log --oneline -1
+	PATH="$HOME/.cargo/bin:$PATH" bash /root/juicebox/install.sh > /root/install.log 2>&1 || { tail -30 /root/install.log; exit 1; }
+	! grep -q "AssertionError" /root/install.log || { echo "install.sh reported errors: /root/install.log"; exit 1; }
+	ln -sfn /root/juicebox/tools/ci/juicebox-ci /usr/local/bin/juicebox-ci
+}
+
+apple() {
+	say "Apple's root and the prefix: waiting on port 9000"
+	python3 - <<'PY'
+import socket, subprocess, sys
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("0.0.0.0", 9000)); s.listen(1)
+c, _ = s.accept()
+p = subprocess.Popen(["tar", "-xpf", "-", "--numeric-owner", "--xattrs", "--xattrs-include=*", "--acls", "-C", "/root"], stdin=subprocess.PIPE)
+n = 0
+while True:
+    b = c.recv(1 << 20)
+    if not b: break
+    p.stdin.write(b); n += len(b)
+p.stdin.close(); rc = p.wait()
+print(f"received {n} bytes; tar {rc}", flush=True)
+sys.exit(rc)
+PY
+	du -sh /root/macos2 /root/.macos-prefix
+}
+
+record() {
+	local base=${1:?record <isomer-ci digest>}
+	local jb; jb=$(git -C /root/juicebox rev-parse HEAD)
+	printf 'isomer-ci %s\njuicebox %s\nbuilt %s\n' "$base" "$jb" "$(date -u +%FT%TZ)" > /etc/ci-image
+	cat > /root/README.txt <<TXT
+Nimbus' CI image (local/ci): isomer-ci ($base, public: ghcr.io/attilathefun/isomer-ci) with gh, buildah and Rust, and
+juicebox at $jb (AttilaTheFun/juicebox: Apple's macOS 27.0.1 userland on Darling; Xcode 27.2, the iOS 27.2 simulator
+runtime), built by juicebox's tools/image/build-ci.sh. /etc/ci-image says the same.
+PRIVATE: it contains Apple's software and is not to be redistributed (no public registry, no public assets, nothing
+outside Nimbus' store).
+
+  macOS and iOS steps:  juicebox-ci up; juicebox-ci run -- <command>    (tools/ci/juicebox-ci; README.md)
+  Android:              Waydroid (isomer-ci's: android-start), with the lease's virtualization
+  /root/juicebox        the checkout;  /root/macos2/root  Apple's root;  /root/.macos-prefix  its writable layer
+TXT
+	cat /etc/ci-image
+}
+
+clean() {
+	say "Out: build trees, caches, logs, credentials"
+	juicebox-ci down > /dev/null 2>&1 || true
+	local T=/root/.macos-prefix/Users/tester
+	rm -rf /root/darling-juicebox /root/juicebox/mtlvk/target/release/{build,deps,incremental,.fingerprint} \
+		/root/.cargo/registry /root/.cargo/git /root/.cache /var/tmp/juicebox-ci /root/install.log \
+		"$T/visor" "$T/Library/Caches/bazel" "$T/Library/Caches/org.swift.swiftpm" "$T/.cache" "$T/Library/Developer/Xcode/DerivedData"
+	rm -f "$T/.netrc" "$T/.bazelrc" /root/.bash_history "$T/.bash_history" "$T/.zsh_history"
+	rm -rf /root/.ssh /root/.git-credentials /root/.config/gh
+	apt-get clean
+	df -h / | tail -1
+}
+
+[ $# -gt 0 ] || { sed -n '2,23p' "$0"; exit 2; }
+stage=$1; shift
+"$stage" "$@"
