@@ -9,6 +9,7 @@
 # Lease it with a disk made at the size its leases will want (an ext4 cannot grow past about 1.07 times what it was
 # made at): `container_lease {image: <nimbus-base digest>, disk_gb: 320, cpus: 8, memory_gb: 16, virtualization: true,
 # rosetta: true}`. Run as root, stage by stage or all:
+#   build-ci.sh nodarwin        nimbus-base's darwin layer (agent-sim's Darling) out: juicebox's goes in its place
 #   build-ci.sh packages        Rosetta's amd64 libraries, isomer's packages, gh, buildah, Pillow, Rust (for mtlvk)
 #   build-ci.sh juicebox [ref]  this repository at <ref> (default main) in /root/juicebox, built and installed
 #                               (install.sh: Darling at DARLING_PIN, mtlvk, applehost); juicebox-ci on PATH
@@ -23,6 +24,15 @@
 set -euo pipefail
 HERE=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)
 say() { printf '\n==> %s\n' "$*"; }
+
+nodarwin() {
+	# nimbus-base's darwin layer (agent-sim's Darling, its iOS simulator, the shims beside it) installs where juicebox's
+	# Darling goes: out, before juicebox is installed. juicebox brings Darling, the simulator (Xcode's own simctl) and
+	# macOS.
+	say "nimbus-base's darwin layer out"
+	rm -rf /usr/local/libexec/darling
+	rm -f /usr/local/bin/{agent-sim,darling,darlingserver,darling-coredump,darpath,launchctl,xcrun}
+}
 
 packages() {
 	export DEBIAN_FRONTEND=noninteractive
@@ -142,6 +152,6 @@ check() {
 	say "check passed"
 }
 
-[ $# -gt 0 ] || { sed -n '2,26p' "$0"; exit 2; }
+[ $# -gt 0 ] || { sed -n '2,27p' "$0"; exit 2; }
 stage=$1; shift
 "$stage" "$@"
