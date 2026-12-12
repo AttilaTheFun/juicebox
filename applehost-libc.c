@@ -292,6 +292,11 @@ char* __strcpy_chk(char* to, const char* from, size_t room) { return strcpy(to, 
 char* __strncpy_chk(char* to, const char* from, size_t n, size_t room) { return strncpy(to, from, n); }
 char* __strcat_chk(char* to, const char* from, size_t room) { return strcat(to, from); }
 char* __strncat_chk(char* to, const char* from, size_t n, size_t room) { return strncat(to, from, n); }
+// (Ubuntu 26.04's clang fortifies strlcpy and strlcat as well: "___strlcpy_chk" undefined in applehost's link, from the
+// emulation's sys_handle_to_name; memset's for good measure)
+size_t __strlcpy_chk(char* to, const char* from, size_t n, size_t room) { return strlcpy(to, from, n); }
+size_t __strlcat_chk(char* to, const char* from, size_t n, size_t room) { return strlcat(to, from, n); }
+void* __memset_chk(void* to, int c, size_t n, size_t room) { return memset(to, c, n); }
 
 // ---- a formatter: %d %i %u %x %X %p %s %c %%, with - and 0, a width and a precision (numbers or *), and h l ll z j t
 
