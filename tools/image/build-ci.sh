@@ -16,6 +16,7 @@
 #   build-ci.sh apple           Apple's root and the prefix, received as one tar stream on port 9000 from a juicebox
 #                               lease: there, `tar -C /root -cpf - --numeric-owner --xattrs --xattrs-include='*' --acls
 #                               macos2 .macos-prefix > /dev/tcp/<this lease's address>/9000`
+#   build-ci.sh glibc           noble's glibc (2.39) for mldr, from a juicebox lease on port 9001 (after juicebox)
 #   build-ci.sh record <nimbus-base digest>   /root/README.txt and /etc/ci-image: what this image is made of
 #   (by hand, while the nimbus-base pin predates Nimbus' #426: /usr/local/bin/android-start from AttilaTheFun/nimbus's
 #   android-label branch, which no longer hangs when its output is piped; nimbus is private, so it is copied in, not
@@ -63,7 +64,7 @@ packages() {
 	apt-get install -y -q --no-install-recommends \
 		libc6:amd64 libstdc++6:amd64 zlib1g:amd64 \
 		pkg-config lld libsdl2-dev libsdl2-ttf-dev libgl-dev libegl-dev libgles-dev libglvnd-dev libgtk-3-dev libwebkit2gtk-4.1-dev \
-		xvfb zip openssl gzip gh python3-pil buildah
+		xvfb zip openssl gzip gh python3-pil buildah patchelf
 	say "Rust (mtlvk is built with it)"
 	command -v cargo > /dev/null || [ -x "$HOME/.cargo/bin/cargo" ] || \
 		curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal
@@ -75,7 +76,9 @@ juicebox() {
 	[ -d /root/juicebox/.git ] || git clone -q https://github.com/AttilaTheFun/juicebox.git /root/juicebox
 	git -C /root/juicebox fetch -q origin && git -C /root/juicebox checkout -q --detach "origin/$ref" 2>/dev/null || git -C /root/juicebox checkout -q --detach "$ref"
 	git -C /root/juicebox log --oneline -1
-	PATH="$HOME/.cargo/bin:$PATH" bash /root/juicebox/install.sh > /root/install.log 2>&1 || { tail -30 /root/install.log; exit 1; }
+	# (Ubuntu's own clang, not the one in Swift's toolchain, which nimbus-base puts first on PATH)
+	PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$HOME/.cargo/bin" CC=/usr/bin/clang CXX=/usr/bin/clang++ \
+		bash /root/juicebox/install.sh > /root/install.log 2>&1 || { tail -30 /root/install.log; exit 1; }
 	! grep -q "AssertionError" /root/install.log || { echo "install.sh reported errors: /root/install.log"; exit 1; }
 	ln -sfn /root/juicebox/tools/ci/juicebox-ci /usr/local/bin/juicebox-ci
 }
@@ -97,6 +100,31 @@ print(f"received {n} bytes; tar {rc}", flush=True)
 sys.exit(rc)
 PY
 	du -sh /root/macos2 /root/.macos-prefix
+}
+
+glibc() {
+	# mldr, the program every Darwin process runs in, on the glibc juicebox is built and tested with (Ubuntu noble's
+	# 2.39), not the image's: glibc 2.43 (Ubuntu 26.04) put its thread stacks' guard inside the stack's mapping and Apple's
+	# programs crashed or hung at random under it (simctl segfaulted; launchd's agent died). The three files come from a
+	# juicebox lease (noble) on port 9001: there, `cd /usr/lib/aarch64-linux-gnu && tar -chf - ld-linux-aarch64.so.1
+	# libc.so.6 libm.so.6 > /dev/tcp/<this lease's address>/9001`.
+	say "noble's glibc for mldr: waiting on port 9001"
+	mkdir -p /opt/darling-glibc
+	python3 - <<'PY'
+import socket, subprocess, sys
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("0.0.0.0", 9001)); s.listen(1)
+c, _ = s.accept()
+p = subprocess.Popen(["tar", "-xpf", "-", "-C", "/opt/darling-glibc"], stdin=subprocess.PIPE)
+while True:
+    b = c.recv(1 << 20)
+    if not b: break
+    p.stdin.write(b)
+p.stdin.close(); sys.exit(p.wait())
+PY
+	local M=/usr/local/libexec/darling/usr/libexec/darling/mldr
+	patchelf --set-interpreter /opt/darling-glibc/ld-linux-aarch64.so.1 --set-rpath /opt/darling-glibc "$M"
+	ldd "$M" | grep darling-glibc
+	/opt/darling-glibc/libc.so.6 2>/dev/null | head -1 || true
 }
 
 record() {
@@ -155,6 +183,6 @@ check() {
 	say "check passed"
 }
 
-[ $# -gt 0 ] || { sed -n '2,30p' "$0"; exit 2; }
+[ $# -gt 0 ] || { sed -n '2,31p' "$0"; exit 2; }
 stage=$1; shift
 "$stage" "$@"
