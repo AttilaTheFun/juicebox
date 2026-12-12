@@ -17,6 +17,9 @@
 #                               lease: there, `tar -C /root -cpf - --numeric-owner --xattrs --xattrs-include='*' --acls
 #                               macos2 .macos-prefix > /dev/tcp/<this lease's address>/9000`
 #   build-ci.sh record <nimbus-base digest>   /root/README.txt and /etc/ci-image: what this image is made of
+#   (by hand, while the nimbus-base pin predates Nimbus' #426: /usr/local/bin/android-start from AttilaTheFun/nimbus's
+#   android-label branch, which no longer hangs when its output is piped; nimbus is private, so it is copied in, not
+#   fetched here. ci:1 has android-label's 1d61fb1f793b, noted in /usr/local/share/android-start.origin)
 #   build-ci.sh check           what the image must do: Linux Swift on PATH (Nimbus' runner tool needs it), Rosetta's
 #                               libraries, gh/buildah/adb, isomer's job_tools.sh installing nothing, Waydroid and
 #                               juicebox up at once
@@ -152,6 +155,6 @@ check() {
 	say "check passed"
 }
 
-[ $# -gt 0 ] || { sed -n '2,27p' "$0"; exit 2; }
+[ $# -gt 0 ] || { sed -n '2,30p' "$0"; exit 2; }
 stage=$1; shift
 "$stage" "$@"
