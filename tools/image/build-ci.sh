@@ -16,6 +16,7 @@
 #   build-ci.sh apple           Apple's root and the prefix, received as one tar stream on port 9000 from a juicebox
 #                               lease: there, `tar -C /root -cpf - --numeric-owner --xattrs --xattrs-include='*' --acls
 #                               macos2 .macos-prefix > /dev/tcp/<this lease's address>/9000`
+#   build-ci.sh android         Waydroid's cgroups read-write (Nimbus' #436), on a nimbus-base from before it
 #   build-ci.sh glibc           noble's glibc (2.39) for mldr, from a juicebox lease on port 9001 (after juicebox)
 #   build-ci.sh record <nimbus-base digest>   /root/README.txt and /etc/ci-image: what this image is made of
 #   (by hand, while the nimbus-base pin predates Nimbus' #426: /usr/local/bin/android-start from AttilaTheFun/nimbus's
@@ -102,6 +103,20 @@ PY
 	du -sh /root/macos2 /root/.macos-prefix
 }
 
+android() {
+	# Waydroid's Android with its cgroups writable (Nimbus' #436, 2026-12-12: Waydroid's LXC configuration mounts them
+	# read-only, `cgroup:ro`, so no app's process group could be made and an isolated process, WebView's sandboxed
+	# renderer, never started). On a nimbus-base from before #436: its config_base, and a configuration `waydroid init`
+	# already wrote (an image whose Waydroid was started once before it was saved). Nothing to do on a later base.
+	say "Waydroid's cgroups read-write"
+	local f
+	for f in /usr/lib/waydroid/data/configs/config_base /var/lib/waydroid/lxc/waydroid/config; do
+		[ -f "$f" ] || continue
+		sed -i 's/^lxc.mount.auto = cgroup:ro /lxc.mount.auto = cgroup:rw /' "$f"
+		! grep -q '^lxc.mount.auto = cgroup:ro ' "$f" && echo "$f: cgroup:rw"
+	done
+}
+
 glibc() {
 	# mldr, the program every Darwin process runs in, on the glibc juicebox is built and tested with (Ubuntu noble's
 	# 2.39), not the image's: glibc 2.43 (Ubuntu 26.04) put its thread stacks' guard inside the stack's mapping and Apple's
@@ -183,6 +198,6 @@ check() {
 	say "check passed"
 }
 
-[ $# -gt 0 ] || { sed -n '2,31p' "$0"; exit 2; }
+[ $# -gt 0 ] || { sed -n '2,32p' "$0"; exit 2; }
 stage=$1; shift
 "$stage" "$@"
