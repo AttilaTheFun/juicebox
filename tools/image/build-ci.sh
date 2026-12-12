@@ -1,0 +1,188 @@
+#!/bin/bash
+# build-ci.sh: Nimbus' CI image (local/ci:N) on a lease of nimbus-base, the public base (Nimbus' tools/images/nimbus-base:
+# Ubuntu 26.04 arm64; Bazel, Swift, Waydroid with android-start, Chrome for Testing, arm64 Wine; Nimbus' own tool), with
+# what every repository's jobs need beside it (Rosetta's amd64 libraries, isomer's packages, gh, buildah) and the private
+# juicebox layer (macOS and iOS: Darling, applehost, mtlvk
+# built here; Apple's root, its prefix and Xcode copied from a juicebox lease). The result is saved by Nimbus' admin
+# (container-save) into Nimbus' own store only: it contains Apple's software and is never pushed anywhere.
+#
+# Lease it with a disk made at the size its leases will want (an ext4 cannot grow past about 1.07 times what it was
+# made at): `container_lease {image: <nimbus-base digest>, disk_gb: 320, cpus: 8, memory_gb: 16, virtualization: true,
+# rosetta: true}`. Run as root, stage by stage or all:
+#   build-ci.sh nodarwin        nimbus-base's darwin layer (agent-sim's Darling) out: juicebox's goes in its place
+#   build-ci.sh packages        Rosetta's amd64 libraries, isomer's packages, gh, buildah, Pillow, Rust (for mtlvk)
+#   build-ci.sh juicebox [ref]  this repository at <ref> (default main) in /root/juicebox, built and installed
+#                               (install.sh: Darling at DARLING_PIN, mtlvk, applehost); juicebox-ci on PATH
+#   build-ci.sh apple           Apple's root and the prefix, received as one tar stream on port 9000 from a juicebox
+#                               lease: there, `tar -C /root -cpf - --numeric-owner --xattrs --xattrs-include='*' --acls
+#                               macos2 .macos-prefix > /dev/tcp/<this lease's address>/9000`
+#   build-ci.sh glibc           noble's glibc (2.39) for mldr, from a juicebox lease on port 9001 (after juicebox)
+#   build-ci.sh record <nimbus-base digest>   /root/README.txt and /etc/ci-image: what this image is made of
+#   (by hand, while the nimbus-base pin predates Nimbus' #426: /usr/local/bin/android-start from AttilaTheFun/nimbus's
+#   android-label branch, which no longer hangs when its output is piped; nimbus is private, so it is copied in, not
+#   fetched here. ci:1 has android-label's 1d61fb1f793b, noted in /usr/local/share/android-start.origin)
+#   build-ci.sh check           what the image must do: Linux Swift on PATH (Nimbus' runner tool needs it), Rosetta's
+#                               libraries, gh/buildah/adb, isomer's job_tools.sh installing nothing, Waydroid and
+#                               juicebox up at once
+#   build-ci.sh clean           build trees, caches, logs and credentials out, before the save
+set -euo pipefail
+HERE=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)
+say() { printf '\n==> %s\n' "$*"; }
+
+nodarwin() {
+	# nimbus-base's darwin layer (agent-sim's Darling, its iOS simulator, the shims beside it) installs where juicebox's
+	# Darling goes: out, before juicebox is installed. juicebox brings Darling, the simulator (Xcode's own simctl) and
+	# macOS.
+	say "nimbus-base's darwin layer out"
+	rm -rf /usr/local/libexec/darling /root/x86sim   # (X86SIM_ROOT in the image's config names it: nothing reads it)
+	rm -f /usr/local/bin/{agent-sim,darling,darlingserver,darling-coredump,darpath,launchctl,xcrun}
+}
+
+packages() {
+	export DEBIAN_FRONTEND=noninteractive
+	. /etc/os-release
+	say "Rosetta's amd64 libraries (the Android NDK's and build-tools' x86_64 programs), for $UBUNTU_CODENAME"
+	dpkg --add-architecture amd64
+	# (the arm64 entries say so, and amd64 comes from Ubuntu's main archive: ports has no amd64)
+	if [ -f /etc/apt/sources.list.d/ubuntu.sources ] && ! grep -q '^Architectures: arm64' /etc/apt/sources.list.d/ubuntu.sources; then
+		sed -i 's/^Types: deb$/Types: deb\nArchitectures: arm64/' /etc/apt/sources.list.d/ubuntu.sources
+	fi
+	printf '%s\n' 'Types: deb' 'URIs: http://archive.ubuntu.com/ubuntu/' "Suites: $UBUNTU_CODENAME $UBUNTU_CODENAME-updates" \
+		'Components: main' 'Architectures: amd64' 'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' '' \
+		'Types: deb' 'URIs: http://security.ubuntu.com/ubuntu/' "Suites: $UBUNTU_CODENAME-security" 'Components: main' \
+		'Architectures: amd64' 'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' > /etc/apt/sources.list.d/ubuntu-amd64.sources
+	say "gh"
+	install -d -m 755 /etc/apt/keyrings
+	curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg
+	echo "deb [arch=arm64 signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+		> /etc/apt/sources.list.d/github-cli.list
+	apt-get update -q
+	# isomer's jobs (Isomer, 2026-12-12: what isomer-ci and its job_tools.sh add to nimbus-base's layers): the amd64
+	# libraries, the Linux Storybook's build, the headful tests' X server, job_tools' small tools, gh, Pillow; Visor's
+	# agent image: buildah
+	say "Packages"
+	apt-get install -y -q --no-install-recommends \
+		libc6:amd64 libstdc++6:amd64 zlib1g:amd64 \
+		pkg-config lld libsdl2-dev libsdl2-ttf-dev libgl-dev libegl-dev libgles-dev libglvnd-dev libgtk-3-dev libwebkit2gtk-4.1-dev \
+		xvfb zip openssl gzip gh python3-pil buildah patchelf
+	say "Rust (mtlvk is built with it)"
+	command -v cargo > /dev/null || [ -x "$HOME/.cargo/bin/cargo" ] || \
+		curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal
+}
+
+juicebox() {
+	local ref=${1:-main}
+	say "juicebox at $ref"
+	[ -d /root/juicebox/.git ] || git clone -q https://github.com/AttilaTheFun/juicebox.git /root/juicebox
+	git -C /root/juicebox fetch -q origin && git -C /root/juicebox checkout -q --detach "origin/$ref" 2>/dev/null || git -C /root/juicebox checkout -q --detach "$ref"
+	git -C /root/juicebox log --oneline -1
+	# (Ubuntu's own clang, not the one in Swift's toolchain, which nimbus-base puts first on PATH)
+	PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$HOME/.cargo/bin" CC=/usr/bin/clang CXX=/usr/bin/clang++ \
+		bash /root/juicebox/install.sh > /root/install.log 2>&1 || { tail -30 /root/install.log; exit 1; }
+	! grep -q "AssertionError" /root/install.log || { echo "install.sh reported errors: /root/install.log"; exit 1; }
+	ln -sfn /root/juicebox/tools/ci/juicebox-ci /usr/local/bin/juicebox-ci
+}
+
+apple() {
+	say "Apple's root and the prefix: waiting on port 9000"
+	python3 - <<'PY'
+import socket, subprocess, sys
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("0.0.0.0", 9000)); s.listen(1)
+c, _ = s.accept()
+p = subprocess.Popen(["tar", "-xpf", "-", "--numeric-owner", "--xattrs", "--xattrs-include=*", "--acls", "-C", "/root"], stdin=subprocess.PIPE)
+n = 0
+while True:
+    b = c.recv(1 << 20)
+    if not b: break
+    p.stdin.write(b); n += len(b)
+p.stdin.close(); rc = p.wait()
+print(f"received {n} bytes; tar {rc}", flush=True)
+sys.exit(rc)
+PY
+	du -sh /root/macos2 /root/.macos-prefix
+}
+
+glibc() {
+	# mldr, the program every Darwin process runs in, on the glibc juicebox is built and tested with (Ubuntu noble's
+	# 2.39), not the image's: glibc 2.43 (Ubuntu 26.04) put its thread stacks' guard inside the stack's mapping and Apple's
+	# programs crashed or hung at random under it (simctl segfaulted; launchd's agent died). The three files come from a
+	# juicebox lease (noble) on port 9001: there, `cd /usr/lib/aarch64-linux-gnu && tar -chf - ld-linux-aarch64.so.1
+	# libc.so.6 libm.so.6 > /dev/tcp/<this lease's address>/9001`.
+	say "noble's glibc for mldr: waiting on port 9001"
+	mkdir -p /opt/darling-glibc
+	python3 - <<'PY'
+import socket, subprocess, sys
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("0.0.0.0", 9001)); s.listen(1)
+c, _ = s.accept()
+p = subprocess.Popen(["tar", "-xpf", "-", "-C", "/opt/darling-glibc"], stdin=subprocess.PIPE)
+while True:
+    b = c.recv(1 << 20)
+    if not b: break
+    p.stdin.write(b)
+p.stdin.close(); sys.exit(p.wait())
+PY
+	local M=/usr/local/libexec/darling/usr/libexec/darling/mldr
+	patchelf --set-interpreter /opt/darling-glibc/ld-linux-aarch64.so.1 --set-rpath /opt/darling-glibc "$M"
+	ldd "$M" | grep darling-glibc
+	/opt/darling-glibc/libc.so.6 2>/dev/null | head -1 || true
+}
+
+record() {
+	local base=${1:?record <nimbus-base digest>}
+	local jb; jb=$(git -C /root/juicebox rev-parse HEAD)
+	printf 'nimbus-base %s\njuicebox %s\nbuilt %s\n' "$base" "$jb" "$(date -u +%FT%TZ)" > /etc/ci-image
+	cat > /root/README.txt <<TXT
+Nimbus' CI image (local/ci): nimbus-base ($base, public: Nimbus' tools/images/nimbus-base) with isomer's packages, gh,
+buildah and Rust, and
+juicebox at $jb (AttilaTheFun/juicebox: Apple's macOS 27.0.1 userland on Darling; Xcode 27.2, the iOS 27.2 simulator
+runtime), built by juicebox's tools/image/build-ci.sh. /etc/ci-image says the same.
+PRIVATE: it contains Apple's software and is not to be redistributed (no public registry, no public assets, nothing
+outside Nimbus' store).
+
+  macOS and iOS steps:  juicebox-ci up; juicebox-ci run -- <command>    (tools/ci/juicebox-ci; README.md)
+  Android:              Waydroid: android-start 1080x2400 420 (nimbus-base's), with the size's virtualization
+  /root/juicebox        the checkout;  /root/macos2/root  Apple's root;  /root/.macos-prefix  its writable layer
+TXT
+	cat /etc/ci-image
+}
+
+clean() {
+	say "Out: build trees, caches, logs, credentials"
+	juicebox-ci down > /dev/null 2>&1 || true
+	local T=/root/.macos-prefix/Users/tester
+	rm -rf /root/darling-juicebox /root/juicebox/mtlvk/target/release/{build,deps,incremental,.fingerprint} \
+		/root/.cargo/registry /root/.cargo/git /root/.cache /var/tmp/juicebox-ci /root/install.log \
+		"$T/visor" "$T/Library/Caches/bazel" "$T/Library/Caches/org.swift.swiftpm" "$T/.cache" "$T/Library/Developer/Xcode/DerivedData"
+	rm -f "$T/.netrc" "$T/.bazelrc" /root/.bash_history "$T/.bash_history" "$T/.zsh_history"
+	rm -rf /root/.ssh /root/.git-credentials /root/.config/gh
+	apt-get clean
+	df -h / | tail -1
+}
+
+check() {
+	# What the image must do before it is saved; any failure stops here.
+	say "Linux Swift on PATH (Nimbus builds the runner's own tool, /opt/nimbus/bin, with it: without it a runner never connects)"
+	command -v swift && swift --version
+	say "Rosetta's x86_64 libraries"
+	ls /lib/x86_64-linux-gnu/libc.so.6 /lib/x86_64-linux-gnu/libstdc++.so.6
+	say "gh, buildah, adb, Chrome"
+	gh --version | head -1; buildah --version; command -v adb android-start
+	say "isomer's job tools install nothing (ISOMER_PLATFORMS=linux android web)"
+	rm -rf /tmp/isomer-check && git clone -q --depth 1 https://github.com/AttilaTheFun/isomer.git /tmp/isomer-check
+	(cd /tmp/isomer-check && ISOMER_PLATFORMS="linux android web" bash tools/ci/job_tools.sh)
+	rm -rf /tmp/isomer-check
+	say "Waydroid and juicebox at once"
+	android-start 1080x2400 420 > /tmp/android-start.log 2>&1 &
+	juicebox-ci up 600
+	juicebox-ci run -- sw_vers
+	for i in $(seq 1 60); do grep -q "android: ready" /tmp/android-start.log && break; sleep 5; done
+	grep "android: ready" /tmp/android-start.log
+	[ "$(adb devices | grep -cw device)" = 1 ]
+	juicebox-ci run -- xcrun simctl list runtimes
+	juicebox-ci down
+	say "check passed"
+}
+
+[ $# -gt 0 ] || { sed -n '2,31p' "$0"; exit 2; }
+stage=$1; shift
+"$stage" "$@"
