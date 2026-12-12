@@ -1,7 +1,8 @@
 #!/bin/bash
-# build-ci.sh: Nimbus' CI image (local/ci:N) on a lease of isomer-ci, the public base (ghcr.io/attilathefun/isomer-ci:
-# Ubuntu noble arm64, Rosetta's amd64 libraries, Bazel, Swift, Java, the Android SDK and NDK, Waydroid, Chromium), with
-# what every repository's jobs need beside it and the private juicebox layer (macOS and iOS: Darling, applehost, mtlvk
+# build-ci.sh: Nimbus' CI image (local/ci:N) on a lease of nimbus-base, the public base (Nimbus' tools/images/nimbus-base:
+# Ubuntu 26.04 arm64; Bazel, Swift, Waydroid with android-start, Chrome for Testing, arm64 Wine; Nimbus' own tool), with
+# what every repository's jobs need beside it (Rosetta's amd64 libraries, isomer's packages, gh, buildah) and the private
+# juicebox layer (macOS and iOS: Darling, applehost, mtlvk
 # built here; Apple's root, its prefix and Xcode copied from a juicebox lease). The result is saved by Nimbus' admin
 # (container-save) into Nimbus' own store only: it contains Apple's software and is never pushed anywhere.
 #
