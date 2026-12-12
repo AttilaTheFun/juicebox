@@ -1604,7 +1604,7 @@ static void thread_adopt_hook(void* thread, int how)
 	if (base)
 	{
 		t->host_stack = ((uint64_t) __builtin_frame_address(0) - 0x1000) & ~15ull;
-		// where it ends: the start of the mapping it is in (glibc's stack above its guard page), which Linux says
+		// where it ends: the start of the mapping it is in, above glibc's guard (below), which Linux says
 		// without the text of /proc/self/maps being read (PROCMAP_QUERY, Linux 6.11). Failing that, a guess that
 		// is inside it: the thread's own start took less than 64 KB of its 512.
 		struct { uint64_t size, flags, address, start, end, vma_flags, page_size, offset, inode; uint32_t major, minor, name_size, build_size;
@@ -1613,8 +1613,15 @@ static void thread_adopt_hook(void* thread, int how)
 		long r = maps >= 0 ? linux_syscall(maps, 0xC0686611 /* PROCMAP_QUERY */, (long) &query, 0, 0, 0, 29 /* ioctl */) : -1;
 		if (maps >= 0)
 			linux_syscall(maps, 0, 0, 0, 0, 0, 57 /* close */);
-		const bool known = r == 0 && query.start < t->host_stack && t->host_stack - query.start <= 16 * HOST_STACK_SIZE;
-		t->host_bottom = known ? query.start : t->host_stack - (HOST_STACK_SIZE - 0x10000);
+		// (glibc's guard: up to 2.39 a mapping of its own below the stack, so the start of the stack's mapping was
+		// above it; from 2.43 (Ubuntu 26.04) a guard region inside the same mapping (MADV_GUARD_INSTALL), so the start
+		// of the mapping is the guard, and the block written there faulted, SEGV_MAPERR, in a loop: no Apple program
+		// started. glibc's guard on arm64 is 64 KB at least (ARCH_MIN_GUARD_SIZE), and mldr's threads take the
+		// default: the stack's bottom is above it either way, at the cost of 64 KB of 512 on an older glibc.)
+		const uint64_t glibc_guard = 0x10000;
+		const bool known = r == 0 && query.start < t->host_stack && t->host_stack - query.start <= 16 * HOST_STACK_SIZE &&
+			query.start + glibc_guard + KERNEL_TSD_SIZE < t->host_stack;
+		t->host_bottom = known ? query.start + glibc_guard : t->host_stack - (HOST_STACK_SIZE - 0x10000);
 		// The kernel side's block of the thread is the low end of that stack, and the emulation's stack ends above
 		// it. Only where Linux has said where the stack ends: a guess is good enough to tell whether the thread is
 		// on that stack, not to write 32 KB at (a stack smaller than mldr's 512 KB would have its guard page
