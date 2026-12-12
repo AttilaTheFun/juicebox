@@ -6,29 +6,47 @@
 # (container-save) into Nimbus' own store only: it contains Apple's software and is never pushed anywhere.
 #
 # Lease it with a disk made at the size its leases will want (an ext4 cannot grow past about 1.07 times what it was
-# made at): `container_lease {image: <isomer-ci digest>, disk_gb: 320, cpus: 8, memory_gb: 16, virtualization: true,
+# made at): `container_lease {image: <nimbus-base digest>, disk_gb: 320, cpus: 8, memory_gb: 16, virtualization: true,
 # rosetta: true}`. Run as root, stage by stage or all:
-#   build-ci.sh packages        gh, buildah, Rust (for mtlvk)
+#   build-ci.sh packages        Rosetta's amd64 libraries, isomer's packages, gh, buildah, Pillow, Rust (for mtlvk)
 #   build-ci.sh juicebox [ref]  this repository at <ref> (default main) in /root/juicebox, built and installed
 #                               (install.sh: Darling at DARLING_PIN, mtlvk, applehost); juicebox-ci on PATH
 #   build-ci.sh apple           Apple's root and the prefix, received as one tar stream on port 9000 from a juicebox
 #                               lease: there, `tar -C /root -cpf - --numeric-owner --xattrs --xattrs-include='*' --acls
 #                               macos2 .macos-prefix > /dev/tcp/<this lease's address>/9000`
-#   build-ci.sh record <isomer-ci digest>   /root/README.txt and /etc/ci-image: what this image is made of
+#   build-ci.sh record <nimbus-base digest>   /root/README.txt and /etc/ci-image: what this image is made of
 #   build-ci.sh clean           build trees, caches, logs and credentials out, before the save
 set -euo pipefail
 HERE=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)
 say() { printf '\n==> %s\n' "$*"; }
 
 packages() {
-	say "gh, buildah"
 	export DEBIAN_FRONTEND=noninteractive
+	. /etc/os-release
+	say "Rosetta's amd64 libraries (the Android NDK's and build-tools' x86_64 programs), for $UBUNTU_CODENAME"
+	dpkg --add-architecture amd64
+	# (the arm64 entries say so, and amd64 comes from Ubuntu's main archive: ports has no amd64)
+	if [ -f /etc/apt/sources.list.d/ubuntu.sources ] && ! grep -q '^Architectures: arm64' /etc/apt/sources.list.d/ubuntu.sources; then
+		sed -i 's/^Types: deb$/Types: deb\nArchitectures: arm64/' /etc/apt/sources.list.d/ubuntu.sources
+	fi
+	printf '%s\n' 'Types: deb' 'URIs: http://archive.ubuntu.com/ubuntu/' "Suites: $UBUNTU_CODENAME $UBUNTU_CODENAME-updates" \
+		'Components: main' 'Architectures: amd64' 'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' '' \
+		'Types: deb' 'URIs: http://security.ubuntu.com/ubuntu/' "Suites: $UBUNTU_CODENAME-security" 'Components: main' \
+		'Architectures: amd64' 'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' > /etc/apt/sources.list.d/ubuntu-amd64.sources
+	say "gh"
 	install -d -m 755 /etc/apt/keyrings
 	curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg
 	echo "deb [arch=arm64 signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
 		> /etc/apt/sources.list.d/github-cli.list
 	apt-get update -q
-	apt-get install -y -q --no-install-recommends gh buildah
+	# isomer's jobs (Isomer, 2026-12-12: what isomer-ci and its job_tools.sh add to nimbus-base's layers): the amd64
+	# libraries, the Linux Storybook's build, the headful tests' X server, job_tools' small tools, gh, Pillow; Visor's
+	# agent image: buildah
+	say "Packages"
+	apt-get install -y -q --no-install-recommends \
+		libc6:amd64 libstdc++6:amd64 zlib1g:amd64 \
+		pkg-config lld libsdl2-dev libsdl2-ttf-dev libgl-dev libegl-dev libgles-dev libglvnd-dev libgtk-3-dev libwebkit2gtk-4.1-dev \
+		xvfb zip openssl gzip gh python3-pil buildah
 	say "Rust (mtlvk is built with it)"
 	command -v cargo > /dev/null || [ -x "$HOME/.cargo/bin/cargo" ] || \
 		curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal
@@ -65,18 +83,19 @@ PY
 }
 
 record() {
-	local base=${1:?record <isomer-ci digest>}
+	local base=${1:?record <nimbus-base digest>}
 	local jb; jb=$(git -C /root/juicebox rev-parse HEAD)
-	printf 'isomer-ci %s\njuicebox %s\nbuilt %s\n' "$base" "$jb" "$(date -u +%FT%TZ)" > /etc/ci-image
+	printf 'nimbus-base %s\njuicebox %s\nbuilt %s\n' "$base" "$jb" "$(date -u +%FT%TZ)" > /etc/ci-image
 	cat > /root/README.txt <<TXT
-Nimbus' CI image (local/ci): isomer-ci ($base, public: ghcr.io/attilathefun/isomer-ci) with gh, buildah and Rust, and
+Nimbus' CI image (local/ci): nimbus-base ($base, public: Nimbus' tools/images/nimbus-base) with isomer's packages, gh,
+buildah and Rust, and
 juicebox at $jb (AttilaTheFun/juicebox: Apple's macOS 27.0.1 userland on Darling; Xcode 27.2, the iOS 27.2 simulator
 runtime), built by juicebox's tools/image/build-ci.sh. /etc/ci-image says the same.
 PRIVATE: it contains Apple's software and is not to be redistributed (no public registry, no public assets, nothing
 outside Nimbus' store).
 
   macOS and iOS steps:  juicebox-ci up; juicebox-ci run -- <command>    (tools/ci/juicebox-ci; README.md)
-  Android:              Waydroid (isomer-ci's: android-start), with the lease's virtualization
+  Android:              Waydroid: android-start 1080x2400 420 (nimbus-base's), with the size's virtualization
   /root/juicebox        the checkout;  /root/macos2/root  Apple's root;  /root/.macos-prefix  its writable layer
 TXT
 	cat /etc/ci-image
