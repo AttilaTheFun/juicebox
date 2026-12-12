@@ -15,7 +15,8 @@
 set -uo pipefail
 ROOT=${ROOT:-/root/macos2/root}
 DPREFIX=${DPREFIX:-$HOME/.macos-prefix}   # as boot.sh's
-JUICEBOX=${JUICEBOX:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}
+# (through the link an image puts on PATH, /usr/local/bin/juicebox-ci: the checkout is where the link leads)
+JUICEBOX=${JUICEBOX:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)}
 Q=/var/tmp/juicebox-ci          # the queue, as Linux sees it
 QM=/Volumes/SystemRoot$Q        # and as macOS sees it
 PIDFILE=$Q/boot.pid
