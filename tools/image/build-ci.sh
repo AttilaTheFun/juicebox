@@ -33,7 +33,7 @@ nodarwin() {
 	# Darling goes: out, before juicebox is installed. juicebox brings Darling, the simulator (Xcode's own simctl) and
 	# macOS.
 	say "nimbus-base's darwin layer out"
-	rm -rf /usr/local/libexec/darling
+	rm -rf /usr/local/libexec/darling /root/x86sim   # (X86SIM_ROOT in the image's config names it: nothing reads it)
 	rm -f /usr/local/bin/{agent-sim,darling,darlingserver,darling-coredump,darpath,launchctl,xcrun}
 }
 
