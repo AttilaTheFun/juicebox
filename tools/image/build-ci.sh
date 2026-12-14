@@ -18,6 +18,10 @@
 #                               macos2 .macos-prefix > /dev/tcp/<this lease's address>/9000`
 #   build-ci.sh android         Waydroid's cgroups read-write (Nimbus' #436), on a nimbus-base from before it
 #   build-ci.sh glibc           noble's glibc (2.39) for mldr, from a juicebox lease on port 9001 (after juicebox)
+#   build-ci.sh assets <url>    a Mac VM's downloaded MobileAssets (/System/Library/AssetsV2: Vision's fast text
+#                               recognition locks com.apple.linguisticdata there; an IPSW has none) from a tar at <url>
+#                               (Nimbus' store, storage.get): on an xcode_27_2 VM, `sudo tar -cf ~/assetsv2.tar` of
+#                               AssetsV2's entries but the two SIP keeps (DuetExpertCenterAsset, UAF_FM_Overrides)
 #   build-ci.sh record <nimbus-base digest>   /root/README.txt and /etc/ci-image: what this image is made of
 #   (by hand, while the nimbus-base pin predates Nimbus' #426: /usr/local/bin/android-start from AttilaTheFun/nimbus's
 #   android-label branch, which no longer hangs when its output is piped; nimbus is private, so it is copied in, not
@@ -142,10 +146,29 @@ PY
 	/opt/darling-glibc/libc.so.6 2>/dev/null | head -1 || true
 }
 
+assets() {
+	local url=$1 root=/root/macos2/root
+	say "a Mac VM's MobileAssets into Apple's root"
+	juicebox-ci down > /dev/null 2>&1 || true
+	curl -fsS -o /root/assetsv2.tar "$url"
+	sha256sum /root/assetsv2.tar | cut -d' ' -f1 > /etc/ci-image-assets
+	# (GNU tar warns about Apple's xattrs and flags, which it skips, and about the IPSW's own preinstalled assets,
+	# which it keeps: neither stops it)
+	tar -xpf /root/assetsv2.tar --numeric-owner -C "$root/System/Library" 2> /dev/null || true
+	rm -f /root/assetsv2.tar
+	[ -L "$root/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.linguisticdata/shared_locks/atomic_instance_latest.locker" ]
+	# The prefix's own AssetsV2, made by boots before the assets were there, is an upper directory that hides the
+	# root's (the lock directories were not found: NoSharedLock, errno 2). Out, so the root's shows through.
+	rm -rf /root/.macos-prefix/System/Library/AssetsV2
+	du -sh "$root/System/Library/AssetsV2"
+}
+
 record() {
 	local base=${1:?record <nimbus-base digest>}
 	local jb; jb=$(git -C /root/juicebox rev-parse HEAD)
 	printf 'nimbus-base %s\njuicebox %s\nbuilt %s\n' "$base" "$jb" "$(date -u +%FT%TZ)" > /etc/ci-image
+	# (the MobileAssets' tar, when the assets stage ran)
+	[ -f /etc/ci-image-assets ] && printf 'assetsv2 %s\n' "$(cat /etc/ci-image-assets)" >> /etc/ci-image
 	cat > /root/README.txt <<TXT
 Nimbus' CI image (local/ci): nimbus-base ($base, public: Nimbus' tools/images/nimbus-base) with isomer's packages, gh,
 buildah and Rust, and
