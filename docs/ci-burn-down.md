@@ -31,6 +31,36 @@ The entry point is `tools/ci/juicebox-ci`. `up` boots macOS once per job. `run -
 `tester`, in the job's checkout (macOS sees it under `/Volumes/SystemRoot`), with CI's, Nimbus's and the
 proxy's variables passed in. It's a shell prototype that becomes a Swift executable once its shape settles.
 
+### iOS simulator steps: wait for a lit screen, not only for `bootstatus`
+
+`xcrun simctl bootstatus <device> -b` returns before the simulator's screen is drawn. On a `#ci-android`-sized
+lease (8 CPUs, 16 GB) with Waydroid and macOS running beside it (2026-12-14, Nimbus 0.50.1's kernel):
+- every screenshot stayed black (the same 71 KB frame) for about 90 s after `bootstatus` returned;
+- the home screen (about 3.3 MB) appeared at 100 s;
+- after that, an app drew fully about 15 s after `simctl launch`. Settings came to about 330 KB, close to a Mac
+  VM's.
+
+A proof or UI-test step that shoots or drives the device right after `bootstatus` gets a black screen or a
+timeout. Wait until the screen is lit, as agent-sim's harness and the Mac primaries' fast boot did. For example:
+
+```sh
+juicebox-ci run -- bash -c '
+  id=$1; xcrun simctl bootstatus "$id" -b > /dev/null
+  for i in $(seq 1 60); do                      # up to 5 minutes
+    xcrun simctl io "$id" screenshot /tmp/lit.png > /dev/null 2>&1
+    [ "$(stat -f %z /tmp/lit.png)" -gt 150000 ] && exit 0   # the black frame is ~71 KB
+    sleep 5
+  done
+  echo "the simulator screen never lit" >&2; exit 1' _ "$DEVICE"
+```
+
+The size test is a heuristic: a black frame compresses to almost nothing, and any drawn screen is far larger.
+Boot the device once, early in the job, so this wait overlaps the job's builds.
+
+The same lease ran all three platforms at once within its 16 GB: macOS up in 4 s, Android ready in 26 s,
+`simctl list runtimes` in 43 s, and the iPhone's create, boot and screenshot in 123 s. Memory peaked at 11.2 GB used, leaving
+4.9 GB available.
+
 ## The easy jobs, in order
 
 1. **Plain macOS `swift test`:** build_tools, server_kit and swift_sql, plus the swift-test half of
