@@ -1986,7 +1986,165 @@ static struct own_sysctl
 	{ "security.mac.lockdown_mode_state", { 0 }, 4 },
 	{ "security.mac.lockdown_mode_state_public", { 0 }, 4 },
 	{ "net.necp.drop_dest_level", { 0 }, 4 },
+	// The processor, as a virtual Mac answers: family and subfamily 0 (Apple's VMs say so too, as no chip of theirs),
+	// and its features (hw.optional.*), which Accelerate, the ML runtimes and others choose their code by. The
+	// emulation had none of these names, so every such question failed. The features' values are the Linux
+	// processor's own (its HWCAPs), filled in at the first question (hw_optional_fill): never a feature the CPU or
+	// the kernel doesn't give this process.
+	{ "hw.cpufamily", { 0 }, 4 },
+	{ "hw.cpusubfamily", { 0 }, 4 },
+	{ "hw.optional.arm64", { 1 }, 4 },
+	{ "hw.optional.floatingpoint", { 0 }, 4 },
+	{ "hw.optional.AdvSIMD", { 0 }, 4 },
+	{ "hw.optional.neon", { 0 }, 4 },
+	{ "hw.optional.neon_hpfp", { 0 }, 4 },
+	{ "hw.optional.neon_fp16", { 0 }, 4 },
+	{ "hw.optional.AdvSIMD_HPFPCvt", { 0 }, 4 },
+	{ "hw.optional.armv8_crc32", { 0 }, 4 },
+	{ "hw.optional.armv8_1_atomics", { 0 }, 4 },
+	{ "hw.optional.armv8_2_fhm", { 0 }, 4 },
+	{ "hw.optional.armv8_2_sha512", { 0 }, 4 },
+	{ "hw.optional.armv8_2_sha3", { 0 }, 4 },
+	{ "hw.optional.armv8_3_compnum", { 0 }, 4 },
+	{ "hw.optional.ucnormal_mem", { 1 }, 4 },
+	{ "hw.optional.arm.FEAT_FP16", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_AES", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_PMULL", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_SHA1", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_SHA256", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_SHA512", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_SHA3", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_CRC32", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_LSE", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_RDM", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_DotProd", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_FHM", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_JSCVT", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_FCMA", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_LRCPC", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_LRCPC2", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_DPB", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_DPB2", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_FlagM", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_FlagM2", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_FRINTTS", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_SSBS", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_SB", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_DIT", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_LSE2", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_I8MM", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_BF16", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_BTI", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_ECV", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_AFP", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_RPRES", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_WFxT", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_CSSC", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_PAuth", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_SME", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_SME2", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_SME_F64F64", { 0 }, 4 },
+	{ "hw.optional.arm.FEAT_SME_I16I64", { 0 }, 4 },
+	{ "hw.optional.arm.SME_F32F32", { 0 }, 4 },
+	{ "hw.optional.arm.SME_BI32I32", { 0 }, 4 },
+	{ "hw.optional.arm.SME_B16F32", { 0 }, 4 },
+	{ "hw.optional.arm.SME_F16F32", { 0 }, 4 },
+	{ "hw.optional.arm.SME_I8I32", { 0 }, 4 },
+	{ "hw.optional.arm.SME_I16I32", { 0 }, 4 },
 };
+
+// Each feature above and the Linux HWCAP it is (Linux's uapi asm/hwcap.h): word 1 = AT_HWCAP, 2 = AT_HWCAP2; word 0 =
+// left as the table has it (hw.optional.arm64 and ucnormal_mem: 1 on every arm64).
+static const struct
+{
+	const char* name;
+	unsigned char word, bit;
+} hw_optional_bits[] = {
+	{ "hw.optional.floatingpoint", 1, 0 },        // FP
+	{ "hw.optional.AdvSIMD", 1, 1 },              // ASIMD
+	{ "hw.optional.neon", 1, 1 },
+	{ "hw.optional.neon_hpfp", 1, 10 },           // ASIMDHP
+	{ "hw.optional.neon_fp16", 1, 10 },
+	{ "hw.optional.AdvSIMD_HPFPCvt", 1, 10 },
+	{ "hw.optional.armv8_crc32", 1, 7 },          // CRC32
+	{ "hw.optional.armv8_1_atomics", 1, 8 },      // ATOMICS
+	{ "hw.optional.armv8_2_fhm", 1, 23 },         // ASIMDFHM
+	{ "hw.optional.armv8_2_sha512", 1, 21 },      // SHA512
+	{ "hw.optional.armv8_2_sha3", 1, 17 },        // SHA3
+	{ "hw.optional.armv8_3_compnum", 1, 14 },     // FCMA
+	{ "hw.optional.arm.FEAT_FP16", 1, 9 },        // FPHP
+	{ "hw.optional.arm.FEAT_AES", 1, 3 },
+	{ "hw.optional.arm.FEAT_PMULL", 1, 4 },
+	{ "hw.optional.arm.FEAT_SHA1", 1, 5 },
+	{ "hw.optional.arm.FEAT_SHA256", 1, 6 },      // SHA2
+	{ "hw.optional.arm.FEAT_SHA512", 1, 21 },
+	{ "hw.optional.arm.FEAT_SHA3", 1, 17 },
+	{ "hw.optional.arm.FEAT_CRC32", 1, 7 },
+	{ "hw.optional.arm.FEAT_LSE", 1, 8 },
+	{ "hw.optional.arm.FEAT_RDM", 1, 12 },        // ASIMDRDM
+	{ "hw.optional.arm.FEAT_DotProd", 1, 20 },    // ASIMDDP
+	{ "hw.optional.arm.FEAT_FHM", 1, 23 },
+	{ "hw.optional.arm.FEAT_JSCVT", 1, 13 },
+	{ "hw.optional.arm.FEAT_FCMA", 1, 14 },
+	{ "hw.optional.arm.FEAT_LRCPC", 1, 15 },
+	{ "hw.optional.arm.FEAT_LRCPC2", 1, 26 },     // ILRCPC
+	{ "hw.optional.arm.FEAT_DPB", 1, 16 },        // DCPOP
+	{ "hw.optional.arm.FEAT_DPB2", 2, 0 },        // DCPODP
+	{ "hw.optional.arm.FEAT_FlagM", 1, 27 },
+	{ "hw.optional.arm.FEAT_FlagM2", 2, 7 },
+	{ "hw.optional.arm.FEAT_FRINTTS", 2, 8 },     // FRINT
+	{ "hw.optional.arm.FEAT_SSBS", 1, 28 },
+	{ "hw.optional.arm.FEAT_SB", 1, 29 },
+	{ "hw.optional.arm.FEAT_DIT", 1, 24 },
+	{ "hw.optional.arm.FEAT_LSE2", 1, 25 },       // USCAT
+	{ "hw.optional.arm.FEAT_I8MM", 2, 13 },
+	{ "hw.optional.arm.FEAT_BF16", 2, 14 },
+	{ "hw.optional.arm.FEAT_BTI", 2, 17 },
+	{ "hw.optional.arm.FEAT_ECV", 2, 19 },
+	{ "hw.optional.arm.FEAT_AFP", 2, 20 },
+	{ "hw.optional.arm.FEAT_RPRES", 2, 21 },
+	{ "hw.optional.arm.FEAT_WFxT", 2, 31 },
+	{ "hw.optional.arm.FEAT_CSSC", 2, 34 },
+	{ "hw.optional.arm.FEAT_PAuth", 1, 30 },      // PACA (0 where the kernel has pointer authentication off)
+	{ "hw.optional.arm.FEAT_SME", 2, 23 },
+	{ "hw.optional.arm.FEAT_SME2", 2, 37 },
+	{ "hw.optional.arm.FEAT_SME_F64F64", 2, 25 },
+	{ "hw.optional.arm.FEAT_SME_I16I64", 2, 24 },
+	{ "hw.optional.arm.SME_F32F32", 2, 29 },
+	{ "hw.optional.arm.SME_BI32I32", 2, 40 },
+	{ "hw.optional.arm.SME_B16F32", 2, 28 },
+	{ "hw.optional.arm.SME_F16F32", 2, 27 },
+	{ "hw.optional.arm.SME_I8I32", 2, 26 },
+	{ "hw.optional.arm.SME_I16I32", 2, 39 },
+};
+
+static int own_sysctl_index(const char* name, size_t length);
+
+// hw.optional.*'s values from this process's auxiliary vector (/proc/self/auxv: AT_HWCAP 16, AT_HWCAP2 26), once.
+static void hw_optional_fill(void)
+{
+	static int filled;
+	if (__atomic_exchange_n(&filled, 1, __ATOMIC_ACQ_REL))
+		return;
+	uint64_t hwcap[3] = { 0, 0, 0 }, auxv[2 * 64];
+	long fd = linux_syscall(-100, (long) "/proc/self/auxv", 0 /* O_RDONLY */ | 02000000 /* O_CLOEXEC */, 0, 0, 0, 56 /* openat */);
+	long got = fd >= 0 ? linux_syscall(fd, (long) auxv, sizeof(auxv), 0, 0, 0, 63 /* read */) : -1;
+	if (fd >= 0)
+		linux_syscall(fd, 0, 0, 0, 0, 0, 57 /* close */);
+	for (long i = 0; got > 0 && i + 1 < got / 8 && auxv[i] != 0 /* AT_NULL */; i += 2)
+	{
+		if (auxv[i] == 16)
+			hwcap[1] = auxv[i + 1];
+		else if (auxv[i] == 26)
+			hwcap[2] = auxv[i + 1];
+	}
+	for (unsigned i = 0; i < sizeof(hw_optional_bits) / sizeof(hw_optional_bits[0]); i++)
+	{
+		int index = own_sysctl_index(hw_optional_bits[i].name, strlen(hw_optional_bits[i].name) + 1);
+		if (index >= 0)
+			own_sysctls[index].value[0] = (hwcap[hw_optional_bits[i].word] >> hw_optional_bits[i].bit) & 1;
+	}
+}
 
 static int own_sysctl_index(const char* name, size_t length)
 {
@@ -2001,6 +2159,8 @@ static long own_sysctl(int index, void* old, size_t* old_length, const void* new
 	if (index < 0 || index >= (int) (sizeof(own_sysctls) / sizeof(own_sysctls[0])))
 		return -2; // ENOENT
 	struct own_sysctl* v = &own_sysctls[index];
+	if (strncmp(v->name, "hw.optional.", 12) == 0)
+		hw_optional_fill();
 	if (old_length)
 	{
 		if (old && *old_length < v->length)
