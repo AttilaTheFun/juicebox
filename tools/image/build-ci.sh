@@ -6,9 +6,12 @@
 # built here; Apple's root, its prefix and Xcode copied from a juicebox lease). The result is saved by Nimbus' admin
 # (container-save) into Nimbus' own store only: it contains Apple's software and is never pushed anywhere.
 #
-# Lease it with a disk made at the size its leases will want (an ext4 cannot grow past about 1.07 times what it was
-# made at): `container_lease {image: <nimbus-base digest>, disk_gb: 320, cpus: 8, memory_gb: 16, virtualization: true,
-# rosetta: true}`. Run as root, stage by stage or all:
+# Lease it with a disk made at the LARGEST size any CI label asks for (Nimbus' `#ci` and `#ci-android` diskGigabytes),
+# never less: Nimbus grows a lease's ext4 to the label's size, and an ext4 made at 320 GiB could not grow to 340 ("no
+# room for 2720 groups' descriptors": ci:4, 2026-12-15, every CI container failed to start until the labels were set
+# to 320). A label may ask for less than the image, never more. `record` writes the size into /etc/ci-image:
+# `container_lease {image: <nimbus-base digest>, disk_gb: <the labels' largest>, cpus: 8, memory_gb: 16,
+# virtualization: true, rosetta: true}`. Run as root, stage by stage or all:
 #   build-ci.sh nodarwin        nimbus-base's darwin layer (agent-sim's Darling) out: juicebox's goes in its place
 #   build-ci.sh packages        Rosetta's amd64 libraries, isomer's packages, gh, buildah, Pillow, Rust (for mtlvk)
 #   build-ci.sh juicebox [ref]  this repository at <ref> (default main) in /root/juicebox, built and installed
@@ -167,6 +170,8 @@ record() {
 	local base=${1:?record <nimbus-base digest>}
 	local jb; jb=$(git -C /root/juicebox rev-parse HEAD)
 	printf 'nimbus-base %s\njuicebox %s\nbuilt %s\n' "$base" "$jb" "$(date -u +%FT%TZ)" > /etc/ci-image
+	# (the disk it was built on: the largest a CI label may ask for, since its ext4 can't grow much past it)
+	printf 'disk %s\n' "$(df -BG --output=size / | tail -1 | tr -d ' ')" >> /etc/ci-image
 	# (the MobileAssets' tar, when the assets stage ran)
 	[ -f /etc/ci-image-assets ] && printf 'assetsv2 %s\n' "$(cat /etc/ci-image-assets)" >> /etc/ci-image
 	cat > /root/README.txt <<TXT
