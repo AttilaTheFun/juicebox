@@ -25,8 +25,10 @@ Juicebox.app follows a game emulator's model: we ship the emulator, and each use
   Each user builds their own on their own machine. Juicebox.app says so where it builds them and stamps it into each
   image and bundle: which macOS build it came from, and that it's for the user's own machines. Nimbus' local/ci:N
   images are this same model inside Logan's setup, and they stay in Nimbus' store.
-- **macOS's licence allows running it on Apple hardware.** Running a bundle or image elsewhere is the user's own
-  licensing question, and the app says that too.
+- **Where users run what they build is up to them.** macOS's licence allows running it on Apple hardware. Logan
+  (2026-12-15): "as long as we're not distributing the apple files ourselves it's up to the user and it's protected
+  under the same grounds as emulators". So Juicebox.app builds images and bundles for any arm64 host, non-Apple
+  hardware included, and says plainly that running them is the user's own licensing question.
 
 ## What it does
 
