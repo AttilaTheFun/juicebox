@@ -123,7 +123,40 @@ for client, kind in (("/usr/sbin/screencapture", 1), ("com.apple.screencapture",
 		("com.apple.dt.Xcode", 0), ("com.apple.dt.Xcode-Helper", 0), ("com.apple.dt.xctest.tool", 0)):
 	db.execute("insert or ignore into access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier_type, "
 		"indirect_object_identifier, flags) values ('kTCCServiceScreenCapture', ?, ?, 2, 4, 1, 0, 'UNUSED', 0)", (client, kind))
+# The shells and the SSH helper, as a Nimbus Mac VM image has them (measured on xcode_27_2, 2026-12-16): screen
+# recording, accessibility, input monitoring and posting events. A job's steps run in a shell, and macOS holds the
+# shell responsible for what its children do.
+for service in ("kTCCServiceScreenCapture", "kTCCServiceAccessibility", "kTCCServiceListenEvent", "kTCCServicePostEvent"):
+	for client in ("/bin/bash", "/bin/sh", "/bin/zsh", "/usr/libexec/sshd-keygen-wrapper"):
+		db.execute("insert or ignore into access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier_type, "
+			"indirect_object_identifier, flags) values (?, ?, 1, 2, 4, 1, 0, 'UNUSED', 0)", (service, client))
 db.commit()
+PY
+fi
+# Screen capture's own approvals (replayd's, beside TCC): without one for the capturing program, the first capture of
+# a boot raised "'bash' is requesting to bypass the system private window picker and directly access your screen and
+# audio", whose alert took the key window from the app under test, so every Mac proof shot after it showed an
+# inactive window (grey title-bar buttons, a dimmed sidebar: isomer's Mac Storybook 88% within 2 levels of a Mac VM's,
+# 100% with the approval). A Mac VM image has the approval from when it was made. Refreshed at every boot, so the
+# monthly reminder never comes due.
+APPROVALS="$DPREFIX/Users/tester/Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist"
+if [ -d "$DPREFIX/Users/tester/Library" ]; then
+	mkdir -p "$(dirname "$APPROVALS")"
+	python3 - "$APPROVALS" <<'PY' || echo "boot.sh: screen capture's approvals were not written" >&2
+import datetime, os, plistlib, sys
+path = sys.argv[1]
+approvals = plistlib.load(open(path, "rb")) if os.path.exists(path) else {}
+now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+for client in ("/usr/sbin/screencapture", "/bin/bash", "/bin/sh", "/bin/zsh", "/usr/libexec/sshd-keygen-wrapper"):
+	entry = approvals.get(client, {})
+	entry.update({"kScreenCaptureApprovalLastAlerted": now, "kScreenCaptureApprovalLastUsed": now,
+		"kScreenCapturePrivacyHintDate": now + datetime.timedelta(days=30), "kScreenCapturePrivacyHintPolicy": 2592000})
+	entry.setdefault("kScreenCaptureAlertableUsageCount", 1)
+	approvals[client] = entry
+plistlib.dump(approvals, open(path, "wb"), fmt=plistlib.FMT_BINARY)
+os.chown(os.path.dirname(path), 501, 20)
+os.chown(path, 501, 20)
+os.chmod(path, 0o600)
 PY
 fi
 # The selected Xcode, as `xcode-select -s` leaves it on a Mac: /private/var/select/developer_dir. A test built with
