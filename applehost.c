@@ -222,9 +222,9 @@ static void publish_time_of_day(void)
 		return; // (another thread is publishing the same moment, near enough)
 	struct { long sec, nsec; } real;
 	uint64_t before, after;
-	__asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(before));
+	__asm__ volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(before));
 	long r = linux_syscall(0 /* CLOCK_REALTIME */, (long) &real, 0, 0, 0, 0, LINUX_NR_clock_gettime);
-	__asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(after));
+	__asm__ volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(after));
 	if (r == 0 && real.sec >= 0)
 	{
 		const uint64_t ticks_per_sec = 24000000;
