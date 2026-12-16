@@ -139,7 +139,7 @@ run() {
 hang_report() {
 	local id=$1 timeout=$2 what=$3 pids=() p
 	for p in /proc/[0-9]*; do
-		tr '\0' '\n' < "$p/environ" 2>/dev/null | grep -qx "JUICEBOX_CI_RUN=$id" && pids+=("${p#/proc/}")
+		{ tr '\0' '\n' < "$p/environ"; } 2>/dev/null | grep -qx "JUICEBOX_CI_RUN=$id" && pids+=("${p#/proc/}")
 	done
 	echo "juicebox-ci: hang: '$what' still running after $timeout s; its ${#pids[@]} processes' threads:"
 	for p in "${pids[@]}"; do
