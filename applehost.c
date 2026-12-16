@@ -199,6 +199,58 @@ static inline uint64_t apple_ticks(uint64_t nanoseconds)
 	return (uint64_t) ((unsigned __int128) nanoseconds * 3 / 125);
 }
 
+// The time of day in the commpage, as XNU keeps it there (its commpage_set_timestamp: the tick of a moment, the
+// seconds and the fraction of a second then, the fraction a tick adds and the ticks in a second). Apple's libc
+// works gettimeofday out from it and the counter for up to a second after that moment, and calls the kernel only
+// when there is none or it is older (libsyscall's __commpage_gettimeofday). mldr leaves it empty, so every
+// gettimeofday, clock_gettime of the real-time clock and the like came here as a call, and each of those reads
+// Linux's clock in its kernel: in a lease on the KVM kernel, whose clock is the physical counter, that read leaves
+// the virtual machine. Swift's compiler asks some 850,000 times a compile, and spent 2.1 s of its 2.5 s there
+// (2026-12-16, rules_applejuice spike 1). Published at each such call, as XNU publishes it at each tick of its
+// clock: the moment's tick is the program's own (the counter and the commpage's timebase offset, as mldr set them),
+// and only where the program reads the counter itself (the user timebase), as on every Apple-silicon Mac.
+#define COMMPAGE_RW 0xFFFFFC000ull
+#define COMMPAGE_RO 0xFFFFF4000ull
+#define LINUX_NR_mprotect 226
+#define LINUX_NR_clock_gettime 113
+static void publish_time_of_day(void)
+{
+	static volatile int publishing;
+	if (*(volatile uint8_t*) (COMMPAGE_RW + 0x090) != 1 /* _COMM_PAGE_USER_TIMEBASE: USER_TIMEBASE_SPEC */)
+		return;
+	if (__atomic_exchange_n(&publishing, 1, __ATOMIC_ACQUIRE))
+		return; // (another thread is publishing the same moment, near enough)
+	struct { long sec, nsec; } real;
+	uint64_t before, after;
+	__asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(before));
+	long r = linux_syscall(0 /* CLOCK_REALTIME */, (long) &real, 0, 0, 0, 0, LINUX_NR_clock_gettime);
+	__asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(after));
+	if (r == 0 && real.sec >= 0)
+	{
+		const uint64_t ticks_per_sec = 24000000;
+		uint64_t tick = before + (after - before) / 2 + *(volatile uint64_t*) (COMMPAGE_RW + 0x088 /* _COMM_PAGE_TIMEBASE_OFFSET */);
+		uint64_t frac = (uint64_t) (((unsigned __int128) (uint64_t) real.nsec << 64) / 1000000000u);
+		uint64_t scale = (uint64_t) (((unsigned __int128) 1 << 64) / ticks_per_sec);
+		const uint64_t pages[2] = { COMMPAGE_RW, COMMPAGE_RO };
+		for (int i = 0; i < 2; i++)
+		{
+			if (linux_syscall((long) pages[i], 0x1000, 3 /* PROT_READ | PROT_WRITE */, 0, 0, 0, LINUX_NR_mprotect) != 0)
+				continue;
+			volatile uint64_t* data = (volatile uint64_t*) (pages[i] + 0x120); // _COMM_PAGE_NEWTIMEOFDAY_DATA
+			data[0] = 0;
+			__asm__ volatile("dmb ish" ::: "memory");
+			data[1] = (uint64_t) real.sec;
+			data[2] = frac;
+			data[3] = scale;
+			data[4] = ticks_per_sec;
+			__asm__ volatile("dmb ish" ::: "memory");
+			data[0] = tick;
+			linux_syscall((long) pages[i], 0x1000, 1 /* PROT_READ */, 0, 0, 0, LINUX_NR_mprotect);
+		}
+	}
+	__atomic_store_n(&publishing, 0, __ATOMIC_RELEASE);
+}
+
 static inline uint64_t apple_nanoseconds(uint64_t ticks)
 {
 	unsigned __int128 ns = (unsigned __int128) ticks * 125 / 3;
@@ -3599,6 +3651,8 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		ret = bsd(nr, args);
 		if (ret >= 0 && args[2])
 			*(uint64_t*) args[2] = apple_ticks(mach_absolute_time());
+		if (ret >= 0)
+			publish_time_of_day();
 		break;
 	default:
 		// (Process 1's stderr used to be pointed at the trace around the calls a thread waits in, to catch what the
