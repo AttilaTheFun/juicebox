@@ -2,12 +2,15 @@
 # juicebox-ci: a CI job's steps in the container's macOS (Apple's userland on Darling), one boot for the whole job.
 #   juicebox-ci up [seconds]     boot macOS (Apple's launchd) with a resident agent; returns once it answers
 #                                (default: wait up to 600 s). A boot already up is left as it is.
-#   juicebox-ci run [--root] [-e NAME]... -- <command> [args...]
+#   juicebox-ci run [--root] [--timeout SECONDS] [-e NAME]... -- <command> [args...]
 #                                <command> inside macOS, as the user `tester` (--root: as root), in the directory
 #                                this was called from (the Linux side's directory as macOS sees it, under
 #                                /Volumes/SystemRoot), its output streamed here; exits with the command's status.
 #                                -e passes one more variable from here (CI, GITHUB_*, RUNNER_*, NIMBUS_GRANT,
-#                                NIMBUS_SERVERS and the proxy's always go).
+#                                NIMBUS_SERVERS and the proxy's always go). --timeout (or JUICEBOX_CI_TIMEOUT): a
+#                                command still running after that long is taken for a hang: its processes' threads
+#                                are printed (state, kernel stack, user pc and the file it is in), the processes are
+#                                killed, and run exits 124 with "juicebox hang" (a GitHub error annotation too).
 #   juicebox-ci down             end the boot.
 #   juicebox-ci status           up or down, and the boot's age.
 # Paths: ROOT (Apple's root, default /root/macos2/root), DPREFIX (Darling's prefix, as boot.sh's), JUICEBOX (default the checkout this is in).
@@ -81,9 +84,11 @@ up() {
 run() {
 	# (always: CI's, the job's Nimbus grant and servers, and the egress proxy where the repository's egress is locked)
 	local asroot= envs=(CI NIMBUS_GRANT NIMBUS_SERVERS HTTPS_PROXY HTTP_PROXY https_proxy http_proxy NO_PROXY no_proxy) e
+	local timeout=${JUICEBOX_CI_TIMEOUT:-0}
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			--root) asroot=1; shift ;;
+			--timeout) timeout=$2; shift 2 ;;
 			-e) envs+=("$2"); shift 2 ;;
 			--) shift; break ;;
 			*) break ;;
@@ -98,6 +103,8 @@ run() {
 		for e in "${envs[@]}" $(compgen -e | grep -E '^(GITHUB_|RUNNER_)'); do
 			[ -n "${!e+x}" ] && printf 'export %s=%q\n' "$e" "${!e}"
 		done
+		# (every process of this command carries its id: what a hang's report and kill find it by)
+		echo "export JUICEBOX_CI_RUN=$id"
 		printf 'cd %q || exit 125\n' "/Volumes/SystemRoot$PWD"
 		printf 'exec'; printf ' %q' "$@"; echo
 	} > "$Q/$id.cmd"
@@ -105,15 +112,59 @@ run() {
 	touch "$Q/$id.out"
 	touch "$Q/$id.go"
 	tail -n +1 -f "$Q/$id.out" &
-	local tailer=$!
+	local tailer=$! started=$SECONDS hung=
 	while [ ! -f "$Q/$id.rc" ]; do
 		kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null || { kill $tailer; die "the boot ended under the command"; }
+		if [ "$timeout" -gt 0 ] && [ $((SECONDS - started)) -ge "$timeout" ]; then
+			hung=1
+			break
+		fi
 		sleep 0.5
 	done
+	if [ -n "$hung" ]; then
+		sleep 0.5; kill $tailer 2>/dev/null; wait $tailer 2>/dev/null
+		hang_report "$id" "$timeout" "$*"
+		rm -f "$Q/$id".*
+		return 124
+	fi
 	sleep 0.5; kill $tailer 2>/dev/null; wait $tailer 2>/dev/null
 	local rc; rc=$(cat "$Q/$id.rc")
 	rm -f "$Q/$id".*
 	return "$rc"
+}
+
+# A command that ran past its timeout: each of its processes (those whose environment carries its id) with each
+# thread's state, system call, the top of its kernel stack and its user pc with the file mapped there; then all of
+# them killed, and the hang said plainly.
+hang_report() {
+	local id=$1 timeout=$2 what=$3 pids=() p
+	for p in /proc/[0-9]*; do
+		tr '\0' '\n' < "$p/environ" 2>/dev/null | grep -qx "JUICEBOX_CI_RUN=$id" && pids+=("${p#/proc/}")
+	done
+	echo "juicebox-ci: hang: '$what' still running after $timeout s; its ${#pids[@]} processes' threads:"
+	for p in "${pids[@]}"; do
+		echo "  process $p: $(tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null | cut -c1-200)"
+		local t
+		for t in /proc/$p/task/*; do
+			local state call pc where
+			state=$(awk '{print $3}' "$t/stat" 2>/dev/null)
+			call=$(cat "$t/syscall" 2>/dev/null)
+			pc=$(awk 'NF >= 9 {print $9}' <<< "$call")
+			where=
+			if [ -n "$pc" ]; then
+				local range offset dev inode file
+				while read -r range _ offset dev inode file; do
+					if (( pc >= 16#${range%-*} && pc < 16#${range#*-} )); then
+						where="${file:-(anonymous)} +$(printf '0x%x' $(( pc - 16#${range%-*} + 16#$offset )))"
+						break
+					fi
+				done < "/proc/$p/maps" 2>/dev/null
+			fi
+			echo "    thread ${t##*/} $state, system call ${call%% *}, kernel $(head -3 "$t/stack" 2>/dev/null | awk '{print $2}' | tr '\n' ' '), pc ${pc:-?} ${where}"
+		done
+	done
+	for p in "${pids[@]}"; do kill -9 "$p" 2>/dev/null; done
+	echo "::error::juicebox hang: '$what' still running after $timeout s in juicebox's macOS; its threads are above. Killed."
 }
 
 down() {
