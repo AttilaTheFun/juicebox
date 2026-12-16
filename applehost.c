@@ -213,12 +213,20 @@ static inline uint64_t apple_ticks(uint64_t nanoseconds)
 #define COMMPAGE_RO 0xFFFFF4000ull
 #define LINUX_NR_mprotect 226
 #define LINUX_NR_clock_gettime 113
+// The commpage is the process's own (mldr maps both copies MAP_PRIVATE | MAP_ANONYMOUS, and fork copies them): only
+// this process's threads write it, one at a time (time_of_day_publishing), and a forked child starts with the flag
+// clear (the fork case below), whatever its parent's threads were doing.
+static volatile int time_of_day_publishing;
 static void publish_time_of_day(void)
 {
-	static volatile int publishing;
-	if (*(volatile uint8_t*) (COMMPAGE_RW + 0x090) != 1 /* _COMM_PAGE_USER_TIMEBASE: USER_TIMEBASE_SPEC */)
+	// Only where the program reads the counter itself (mldr sets the user timebase only on a 24 MHz counter: every
+	// Apple-silicon Mac's, which Apple's code takes for granted, see apple_ticks), and only at the counter's own
+	// rate: on a counter of another rate nothing is published, and libc keeps asking.
+	uint64_t frequency;
+	__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
+	if (frequency != 24000000 || *(volatile uint8_t*) (COMMPAGE_RW + 0x090) != 1 /* _COMM_PAGE_USER_TIMEBASE: USER_TIMEBASE_SPEC */)
 		return;
-	if (__atomic_exchange_n(&publishing, 1, __ATOMIC_ACQUIRE))
+	if (__atomic_exchange_n(&time_of_day_publishing, 1, __ATOMIC_ACQUIRE))
 		return; // (another thread is publishing the same moment, near enough)
 	struct { long sec, nsec; } real;
 	uint64_t before, after;
@@ -227,7 +235,7 @@ static void publish_time_of_day(void)
 	__asm__ volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(after));
 	if (r == 0 && real.sec >= 0)
 	{
-		const uint64_t ticks_per_sec = 24000000;
+		const uint64_t ticks_per_sec = frequency;
 		uint64_t tick = before + (after - before) / 2 + *(volatile uint64_t*) (COMMPAGE_RW + 0x088 /* _COMM_PAGE_TIMEBASE_OFFSET */);
 		uint64_t frac = (uint64_t) (((unsigned __int128) (uint64_t) real.nsec << 64) / 1000000000u);
 		uint64_t scale = (uint64_t) (((unsigned __int128) 1 << 64) / ticks_per_sec);
@@ -248,7 +256,7 @@ static void publish_time_of_day(void)
 			linux_syscall((long) pages[i], 0x1000, 1 /* PROT_READ */, 0, 0, 0, LINUX_NR_mprotect);
 		}
 	}
-	__atomic_store_n(&publishing, 0, __ATOMIC_RELEASE);
+	__atomic_store_n(&time_of_day_publishing, 0, __ATOMIC_RELEASE);
 }
 
 static inline uint64_t apple_nanoseconds(uint64_t ticks)
@@ -3632,6 +3640,10 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			extern void lock_forked(void);
 			lock_forked();
 #endif
+			// (a parent's thread may have been publishing: not a forked child's business. A vfork's child shares its
+			// parent's memory, and the parent's other threads with it: left as it is)
+			if (nr == SYS_fork)
+				time_of_day_publishing = 0;
 			long tid = linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid);
 			struct thread_entry* child = thread_entry(tid, true);
 			child->native_tp = t->native_tp;
