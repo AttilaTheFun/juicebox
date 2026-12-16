@@ -1,0 +1,88 @@
+# juicebox's CI (Logan, 2026-12-16: ad hoc only), dispatched by hand on Nimbus' `ci` runner (local/ci: Apple's root,
+# Xcode and the iOS runtime are in the image). run=verify builds this checkout's Darling (at DARLING_PIN), mtlvk and
+# applehost over the image's and checks what juicebox must do: macOS boots with no boot windows left, twice; Apple's
+# programs see the processor's features, a clock in order, and read text and QR codes as a Mac does; three Swift
+# packages build and pass their tests in macOS. run=release does that, then gives the next CI image's recipe pinned
+# to the verified commit (a fresh lease of the current image; build, check, record, clean), for an admin to build
+# and save into Nimbus' private store; Logan approves it before any setting uses it. Nothing leaves Nimbus: no
+# artifacts, no releases, no packages; the run's log and summary are text. No secrets.
+name: ci
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: verify, or release (verify, then the next CI image's recipe, pinned to this commit)
+        type: choice
+        options: [verify, release]
+        default: verify
+      base:
+        description: The image the next one is built on (release)
+        type: string
+        default: local/ci:6
+permissions:
+  contents: read
+concurrency:
+  group: juicebox-ci
+  cancel-in-progress: false
+jobs:
+  ci:
+    runs-on: [self-hosted, ci]
+    timeout-minutes: 40
+    env:
+      JOBS: "8"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Build and install this checkout (Darling at DARLING_PIN, mtlvk, applehost)
+        run: |
+          bash install.sh "$RUNNER_TEMP/darling" > "$RUNNER_TEMP/install.log" 2>&1 || { tail -40 "$RUNNER_TEMP/install.log"; exit 1; }
+          patchelf --set-interpreter /opt/darling-glibc/ld-linux-aarch64.so.1 --set-rpath /opt/darling-glibc /usr/local/libexec/darling/usr/libexec/darling/mldr
+          echo "$GITHUB_WORKSPACE/tools/ci" >> "$GITHUB_PATH"
+      # (each boot checked by its own log: a "No boot windows available" logged after that boot began, not an earlier one)
+      - name: Boots (twice; no boot windows left after login)
+        run: |
+          for boot in 1 2; do
+            juicebox-ci down || true
+            export BOOT_START=$(date +%s)
+            juicebox-ci up
+            sleep 45
+            juicebox-ci run -e BOOT_START -- /bin/bash -c 'log show --start "$(date -j -f %s "$BOOT_START" "+%Y-%m-%d %H:%M:%S")" --predicate "eventMessage CONTAINS \"oot windows\"" | grep "No boot windows available"'
+          done
+      - name: Apple's programs (processor features, clock, text and QR)
+        run: |
+          juicebox-ci run -- /bin/bash -c 'cd tools/calls && xcrun clang -O1 -o /tmp/hw-optional hw-optional.c && /tmp/hw-optional && xcrun clang -O1 -o /tmp/kernel-clock kernel-clock.c && /tmp/kernel-clock'
+          juicebox-ci run -- /bin/bash -c 'xcrun swiftc -O -o /tmp/text-and-qr tools/vision/text-and-qr.swift && /tmp/text-and-qr'
+      - name: Swift packages in macOS (build_tools, server_kit, swift_sql)
+        run: |
+          for r in build_tools server_kit swift_sql; do
+            git clone -q --depth 1 "https://github.com/AttilaTheFun/$r.git" "$RUNNER_TEMP/$r"
+            cd "$RUNNER_TEMP/$r"
+            juicebox-ci run -- swift build -j 8 --build-tests
+            timeout 900 juicebox-ci run -- swift test --skip-build
+          done
+      - if: always()
+        run: juicebox-ci down || true
+      # The next CI image (release): this run's verified commit, built as ci:5 and ci:6 were on a fresh lease of the
+      # current image at the CI labels' largest disk (320 GB), on which only tools/image/build-ci.sh runs (juicebox at this
+      # commit, check, record, clean). Never this runner, which has booted macOS and run tests (an image saved from such a
+      # container came up black: ci:5). A job can't lease or save today (no nimbus CLI in the image, no CI grant for it,
+      # no admin key), so the run ends with the recipe, pinned to this commit, in its summary: an admin (or an agent)
+      # builds the lease from it, and an admin saves it (`container-save <lease> --name local/ci:N`).
+      - name: Next CI image (release), its recipe pinned to this verified commit
+        if: inputs.run == 'release'
+        env:
+          BASE: ${{ inputs.base }}
+        run: |
+          base_digest=$(sed -n 's/^nimbus-base //p' /etc/ci-image)
+          {
+            echo "### Next CI image from juicebox $GITHUB_SHA (verified by run $GITHUB_RUN_ID)"
+            echo "1. Lease a container of \`$BASE\`: 8 CPUs, 16 GB, 320 GB disk, virtualization and Rosetta on; nothing else runs on it."
+            echo "2. On it, as root:"
+            echo '```'
+            echo "cd /root/juicebox && git fetch -q origin && git show $GITHUB_SHA:tools/image/build-ci.sh > /root/build-ci.sh && chmod +x /root/build-ci.sh"
+            echo "JOBS=8 /root/build-ci.sh juicebox $GITHUB_SHA"
+            echo "patchelf --set-interpreter /opt/darling-glibc/ld-linux-aarch64.so.1 --set-rpath /opt/darling-glibc /usr/local/libexec/darling/usr/libexec/darling/mldr"
+            echo "/root/build-ci.sh check && /root/build-ci.sh record $base_digest && /root/build-ci.sh clean && rm -f /root/build-ci.sh && cat /etc/ci-image"
+            echo '```'
+            echo "3. Admin: \`container-save <lease> --name local/ci:N\` (Nimbus' private store only)."
+            echo "4. Verify on leases of the saved image (warm boots, isomer's proofs, canary); Logan approves before any setting uses it."
+          } >> "$GITHUB_STEP_SUMMARY"
