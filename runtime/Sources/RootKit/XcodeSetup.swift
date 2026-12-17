@@ -31,8 +31,10 @@ public struct XcodeFirstLaunch {
             let counts = try package.extractPayload(into: prefix.isEmpty ? root : root + "/" + prefix)
             let receipt: [String: Any] = [
                 "InstallPrefixPath": prefix, "PackageFileName": name, "PackageIdentifier": identifier,
-                "PackageVersion": version, "InstallProcessName": "xcodebuild", "InstallDate": Date(),
-                "PackageGroups": ["com.apple.findsystemfiles"], "InstallToken": UUID().uuidString.uppercased(),
+                "PackageVersion": version, "InstallProcessName": "xcodebuild",
+                // (fixed, so that the same Xcode always gives the same receipts: a deterministic root)
+                "InstallDate": Date(timeIntervalSinceReferenceDate: 0),
+                "PackageGroups": ["com.apple.findsystemfiles"], "InstallToken": stableUUID("receipt " + identifier + " " + version),
             ]
             try FileOps.writeData(try plistData(receipt), to: "\(receipts)/\(identifier).plist", mode: 0o644)
             try FileOps.writeData(package.bom, to: "\(receipts)/\(identifier).bom", mode: 0o644)

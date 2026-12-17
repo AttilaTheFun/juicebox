@@ -31,25 +31,31 @@ public struct MakeRoot {
     }
 
     /// `<work>/root` made from `restoreImage` (left where it is), with `<work>` as scratch space; the scratch removed.
+    /// The DMGs' AEA keys come from Apple's key server, fetched by `ipsw` (as make-root.sh).
     public func make(restoreImage: String, work: String) throws {
+        let fs = try decryptedDMG(kind: "fs", restoreImage: restoreImage, into: work + "/fs", device: nil)
+        let sys = try decryptedDMG(kind: "sys", restoreImage: restoreImage, into: work + "/cx-sys", device: device)
+        let app = try decryptedDMG(kind: "app", restoreImage: restoreImage, into: work + "/cx-app", device: device)
+        try make(system: fs, systemCryptex: sys, appCryptex: app, work: work)
+        for scratch in ["/fs", "/cx-sys", "/cx-app"] { try FileOps.remove(work + scratch) }
+    }
+
+    /// `<work>/root` made from the restore image's three DMGs, already out of its zip and decrypted (rules_applejuice's
+    /// repository rule takes them out and fetches their AEA keys itself, through Bazel's downloader).
+    public func make(system fs: String, systemCryptex sys: String, appCryptex app: String, work: String) throws {
         let root = work + "/root"
         try FileOps.makeDirectories(work)
         let started = Date()
 
         // the system volume
-        let fs = try decryptedDMG(kind: "fs", restoreImage: restoreImage, into: work + "/fs", device: nil)
         log("system volume: \(fs)")
         try extractVolume(fs, into: root)
-        try FileOps.remove(work + "/fs")
 
         // the cryptexes (the system's: the dyld cache and the libraries in no cache; the applications': Safari), which
         // a Mac mounts under Preboot; of the system cryptex's caches only the arm64e ones stay
         let cryptexes = root + "/System/Volumes/Preboot/Cryptexes"
-        for (kind, name) in [("sys", "OS"), ("app", "App")] {
-            let dmg = try decryptedDMG(kind: kind, restoreImage: restoreImage, into: "\(work)/cx-\(kind)", device: device)
-            try extractVolume(dmg, into: "\(cryptexes)/\(name)")
-            try FileOps.remove("\(work)/cx-\(kind)")
-        }
+        try extractVolume(sys, into: cryptexes + "/OS")
+        try extractVolume(app, into: cryptexes + "/App")
         let caches = cryptexes + "/OS/System/Library/dyld"
         for name in try FileManager.default.contentsOfDirectory(atPath: caches) where !name.hasPrefix("dyld_shared_cache_arm64e") {
             try FileOps.remove(caches + "/" + name)

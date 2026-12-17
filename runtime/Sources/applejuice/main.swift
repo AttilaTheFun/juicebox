@@ -11,6 +11,10 @@ import RootKit
 //       what Xcode's first launch does to a Mac (its packages, and their receipts) done to a root
 //   applejuice accept-xcode-license <root> [--xcode <path>]
 //       Xcode's license accepted in a root, as `xcodebuild -license accept` does: only ever because the user asked
+//   applejuice make-root --dmgs <fs.dmg> <sys.dmg> <app.dmg> <work directory>
+//       the same from the restore image's three DMGs, already out of it and decrypted
+//   applejuice tree-digest <directory>
+//       the tree's digest (paths, types, modes, contents, link targets; not times or owners) and its entry count
 //   applejuice disabled-jobs <prefix> <disabled-jobs.json> [--remove]
 //       the jobs a boot keeps from starting, as tools/harness/disabled-jobs.py writes them
 //   applejuice up <root> --launcher <darling> --state <dir> [--mode rootless|nonroot] [--prefix <dir>] [--jobs <json>] [--mtlvk <path>] [--init <program>] [--at-boot <script>] [--ajd <ajd.c>] [--wait S]
@@ -23,6 +27,8 @@ func usage() -> Never {
         usage: applejuice make-root <restore image> <work directory> [--ipsw <tool>] [--dscbake <tool>] [--darling <path>] [--device <id>]
                applejuice make-user <root> <name> <password> [--uid N] [--admin] [--autologin] [--sudo-nopasswd]
                applejuice xcode-first-launch|accept-xcode-license <root> [--xcode <path>]
+               applejuice make-root --dmgs <fs.dmg> <sys.dmg> <app.dmg> <work directory>
+               applejuice tree-digest <directory>
                applejuice disabled-jobs <prefix> <disabled-jobs.json> [--remove]
                applejuice up|down <root> --launcher <darling> --state <dir> [--mode rootless|nonroot] [--prefix <dir>] [--jobs <json>] [--mtlvk <path>] [--init <program>] [--at-boot <script>] [--ajd <ajd.c>] [--wait S]
 
@@ -48,6 +54,14 @@ do {
             dscbake: option("--dscbake", default: here + "/dscbake"),
             darling: option("--darling", default: "/usr/local/libexec/darling"))
         maker.device = option("--device", default: maker.device)
+        // --dmgs <fs> <sys> <app>: the restore image's three DMGs, already out and decrypted (rules_applejuice's rule)
+        if let i = arguments.firstIndex(of: "--dmgs"), i + 3 < arguments.count {
+            let dmgs = Array(arguments[i + 1...i + 3])
+            arguments.removeSubrange(i...i + 3)
+            guard arguments.count == 1 else { usage() }
+            try maker.make(system: dmgs[0], systemCryptex: dmgs[1], appCryptex: dmgs[2], work: arguments[0])
+            exit(0)
+        }
         guard arguments.count == 2 else { usage() }
         if !maker.ipsw.contains("/") {
             // (a bare name: from PATH, as make-root.sh finds it)
@@ -83,6 +97,10 @@ do {
             try XcodeLicense.accept(in: arguments[0], xcode: xcode)
             print("Xcode's license accepted in \(arguments[0]), as you asked")
         }
+    case "tree-digest":
+        guard arguments.count == 1 else { usage() }
+        let (digest, entries) = try TreeDigest.of(arguments[0])
+        print("\(digest) \(entries)")
     case "disabled-jobs":
         let remove = arguments.contains("--remove")
         arguments.removeAll { $0 == "--remove" }

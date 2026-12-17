@@ -11,6 +11,15 @@ import Darwin
 /// The file operations the root maker needs, as cp -a, mv, rm -rf and the like do them (modes, owners where it can,
 /// times, links kept).
 enum FileOps {
+    /// The modification time of every file this tool writes (2001-01-01, the Mac's epoch): a root made twice from the
+    /// same inputs is the same tree (rules_applejuice's repository rule: Bazel's repository contents cache shares it).
+    static let fixedTime = timespec(tv_sec: 978_307_200, tv_nsec: 0)
+
+    static func setFixedTime(_ path: String) {
+        var times = [fixedTime, fixedTime]
+        utimensat(AT_FDCWD, path, &times, AT_SYMLINK_NOFOLLOW)
+    }
+
     static func makeDirectories(_ path: String) throws {
         try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
     }
@@ -35,6 +44,7 @@ enum FileOps {
     static func makeSymlink(_ target: String, at path: String) throws {
         unlink(path)
         guard symlink(target, path) == 0 else { throw RootError.system("symlink \(path)", errno) }
+        setFixedTime(path)
     }
 
     static func writeText(_ contents: String, to path: String, mode: mode_t) throws {
@@ -44,6 +54,7 @@ enum FileOps {
             throw RootError.failed("cannot write \(path)")
         }
         chmod(path, mode)
+        setFixedTime(path)
     }
 
     static func writeData(_ data: Data, to path: String, mode: mode_t) throws {
@@ -51,6 +62,7 @@ enum FileOps {
         unlink(path)
         guard FileManager.default.createFile(atPath: path, contents: data) else { throw RootError.failed("cannot write \(path)") }
         chmod(path, mode)
+        setFixedTime(path)
     }
 
     /// A regular file's bytes, mode and times (cp -p).
