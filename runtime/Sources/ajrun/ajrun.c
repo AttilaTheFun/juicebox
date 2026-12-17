@@ -67,8 +67,18 @@ static char* replace_all(const char* s, const char* from, const char* to)
 	return out;
 }
 
-// `s` with `from` replaced by `to` where it starts a value: at the start, or right after '=', ':' or ',' (a relative
-// path, as Bazel gives DEVELOPER_DIR and friends, is replaced only where a path can begin, never inside a word)
+// Whether a value starts at `p` in `s`: at the start, or right after '=', ':' or ',' (NAME=value, PATH lists, -Ifoo,
+// a,b), or a response file's line, quote or '@' (a path is replaced only where one can begin, never inside a word)
+static int value_start(const char* s, const char* p)
+{
+	return p == s || (p[-1] != 0 && strchr("=:,\n\"'@", p[-1]) != NULL);
+}
+
+// The characters that end a path's component in a value
+#define COMPONENT_END "/:,\n\"' "
+
+// `s` with `from` replaced by `to` where it starts a value (value_start: a relative path, as Bazel gives DEVELOPER_DIR
+// and friends, never inside a word)
 static char* replace_at_starts(const char* s, const char* from, const char* to)
 {
 	size_t lf = strlen(from), lt = strlen(to);
@@ -79,8 +89,7 @@ static char* replace_at_starts(const char* s, const char* from, const char* to)
 	char* o = out;
 	for (const char* p = s; *p;)
 	{
-		int start = p == s || p[-1] == '=' || p[-1] == ':' || p[-1] == ',';
-		if (start && strncmp(p, from, lf) == 0) { memcpy(o, to, lt); o += lt; p += lf; }
+		if (value_start(s, p) && strncmp(p, from, lf) == 0) { memcpy(o, to, lt); o += lt; p += lf; }
 		else *o++ = *p++;
 	}
 	*o = 0;
@@ -102,7 +111,7 @@ static int linux_only(const char* p)
 	if (p[0] != '/' || p[1] == '/' || p[1] == 0)
 		return 0;
 	const char* first = p + 1;
-	size_t n = strcspn(first, "/:,");
+	size_t n = strcspn(first, COMPONENT_END);
 	if (n == 0)
 		return 0;
 	char path[PATH_MAX];
@@ -110,7 +119,7 @@ static int linux_only(const char* p)
 	{
 		if (first[3] != '/')
 			return 0;
-		size_t m = strcspn(first + 4, "/:,");
+		size_t m = strcspn(first + 4, COMPONENT_END);
 		if (m == 0 || 5 + m >= sizeof(path))
 			return 0;
 		snprintf(path, sizeof(path), "/tmp/%.*s", (int) m, first + 4);
@@ -165,7 +174,7 @@ static char* system_root_paths(const char* s)
 {
 	size_t extra = 0;
 	for (const char* p = s; *p; p++)
-		if ((p == s || p[-1] == '=' || p[-1] == ':' || p[-1] == ',') && linux_only(p))
+		if (value_start(s, p) && linux_only(p))
 			extra += strlen(SYSTEM_ROOT) + strlen(real_tmp());
 	if (!extra)
 		return (char*) s;
@@ -174,7 +183,7 @@ static char* system_root_paths(const char* s)
 	char* o = out;
 	for (const char* p = s; *p;)
 	{
-		if ((p == s || p[-1] == '=' || p[-1] == ':' || p[-1] == ',') && linux_only(p))
+		if (value_start(s, p) && linux_only(p))
 		{
 			memcpy(o, SYSTEM_ROOT, strlen(SYSTEM_ROOT));
 			o += strlen(SYSTEM_ROOT);
@@ -337,6 +346,8 @@ int main(int argc, char** argv)
 	}
 	char** cargv;
 	int cargc;
+	char* responseCopies[64];
+	int responseCount = 0;
 	char** cenv;
 	int cenvc = 0;
 	if (segment || rootSegment || isMacho)
@@ -387,7 +398,44 @@ int main(int argc, char** argv)
 		cargv = calloc((size_t) argc + 1, sizeof(char*));
 		cargv[0] = tool;
 		for (int k = 1; k < argc; k++)
+		{
 			cargv[k] = to_macos(argv[k], linuxDeveloper, relativeDeveloper, cwd, macCwd);
+			// (a response file, @<path>: its contents too, in a copy beside it, removed when the tool is done. rules_swift's
+			// worker gives swiftc one in /tmp, with its placeholders substituted from this side's environment)
+			if (argv[k][0] == '@' && argv[k][1] && responseCount < 64)
+			{
+				FILE* f = fopen(argv[k] + 1, "rb");
+				if (!f)
+					continue;
+				size_t cap = 1 << 16, len = 0;
+				char* content = malloc(cap + 1);
+				for (size_t got; content && (got = fread(content + len, 1, cap - len, f)) > 0;)
+				{
+					len += got;
+					if (len == cap)
+						content = realloc(content, (cap *= 2) + 1);
+				}
+				fclose(f);
+				if (!content)
+					continue;
+				content[len] = 0;
+				char* rewritten = strlen(content) == len ? to_macos(content, linuxDeveloper, relativeDeveloper, cwd, macCwd) : content;
+				if (rewritten == content)
+					continue;
+				char* copy = malloc(strlen(argv[k]) + 32);
+				sprintf(copy, "%s.applejuice-%d", argv[k] + 1, (int) getpid());
+				FILE* w = fopen(copy, "wb");
+				if (!w || fwrite(rewritten, 1, strlen(rewritten), w) != strlen(rewritten) || fclose(w) != 0)
+				{
+					fprintf(stderr, "ajrun: cannot write %s\n", copy);
+					return 2;
+				}
+				responseCopies[responseCount++] = copy;
+				char* at = malloc(strlen(copy) + 2);
+				sprintf(at, "@%s", copy);
+				cargv[k] = to_macos(at, linuxDeveloper, relativeDeveloper, cwd, macCwd);
+			}
+		}
 		int n = 0;
 		while (environ[n])
 			n++;
@@ -471,6 +519,9 @@ int main(int argc, char** argv)
 	memcpy(CMSG_DATA(c), fds, sizeof(fds));
 	if (sendmsg(s, &m, 0) != sizeof(total) || write(s, buffer, used) != (ssize_t) used) { perror("ajrun: send"); return 2; }
 	int32_t status;
-	if (read(s, &status, sizeof(status)) != sizeof(status)) { fprintf(stderr, "ajrun: no answer from ajd\n"); return 2; }
+	ssize_t answered = read(s, &status, sizeof(status));
+	for (int k = 0; k < responseCount; k++)
+		unlink(responseCopies[k]);
+	if (answered != sizeof(status)) { fprintf(stderr, "ajrun: no answer from ajd\n"); return 2; }
 	return status < 0 ? 127 : status;
 }
