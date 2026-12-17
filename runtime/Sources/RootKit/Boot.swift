@@ -19,7 +19,11 @@ import Musl
 /// Left out of boot.sh's steps: those needing root (IPv6 marked unreachable, the ping group range, inotify limits) and
 /// those for screenshots only (TCC's and screen capture's approvals).
 public struct Boot {
-    public enum Mode: String, Sendable { case rootless, nonRoot = "nonroot" }
+    /// root: Darling's root mode (juicebox's CI's), as root, with the mount and UTS namespaces only CAP_SYS_ADMIN gives:
+    /// macOS boots whole. A temporary requirement (Logan, 2026-12-17: the goal is a stock container), never the default:
+    /// asked for by name. rootless (the default): a user namespace; boots only part of macOS today (launchd never
+    /// answers com.apple.logd's lookup). nonroot: no namespaces, single programs only.
+    public enum Mode: String, Sendable { case root, rootless, nonRoot = "nonroot" }
 
     public var root: String
     public var mode = Mode.rootless
@@ -86,9 +90,13 @@ public struct Boot {
         let home = ProcessInfo.processInfo.environment["HOME"] ?? "/"
         var environment = [
             "PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": home, "DPREFIX": prefix,
-            mode == .rootless ? "DARLING_ROOTLESS" : "DARLING_NONROOT": "1",
             "DARLING_LOWER_PATH": root, "DSERVER_INIT_LOG": state + "/init.log", "DSERVER_INIT": initProgram,
         ]
+        switch mode {
+        case .rootless: environment["DARLING_ROOTLESS"] = "1"
+        case .nonRoot: environment["DARLING_NONROOT"] = "1"
+        case .root: guard geteuid() == 0 else { throw RootError.failed("--mode root runs as root (the container's)") }
+        }
         for name in ["APPLEHOST_VERBOSE", "JUICEBOX_CRASH_REPORTS", "DSERVER_LOG_CATEGORIES", "DTAPE_LOG_SAFE_STUBS"] {
             if let value = ProcessInfo.processInfo.environment[name] { environment[name] = value }
         }
@@ -157,7 +165,7 @@ public struct Boot {
     func prepare() throws {
         // (into the prefix: in the rootless mode the upper layer, whose files overlay the root's; else the root itself)
         try FileOps.makeDirectories(prefix)
-        if mode == .rootless {
+        if mode != .nonRoot {
             try FileOps.makeDirectories(prefix + ".workdir")
             // a /proc link a NonRoot boot left in the root would stand where the PID namespace's procfs is mounted
             var st = stat()

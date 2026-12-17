@@ -17,7 +17,7 @@ import RootKit
 //       the tree's digest (paths, types, modes, contents, link targets; not times or owners) and its entry count
 //   applejuice disabled-jobs <prefix> <disabled-jobs.json> [--remove]
 //       the jobs a boot keeps from starting, as tools/harness/disabled-jobs.py writes them
-//   applejuice up <root> --launcher <darling> --state <dir> [--mode rootless|nonroot] [--prefix <dir>] [--jobs <json>] [--mtlvk <path>] [--init <program>] [--at-boot <script>] [--ajd <ajd.c>] [--wait S]
+//   applejuice up <root> --launcher <darling> --state <dir> [--mode root|rootless|nonroot] [--prefix <dir>] [--jobs <json>] [--mtlvk <path>] [--init <program>] [--at-boot <script>] [--ajd <ajd.c>] [--wait S]
 //   applejuice down <root> --launcher <darling> --state <dir> [--prefix <dir>]
 //       macOS booted on a root (made by make-root) in one of Darling's unprivileged modes, as boot.sh boots it; or
 //       ended. rootless (default): the prefix (default <root>.prefix) over the root, launchd as process 1 of a PID
@@ -30,7 +30,7 @@ func usage() -> Never {
                applejuice make-root --dmgs <fs.dmg> <sys.dmg> <app.dmg> <work directory>
                applejuice tree-digest <directory>
                applejuice disabled-jobs <prefix> <disabled-jobs.json> [--remove]
-               applejuice up|down <root> --launcher <darling> --state <dir> [--mode rootless|nonroot] [--prefix <dir>] [--jobs <json>] [--mtlvk <path>] [--init <program>] [--at-boot <script>] [--ajd <ajd.c>] [--wait S]
+               applejuice up|down <root> --launcher <darling> --state <dir> [--mode root|rootless|nonroot] [--prefix <dir>] [--jobs <json>] [--mtlvk <path>] [--init <program>] [--at-boot <script>] [--ajd <ajd.c>] [--wait S]
 
         """.utf8))
     exit(64)
