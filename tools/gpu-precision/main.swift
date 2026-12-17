@@ -18,7 +18,7 @@ using namespace metal;
 
 struct V { float4 position [[position]]; float2 uv; };
 
-vertex V quad(uint i [[vertex_id]]) {
+vertex V full_screen(uint i [[vertex_id]]) {
     float2 p = float2((i << 1) & 2, i & 2);
     V v; v.position = float4(p * 2 - 1, 0, 1); v.uv = float2(p.x, 1 - p.y); return v;
 }
@@ -97,7 +97,7 @@ func read(_ t: MTLTexture, bytesPerPixel: Int) -> Data {
 func draw(_ fragment: String, into target: MTLTexture, clear: MTLClearColor, blend: Bool, premultiplied: Bool = false,
           salt: Float, texture: MTLTexture? = nil, sampler: MTLSamplerState? = nil) {
     let p = MTLRenderPipelineDescriptor()
-    p.vertexFunction = fn("quad")
+    p.vertexFunction = fn("full_screen")
     p.fragmentFunction = fn(fragment)
     p.colorAttachments[0].pixelFormat = target.pixelFormat
     if blend {
