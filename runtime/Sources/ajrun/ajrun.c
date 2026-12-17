@@ -92,6 +92,65 @@ static char* replace_at_starts(const char* s, const char* from, const char* to)
 // /Volumes/SystemRoot.
 static const char* sdkroot; // (the SDK Bazel's environment names, as macOS's xcrun names it; NULL if none)
 
+// Whether the absolute path at `p` (up to its end, or a ':' or ',') is a Linux one that macOS would not see as such:
+// its first component one macOS's root lacks (/root, /home, /srv, a build's own directory), or below /tmp a directory
+// that exists here (made by the action: mktemp). macOS's own (/Applications, /usr, /System, /private, ...) stay.
+static int linux_only(const char* p)
+{
+	static const char* const macos[] = { "Applications", "Library", "System", "Users", "Volumes", "bin", "cores", "dev",
+		"etc", "private", "sbin", "tmp", "usr", "var", "opt", NULL };
+	if (p[0] != '/' || p[1] == '/' || p[1] == 0)
+		return 0;
+	const char* first = p + 1;
+	size_t n = strcspn(first, "/:,");
+	if (n == 0)
+		return 0;
+	char path[PATH_MAX];
+	if (n == 3 && strncmp(first, "tmp", 3) == 0)
+	{
+		if (first[3] != '/')
+			return 0;
+		size_t m = strcspn(first + 4, "/:,");
+		if (m == 0 || 5 + m >= sizeof(path))
+			return 0;
+		snprintf(path, sizeof(path), "/tmp/%.*s", (int) m, first + 4);
+		return access(path, F_OK) == 0;
+	}
+	for (int k = 0; macos[k]; k++)
+		if (strlen(macos[k]) == n && strncmp(first, macos[k], n) == 0)
+			return 0;
+	if (n + 2 >= sizeof(path))
+		return 0;
+	snprintf(path, sizeof(path), "/%.*s", (int) n, first);
+	return access(path, F_OK) == 0;
+}
+
+// `s` with each Linux-only absolute path (see linux_only) where a value starts given as macOS sees it: below
+// /Volumes/SystemRoot
+static char* system_root_paths(const char* s)
+{
+	size_t extra = 0;
+	for (const char* p = s; *p; p++)
+		if ((p == s || p[-1] == '=' || p[-1] == ':' || p[-1] == ',') && linux_only(p))
+			extra += strlen(SYSTEM_ROOT);
+	if (!extra)
+		return (char*) s;
+	char* out = malloc(strlen(s) + extra + 1);
+	if (!out) { perror("ajrun"); exit(2); }
+	char* o = out;
+	for (const char* p = s; *p; p++)
+	{
+		if ((p == s || p[-1] == '=' || p[-1] == ':' || p[-1] == ',') && linux_only(p))
+		{
+			memcpy(o, SYSTEM_ROOT, strlen(SYSTEM_ROOT));
+			o += strlen(SYSTEM_ROOT);
+		}
+		*o++ = *p;
+	}
+	*o = 0;
+	return out;
+}
+
 static char* to_macos(const char* s, const char* linuxDeveloper, const char* relativeDeveloper, const char* cwd, const char* macCwd)
 {
 	char* t = (char*) s;
@@ -120,7 +179,7 @@ static char* to_macos(const char* s, const char* linuxDeveloper, const char* rel
 	}
 	if (strlen(cwd) > 1)
 		t = replace_all(t, cwd, macCwd);
-	return t;
+	return system_root_paths(t);
 }
 
 // The SDK a Mac's Bazel would set SDKROOT to for this environment (APPLE_SDK_PLATFORM, APPLE_SDK_VERSION_OVERRIDE: as
