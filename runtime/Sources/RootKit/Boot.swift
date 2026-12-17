@@ -63,6 +63,8 @@ public struct Boot {
     public func up(wait: TimeInterval = 600) throws {
         try down()
         try FileOps.makeDirectories(state)
+        // (the boot's own: ajd's socket is made in it, and only its owner may reach it)
+        guard chmod(state, 0o700) == 0 else { throw RootError.system("chmod \(state)", errno) }
         try? FileManager.default.removeItem(atPath: readyFile)
         try prepare()
 
@@ -192,10 +194,14 @@ public struct Boot {
             // with Xcode's first-launch packages, 2026-12-17.)
             let directory = "/private/var/db/applejuice"
             try FileOps.makeDirectories(prefix + directory)
-            let source = try String(contentsOfFile: ajdSource, encoding: .utf8)
-            if (try? String(contentsOfFile: prefix + directory + "/ajd.c", encoding: .utf8)) != source {
-                try FileOps.writeText(source, to: prefix + directory + "/ajd.c", mode: 0o644)
-                unlink(prefix + directory + "/ajd")
+            // ajd.c and the request parser it includes, beside it in the runtime (launcher/ajd_request.h)
+            let header = ((ajdSource as NSString).deletingLastPathComponent as NSString).appendingPathComponent("ajd_request.h")
+            for (from, name) in [(ajdSource, "ajd.c"), (header, "ajd_request.h")] {
+                let source = try String(contentsOfFile: from, encoding: .utf8)
+                if (try? String(contentsOfFile: prefix + directory + "/" + name, encoding: .utf8)) != source {
+                    try FileOps.writeText(source, to: prefix + directory + "/" + name, mode: 0o644)
+                    unlink(prefix + directory + "/ajd")
+                }
             }
             unlink(socket)
             run += """

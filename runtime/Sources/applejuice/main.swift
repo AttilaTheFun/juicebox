@@ -108,7 +108,9 @@ do {
         try DisabledJobs(json: arguments[1]).apply(to: arguments[0], remove: remove)
     case "up", "down":
         let launcher = option("--launcher", default: "/usr/local/bin/darling")
-        let state = option("--state", default: "/tmp/applejuice-boot")
+        // (no shared default: each boot's own directory, made 0700)
+        let state = option("--state", default: "")
+        guard !state.isEmpty else { usage() }
         let jobs = option("--jobs", default: "")
         let mtlvk = option("--mtlvk", default: "")
         let initProgram = option("--init", default: "/sbin/launchd")

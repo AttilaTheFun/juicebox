@@ -11,7 +11,6 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
-#define AJ_DEFAULT_SOCKET "/tmp/applejuice-boot/aj.sock"
 
 static char* buffer;
 static size_t used, size;
@@ -30,7 +29,8 @@ int main(int argc, char** argv)
 	int i = 1;
 	env[envc++] = "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 	env[envc++] = "DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer";
-	const char* socketPath = getenv("APPLEJUICE_SOCKET") ? getenv("APPLEJUICE_SOCKET") : AJ_DEFAULT_SOCKET;
+	// (no default: the boot's own state directory's socket, which only its owner may reach)
+	const char* socketPath = getenv("APPLEJUICE_SOCKET");
 	for (; i < argc; i++)
 	{
 		if (strcmp(argv[i], "--") == 0) { i++; break; }
@@ -38,7 +38,7 @@ int main(int argc, char** argv)
 		if (strcmp(argv[i], "-e") == 0 && i + 1 < argc && envc < 255) { env[envc++] = argv[++i]; continue; }
 		break;
 	}
-	if (i >= argc) { fprintf(stderr, "usage: ajrun [-s <socket>] [-e NAME=value]... [--] <command> [args...]\n"); return 2; }
+	if (i >= argc || !socketPath) { fprintf(stderr, "usage: ajrun [-s <socket>] [-e NAME=value]... [--] <command> [args...] (or APPLEJUICE_SOCKET)\n"); return 2; }
 	char cwd[4096], directory[4200], number[32];
 	if (!getcwd(cwd, sizeof(cwd))) { perror("ajrun: getcwd"); return 2; }
 	snprintf(directory, sizeof(directory), "/Volumes/SystemRoot%s", cwd);

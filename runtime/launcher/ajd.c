@@ -1,8 +1,12 @@
 // ajd: the launcher inside juicebox's macOS (rules_applejuice's actions run through it). Listens on the socket its
 // argument names (as macOS sees it, below /Volumes/SystemRoot); for each connection takes the client's three
 // descriptors and its command, runs the command on them (fork, chdir, exec with the given environment and PATH lookup)
-// and answers its exit status. `applejuice up` puts this file in the prefix; the boot compiles it with Xcode's clang
-// (xcrun clang -O2 -o ajd ajd.c) and starts it with launchctl submit. It runs commands as the user it runs as.
+// and answers its exit status. `applejuice up` puts this file and ajd_request.h in the prefix; the boot compiles it with
+// Xcode's clang and starts it with launchctl submit. It runs commands as the user it runs as.
+//
+// It runs anything it is asked to, so it answers only its owner: the socket is made 0600 (in the boot's state
+// directory, which `applejuice up` makes 0700), and each connection's peer must have ajd's own uid (getpeereid), or the
+// connection is closed unanswered. In Darling's root mode both are root; in the rootless mode, the user who booted.
 //
 // The request, one per connection: the client's stdin, stdout and stderr as SCM_RIGHTS, and a byte stream: u32 total
 // length, then NUL-terminated strings: the directory, argc (decimal), the arguments, envc (decimal), the environment's
@@ -19,7 +23,7 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#define AJ_MAX_REQUEST (4 << 20)
+#include "ajd_request.h"
 
 static int receive(int s, int fds[3], char** data, uint32_t* length)
 {
@@ -53,17 +57,28 @@ static void serve(int s)
 	char* data = NULL;
 	uint32_t length = 0;
 	int32_t status = -1;
-	if (receive(s, fds, &data, &length) != 0 || data[length - 1] != 0)
+	// (only ajd's own user: anyone else's connection is closed unanswered, before anything is read)
+	uid_t peer;
+	gid_t peerGroup;
+	if (getpeereid(s, &peer, &peerGroup) != 0 || peer != geteuid())
+	{
+		fprintf(stderr, "ajd: refused a connection from uid %d\n", (int) peer);
 		_exit(1);
-	char* p = data;
-	char* end = data + length;
-	const char* directory = p; p += strlen(p) + 1;
-	int argc = atoi(p); p += strlen(p) + 1;
-	char** argv = calloc((size_t) argc + 1, sizeof(char*));
-	for (int i = 0; i < argc && p < end; i++) { argv[i] = p; p += strlen(p) + 1; }
-	int envc = p < end ? atoi(p) : 0; p += strlen(p) + 1;
-	char** envp = calloc((size_t) envc + 1, sizeof(char*));
-	for (int i = 0; i < envc && p < end; i++) { envp[i] = p; p += strlen(p) + 1; }
+	}
+	if (receive(s, fds, &data, &length) != 0)
+		_exit(1);
+	uint32_t argc, envc;
+	if (aj_counts(data, length, &argc, &envc) != 0)
+	{
+		fprintf(stderr, "ajd: refused a malformed request (%u bytes)\n", length);
+		for (int i = 0; i < 3; i++)
+			close(fds[i]);
+		write(s, &status, sizeof(status));
+		_exit(1);
+	}
+	struct aj_request r = { .argc = argc, .argv = calloc((size_t) argc + 1, sizeof(char*)), .envc = envc, .envp = calloc((size_t) envc + 1, sizeof(char*)) };
+	if (!r.argv || !r.envp || aj_parse(data, length, &r) != 0)
+		_exit(1);
 	pid_t child = fork();
 	if (child == 0)
 	{
@@ -71,11 +86,11 @@ static void serve(int s)
 			if (fds[i] != i) { dup2(fds[i], i); close(fds[i]); }
 		close(s);
 		signal(SIGPIPE, SIG_DFL);
-		if (chdir(directory) != 0) { dprintf(2, "ajd: cd %s: %s\n", directory, strerror(errno)); _exit(127); }
+		if (chdir(r.directory) != 0) { dprintf(2, "ajd: cd %s: %s\n", r.directory, strerror(errno)); _exit(127); }
 		extern char** environ;
-		environ = envp;
-		execvp(argv[0], argv);
-		dprintf(2, "ajd: %s: %s\n", argv[0], strerror(errno));
+		environ = (char**) r.envp;
+		execvp(r.argv[0], (char* const*) r.argv);
+		dprintf(2, "ajd: %s: %s\n", r.argv[0], strerror(errno));
 		_exit(127);
 	}
 	for (int i = 0; i < 3; i++)
@@ -96,6 +111,7 @@ int main(int argc, char** argv)
 	}
 	signal(SIGCHLD, SIG_IGN); // (the per-connection processes are reaped by the kernel)
 	signal(SIGPIPE, SIG_IGN);
+	umask(077); // (the socket is never, even for a moment, anyone else's to connect to)
 	int l = socket(AF_UNIX, SOCK_STREAM, 0);
 	struct sockaddr_un a = { .sun_family = AF_UNIX };
 	strncpy(a.sun_path, argv[1], sizeof(a.sun_path) - 1);
@@ -105,7 +121,7 @@ int main(int argc, char** argv)
 		fprintf(stderr, "ajd: %s: %s\n", a.sun_path, strerror(errno));
 		return 1;
 	}
-	chmod(a.sun_path, 0666);
+	chmod(a.sun_path, 0600); // (its owner only: ajd's user, the boot's)
 	fprintf(stderr, "ajd: listening on %s\n", a.sun_path);
 	for (;;)
 	{

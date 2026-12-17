@@ -46,5 +46,8 @@ let package = Package(
         // an action's command run in macOS through ajd (launcher/ajd.c, compiled in macOS at boot): C, as it runs once a
         // command and starts in a millisecond
         .executableTarget(name: "ajrun"),
+        // ajd's request parser (launcher/ajd_request.h, which ajd.c includes), for its tests here
+        .target(name: "AJDRequest"),
+        .testTarget(name: "AJDRequestTests", dependencies: ["AJDRequest"]),
     ]
 )
