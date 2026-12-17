@@ -74,12 +74,12 @@ public struct Boot {
         }
 
         // the GPU's host for this boot: mtlvk, at the socket iokitd's job names (make-root)
-        let socket = "/tmp/macos-mtlvk.sock"
+        let mtlvkSocket = "/tmp/macos-mtlvk.sock"
         if let mtlvk, FileManager.default.isExecutableFile(atPath: mtlvk) {
-            unlink(socket)
-            let pid = try spawn(mtlvk, [mtlvk, socket], environment: ProcessInfo.processInfo.environment, output: state + "/mtlvk.log")
+            unlink(mtlvkSocket)
+            let pid = try spawn(mtlvk, [mtlvk, mtlvkSocket], environment: ProcessInfo.processInfo.environment, output: state + "/mtlvk.log")
             try FileOps.writeText("\(pid)\n", to: state + "/mtlvk.pid", mode: 0o644)
-            for _ in 0..<50 where !FileManager.default.fileExists(atPath: socket) { usleep(100_000) }
+            for _ in 0..<50 where !FileManager.default.fileExists(atPath: mtlvkSocket) { usleep(100_000) }
         }
 
         // (a small environment: the first process inherits it)
