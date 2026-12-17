@@ -20,7 +20,7 @@ func usage() -> Never {
 }
 
 var arguments = Array(CommandLine.arguments.dropFirst())
-func option(_ name: String, default value: String) -> String {
+@MainActor func option(_ name: String, default value: String) -> String {
     guard let i = arguments.firstIndex(of: name), i + 1 < arguments.count else { return value }
     let v = arguments[i + 1]
     arguments.removeSubrange(i...i + 1)
