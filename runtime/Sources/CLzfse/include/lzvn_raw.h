@@ -1,4 +1,4 @@
-// rules_applejuice (not part of Apple's LZFSE): raw LZVN, as APFS's decmpfs stores it (no LZFSE block header).
+// juicebox (not part of Apple's LZFSE): raw LZVN, as APFS's decmpfs stores it (no LZFSE block header).
 #ifndef LZVN_RAW_H
 #define LZVN_RAW_H
 #include <stddef.h>

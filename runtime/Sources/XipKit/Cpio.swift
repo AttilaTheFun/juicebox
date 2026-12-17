@@ -162,7 +162,13 @@ public final class CpioExtractor {
         if let slash = path.lastIndex(of: "/") { try makeDirectories(String(path[..<slash])) }
         switch h.mode & 0o170000 {
         case 0o040000:
-            if mkdir(path, 0o755) != 0 && errno != EEXIST { throw XipError.system("mkdir \(path)", errno) }
+            if mkdir(path, 0o755) != 0 {
+                // (only a directory may be there already: never a symbolic link, whose target the end's chmod would change)
+                var st = stat()
+                guard errno == EEXIST, lstat(path, &st) == 0, st.st_mode & S_IFMT == S_IFDIR else {
+                    throw XipError.unsafePath(name)
+                }
+            }
             directories.append((path, h.mode, h.mtime))
             counts.directories += 1
             state = try skipping(h)
@@ -181,7 +187,7 @@ public final class CpioExtractor {
             }
             if h.nlink > 1 && linked[key] == nil { linked[key] = path }
             unlink(path)
-            let fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
+            let fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o600)
             guard fd >= 0 else { throw XipError.system("open \(path)", errno) }
             if h.fileSize == 0 {
                 try finishFile(fd, path: path, h)
