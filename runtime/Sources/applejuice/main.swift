@@ -5,9 +5,12 @@ import RootKit
 //   applejuice make-root <restore image (.ipsw)> <work directory> [--ipsw <tool>] [--dscbake <tool>] [--darling <path>] [--device <id>]
 //       <work>/root made from Apple's restore image as make-root.sh makes it, without FUSE. --darling: Darling's
 //       installed tree as macOS sees it below /Volumes/SystemRoot (default /usr/local/libexec/darling).
+//   applejuice make-user <root> <name> <password> [--uid N] [--admin] [--autologin] [--sudo-nopasswd]
+//       a local user in a root, as make-user.py makes one
 func usage() -> Never {
     FileHandle.standardError.write(Data("""
         usage: applejuice make-root <restore image> <work directory> [--ipsw <tool>] [--dscbake <tool>] [--darling <path>] [--device <id>]
+               applejuice make-user <root> <name> <password> [--uid N] [--admin] [--autologin] [--sudo-nopasswd]
 
         """.utf8))
     exit(64)
@@ -40,6 +43,22 @@ do {
             maker.ipsw = found
         }
         try maker.make(restoreImage: arguments[0], work: arguments[1])
+    case "make-user":
+        func flag(_ name: String) -> Bool {
+            guard let i = arguments.firstIndex(of: name) else { return false }
+            arguments.remove(at: i)
+            return true
+        }
+        let uid = Int(option("--uid", default: "501")) ?? 501
+        let admin = flag("--admin"), autologin = flag("--autologin"), sudo = flag("--sudo-nopasswd")
+        guard arguments.count == 3 else { usage() }
+        var user = MakeUser(name: arguments[1], password: arguments[2])
+        user.uid = uid
+        user.admin = admin
+        user.autologin = autologin
+        user.sudoWithoutPassword = sudo
+        try user.make(in: arguments[0])
+        print("user \(user.name) (\(uid)) in \(arguments[0])")
     default:
         usage()
     }

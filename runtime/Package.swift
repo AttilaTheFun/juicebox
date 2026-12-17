@@ -17,6 +17,10 @@ let package = Package(
         .executable(name: "dscbake", targets: ["dscbake"]),
         .executable(name: "applejuice", targets: ["applejuice"]),
     ],
+    dependencies: [
+        // HMAC-SHA512 for a user's password hash (make-user): CryptoKit's API on every platform
+        .package(url: "https://github.com/apple/swift-crypto.git", "3.10.0"..<"5.0.0"),
+    ],
     targets: [
         .systemLibrary(name: "CLzma", providers: [.apt(["liblzma-dev"]), .brew(["xz"])]),
         .systemLibrary(name: "CZlib", providers: [.apt(["zlib1g-dev"]), .brew(["zlib"])]),
@@ -33,7 +37,8 @@ let package = Package(
         // the dyld cache baked for applehost (C; make-root.sh builds it too)
         .executableTarget(name: "dscbake"),
         // a container's root made from Apple's restore image, as make-root.sh makes one
-        .target(name: "RootKit", dependencies: ["ApfsKit"]),
+        .target(name: "RootKit", dependencies: ["ApfsKit", .product(name: "Crypto", package: "swift-crypto")]),
+        .testTarget(name: "RootKitTests", dependencies: ["RootKit"]),
         .executableTarget(name: "applejuice", dependencies: ["RootKit"]),
     ]
 )
