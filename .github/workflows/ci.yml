@@ -38,6 +38,11 @@ jobs:
           patchelf --set-interpreter /opt/darling-glibc/ld-linux-aarch64.so.1 --set-rpath /opt/darling-glibc /usr/local/libexec/darling/usr/libexec/darling/mldr
           echo "$GITHUB_WORKSPACE/tools/ci" >> "$GITHUB_PATH"
       # (each boot checked by its own log: a "No boot windows available" logged after that boot began, not an earlier one)
+      - name: Runtime tools (runtime/, built and tested on Linux)
+        run: |
+          cd runtime
+          swift build -j "$JOBS" --build-tests
+          swift test --skip-build
       - name: Boots (twice; no boot windows left after login)
         run: |
           for boot in 1 2; do
