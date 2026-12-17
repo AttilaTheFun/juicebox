@@ -4121,9 +4121,46 @@ static void serve_call(struct linux_mcontext* mc, void* uc)
 		serve(mc, uc, tid, t);
 }
 
+// trap_system_calls' probe of whether this process's filter is applehost's: 1 while it runs, 2 once it was trapped
+static volatile int filter_probe;
+
 static void sigsys(int sig, void* info, void* uc)
 {
+	if (filter_probe == 1)
+	{
+		filter_probe = 2;
+		MCONTEXT(uc)->x[0] = 0;
+		return;
+	}
 	serve_call(MCONTEXT(uc), uc);
+}
+
+// Whether a call made from below 2^46 (where Apple's code is) is trapped: true if this process already has
+// applehost's filter (from the program that exec'd it). A filter of someone else's (a container's: Docker's default
+// profile is one) doesn't trap it. The probe is a getpid from a page of its own at an address below 2^46.
+static bool own_filter_present(void)
+{
+	static const uint32_t code[] = { 0xd2801588 /* mov x8, #172 (getpid) */, 0xd4000001 /* svc #0 */, 0xd65f03c0 /* ret */ };
+	static const uint64_t hints[] = { 0x3ff000000000, 0x3fe000000000, 0x200000000000 };
+	for (int i = 0; i < 3; i++)
+	{
+		long page = linux_syscall(hints[i], 4096, 3 /* PROT_READ | PROT_WRITE */,
+			0x22 | 0x100000 /* MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE */, -1, 0, LINUX_NR_mmap);
+		if (page < 0 || (uint64_t) page != hints[i])
+			continue;
+		memcpy((void*) page, code, sizeof(code));
+		// (the new instructions to the point of unification, then the instruction cache: the Darwin assembler takes
+		// no ';' between instructions, it starts a comment)
+		__asm__ volatile("dc cvau, %0\n\tdsb ish\n\tic ivau, %0\n\tdsb ish\n\tisb" : : "r"(page) : "memory");
+		linux_syscall(page, 4096, 5 /* PROT_READ | PROT_EXEC */, 0, 0, 0, LINUX_NR_mprotect);
+		filter_probe = 1;
+		((void (*)(void)) page)();
+		bool trapped = filter_probe == 2;
+		filter_probe = 0;
+		linux_syscall(page, 4096, 0, 0, 0, 0, LINUX_NR_munmap);
+		return trapped;
+	}
+	return false; // (no page to probe from: another filter of applehost's costs a few instructions a call)
 }
 
 // The calls a stub of Apple's libsystem_kernel makes without the trap (dscbake.c: its svc is a branch to code that
@@ -4464,9 +4501,10 @@ static bool trap_system_calls(void)
 		{ 0x06, 0, 0, SECCOMP_RET_ALLOW },
 	};
 	struct sock_fprog prog = { .len = sizeof(filter) / sizeof(filter[0]), .filter = filter };
-	// one filter serves a process and all it execs (filters are inherited and never leave): only a process that has
-	// none installs it
-	if (linux_syscall(21 /* PR_GET_SECCOMP */, 0, 0, 0, 0, 0, LINUX_NR_prctl) == LINUX_SECCOMP_MODE_FILTER)
+	// one filter serves a process and all it execs (filters are inherited and never leave): only a process without
+	// applehost's installs it. Another filter there (a container's) is not applehost's: Docker's default profile
+	// answers Apple's calls ENOSYS, and only applehost's own traps them.
+	if (linux_syscall(21 /* PR_GET_SECCOMP */, 0, 0, 0, 0, 0, LINUX_NR_prctl) == LINUX_SECCOMP_MODE_FILTER && own_filter_present())
 		return true;
 	r = linux_syscall(LINUX_PR_SET_SECCOMP, LINUX_SECCOMP_MODE_FILTER, (long) &prog, 0, 0, 0, LINUX_NR_prctl);
 	if (r != 0)
