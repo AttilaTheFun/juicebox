@@ -98,25 +98,45 @@ public struct Boot {
         log("up after \(Int(Date().timeIntervalSince(start))) s")
     }
 
-    /// Everything of the boot ended: the sessions of the launcher and of the root's darlingserver (whose children,
-    /// without a PID namespace, are every Apple process), and the GPU's host.
+    /// Everything of the boot ended: the sessions of the launcher and of the prefix's darlingserver (whose children,
+    /// without a PID namespace, are every Apple process), and the GPU's host. A session is ended only if its leader is
+    /// still that process: the launcher this boot started (its arguments, and DPREFIX the prefix in its environment) or
+    /// the prefix's darlingserver, and the leader of its session (POSIX_SPAWN_SETSID made the launcher one, and
+    /// darlingserver makes itself one). A stale pid file whose pid now belongs to something else ends nothing; nor is
+    /// the caller's own session ever ended.
     public func down() throws {
         var sessions = Set<Int32>()
-        if let text = try? String(contentsOfFile: pidFile, encoding: .utf8), let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
-            if let sid = Self.session(of: pid) { sessions.insert(sid) }
+        if let text = try? String(contentsOfFile: pidFile, encoding: .utf8), let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+           isLauncher(pid), Self.session(of: pid) == pid {
+            sessions.insert(pid)
         }
-        for (pid, arguments) in Self.processes() where arguments.count >= 2 && arguments[0].hasSuffix("darlingserver") && arguments[1] == prefix {
-            if let sid = Self.session(of: pid) { sessions.insert(sid) }
+        for (pid, arguments) in Self.processes()
+        where arguments.count >= 2 && arguments[0].hasSuffix("darlingserver") && arguments[1] == prefix && Self.session(of: pid) == pid {
+            sessions.insert(pid)
         }
+        sessions.remove(getsid(0))
         if !sessions.isEmpty {
             for (pid, _) in Self.processes() where pid != getpid() {
                 if let sid = Self.session(of: pid), sessions.contains(sid) { kill(pid, SIGKILL) }
             }
         }
-        if let text = try? String(contentsOfFile: state + "/mtlvk.pid", encoding: .utf8), let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+        if let text = try? String(contentsOfFile: state + "/mtlvk.pid", encoding: .utf8), let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+           let mtlvk, Self.arguments(of: pid).first == mtlvk {
             kill(pid, SIGTERM)
         }
         for file in [pidFile, readyFile, state + "/mtlvk.pid"] { unlink(file) }
+    }
+
+    /// Whether `pid` is this boot's launcher: `<launcher> shell true`, with DPREFIX the prefix in its environment.
+    func isLauncher(_ pid: Int32) -> Bool {
+        guard Self.arguments(of: pid) == [launcher, "shell", "true"],
+              let environ = FileManager.default.contents(atPath: "/proc/\(pid)/environ") else { return false }
+        return environ.split(separator: 0).contains { String(decoding: $0, as: UTF8.self) == "DPREFIX=" + prefix }
+    }
+
+    static func arguments(of pid: Int32) -> [String] {
+        guard let data = FileManager.default.contents(atPath: "/proc/\(pid)/cmdline") else { return [] }
+        return data.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
     }
 
     /// The root made ready for this boot (boot.sh's steps before the launch).
