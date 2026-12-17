@@ -29,13 +29,15 @@ public struct MakeUser {
         let node = root + "/private/var/db/dslocal/nodes/Default"
         try FileOps.makeDirectories(node + "/users")
         // the password as macOS keeps one: a PBKDF2 (HMAC-SHA512) of it with a salt, in ShadowHashData
-        let salt = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
+        // (the salt and the user's UUID derived from the user, not random: the same user always gives the same root.
+        // The build user's password is a fixed one anyway, and the root is the user's own.)
+        let salt = Data(SHA256.hash(data: Data("applejuice salt \(name) \(uid)".utf8)))
         let iterations = 45000
         let entropy = pbkdf2SHA512(password: Data(password.utf8), salt: salt, iterations: iterations, length: 128)
         let shadow = try plistData(
             ["SALTED-SHA512-PBKDF2": ["entropy": entropy, "iterations": iterations, "salt": salt]] as [String: Any],
             format: .binary)
-        let generated = UUID().uuidString.uppercased()
+        let generated = stableUUID("applejuice user \(name) \(uid)")
         let user: [String: Any] = [
             "name": [name], "realname": [name.prefix(1).uppercased() + name.dropFirst()], "uid": [String(uid)],
             "gid": ["20"], "home": ["/Users/" + name], "shell": ["/bin/zsh"], "generateduid": [generated],
@@ -105,6 +107,16 @@ public struct MakeUser {
         guard FileManager.default.createFile(atPath: path, contents: data) else { throw RootError.failed("cannot write \(path)") }
         if let mode { chmod(path, mode) }
     }
+}
+
+/// A UUID made from `seed` (its SHA-256's first 16 bytes, as a version 5-style UUID): the same seed, the same UUID.
+func stableUUID(_ seed: String) -> String {
+    var bytes = Array(SHA256.hash(data: Data(seed.utf8)).prefix(16))
+    bytes[6] = (bytes[6] & 0x0f) | 0x50
+    bytes[8] = (bytes[8] & 0x3f) | 0x80
+    let hex = bytes.map { String(format: "%02X", $0) }.joined()
+    let p = Array(hex)
+    return [String(p[0..<8]), String(p[8..<12]), String(p[12..<16]), String(p[16..<20]), String(p[20..<32])].joined(separator: "-")
 }
 
 /// PBKDF2 with HMAC-SHA512 (RFC 8018), as macOS keeps a password.

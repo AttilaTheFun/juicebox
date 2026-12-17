@@ -16,6 +16,7 @@ let package = Package(
         .executable(name: "apfs-extract", targets: ["apfs-extract"]),
         .executable(name: "dscbake", targets: ["dscbake"]),
         .executable(name: "applejuice", targets: ["applejuice"]),
+        .executable(name: "ajrun", targets: ["ajrun"]),
     ],
     dependencies: [
         // HMAC-SHA512 for a user's password hash (make-user): CryptoKit's API on every platform
@@ -39,8 +40,14 @@ let package = Package(
         // a container's root made from Apple's restore image, as make-root.sh makes one
         // what the boot asks of Linux that Swift reaches awkwardly (cpu_set_t, posix_spawn's flags)
         .target(name: "CHost"),
-        .target(name: "RootKit", dependencies: ["ApfsKit", "CHost", .product(name: "Crypto", package: "swift-crypto")]),
+        .target(name: "RootKit", dependencies: ["ApfsKit", "XipKit", "CHost", .product(name: "Crypto", package: "swift-crypto")]),
         .testTarget(name: "RootKitTests", dependencies: ["RootKit", "CHost"]),
         .executableTarget(name: "applejuice", dependencies: ["RootKit"]),
+        // an action's command run in macOS through ajd (launcher/ajd.c, compiled in macOS at boot): C, as it runs once a
+        // command and starts in a millisecond
+        .executableTarget(name: "ajrun"),
+        // ajd's request parser (launcher/ajd_request.h, which ajd.c includes), for its tests here
+        .target(name: "AJDRequest"),
+        .testTarget(name: "AJDRequestTests", dependencies: ["AJDRequest"]),
     ]
 )

@@ -19,7 +19,11 @@ import Musl
 /// Left out of boot.sh's steps: those needing root (IPv6 marked unreachable, the ping group range, inotify limits) and
 /// those for screenshots only (TCC's and screen capture's approvals).
 public struct Boot {
-    public enum Mode: String, Sendable { case rootless, nonRoot = "nonroot" }
+    /// root: Darling's root mode (juicebox's CI's), as root, with the mount and UTS namespaces only CAP_SYS_ADMIN gives:
+    /// macOS boots whole. A temporary requirement (Logan, 2026-12-17: the goal is a stock container), never the default:
+    /// asked for by name. rootless (the default): a user namespace; boots only part of macOS today (launchd never
+    /// answers com.apple.logd's lookup). nonroot: no namespaces, single programs only.
+    public enum Mode: String, Sendable { case root, rootless, nonRoot = "nonroot" }
 
     public var root: String
     public var mode = Mode.rootless
@@ -35,6 +39,13 @@ public struct Boot {
     public var state: String
     /// the first process (launchd, or a script of the root's)
     public var initProgram = "/sbin/launchd"
+    /// a script run as root at boot, by the root's own boot job (dev.agent-sim.run), before readiness is marked
+    public var atBoot: String?
+    /// runtime/launcher/ajd.c: with it, the boot compiles ajd (Xcode's clang, once: kept in the prefix) and starts it
+    /// (launchctl submit) on `socket`, and the boot is up once ajd listens there
+    public var ajdSource: String?
+    /// ajd's socket, as Linux sees it (ajrun connects there; macOS sees it below /Volumes/SystemRoot)
+    public var socket: String { state + "/aj.sock" }
     public var log: (String) -> Void = { print($0) }
 
     public init(root: String, prefix: String? = nil, launcher: String, state: String) {
@@ -52,6 +63,8 @@ public struct Boot {
     public func up(wait: TimeInterval = 600) throws {
         try down()
         try FileOps.makeDirectories(state)
+        // (the boot's own: ajd's socket is made in it, and only its owner may reach it)
+        guard chmod(state, 0o700) == 0 else { throw RootError.system("chmod \(state)", errno) }
         try? FileManager.default.removeItem(atPath: readyFile)
         try prepare()
 
@@ -67,21 +80,25 @@ public struct Boot {
         }
 
         // the GPU's host for this boot: mtlvk, at the socket iokitd's job names (make-root)
-        let socket = "/tmp/macos-mtlvk.sock"
+        let mtlvkSocket = "/tmp/macos-mtlvk.sock"
         if let mtlvk, FileManager.default.isExecutableFile(atPath: mtlvk) {
-            unlink(socket)
-            let pid = try spawn(mtlvk, [mtlvk, socket], environment: ProcessInfo.processInfo.environment, output: state + "/mtlvk.log")
+            unlink(mtlvkSocket)
+            let pid = try spawn(mtlvk, [mtlvk, mtlvkSocket], environment: ProcessInfo.processInfo.environment, output: state + "/mtlvk.log")
             try FileOps.writeText("\(pid)\n", to: state + "/mtlvk.pid", mode: 0o644)
-            for _ in 0..<50 where !FileManager.default.fileExists(atPath: socket) { usleep(100_000) }
+            for _ in 0..<50 where !FileManager.default.fileExists(atPath: mtlvkSocket) { usleep(100_000) }
         }
 
         // (a small environment: the first process inherits it)
         let home = ProcessInfo.processInfo.environment["HOME"] ?? "/"
         var environment = [
             "PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": home, "DPREFIX": prefix,
-            mode == .rootless ? "DARLING_ROOTLESS" : "DARLING_NONROOT": "1",
             "DARLING_LOWER_PATH": root, "DSERVER_INIT_LOG": state + "/init.log", "DSERVER_INIT": initProgram,
         ]
+        switch mode {
+        case .rootless: environment["DARLING_ROOTLESS"] = "1"
+        case .nonRoot: environment["DARLING_NONROOT"] = "1"
+        case .root: guard geteuid() == 0 else { throw RootError.failed("--mode root runs as root (the container's)") }
+        }
         for name in ["APPLEHOST_VERBOSE", "JUICEBOX_CRASH_REPORTS", "DSERVER_LOG_CATEGORIES", "DTAPE_LOG_SAFE_STUBS"] {
             if let value = ProcessInfo.processInfo.environment[name] { environment[name] = value }
         }
@@ -95,7 +112,14 @@ public struct Boot {
             }
             usleep(200_000)
         }
-        log("up after \(Int(Date().timeIntervalSince(start))) s")
+        if ajdSource != nil {
+            // (the launcher listening: what rules_applejuice's actions need)
+            while !FileManager.default.fileExists(atPath: socket) {
+                guard Date().timeIntervalSince(start) < wait else { throw RootError.failed("ajd isn't listening at \(socket) after \(Int(wait)) s") }
+                usleep(100_000)
+            }
+        }
+        log("up after \(Int(Date().timeIntervalSince(start))) s\(ajdSource != nil ? ", ajd at \(socket)" : "")")
     }
 
     /// Everything of the boot ended: the sessions of the launcher and of the prefix's darlingserver (whose children,
@@ -124,7 +148,7 @@ public struct Boot {
            let mtlvk, Self.arguments(of: pid).first == mtlvk {
             kill(pid, SIGTERM)
         }
-        for file in [pidFile, readyFile, state + "/mtlvk.pid"] { unlink(file) }
+        for file in [pidFile, readyFile, socket, state + "/mtlvk.pid"] { unlink(file) }
     }
 
     /// Whether `pid` is this boot's launcher: `<launcher> shell true`, with DPREFIX the prefix in its environment.
@@ -143,7 +167,7 @@ public struct Boot {
     func prepare() throws {
         // (into the prefix: in the rootless mode the upper layer, whose files overlay the root's; else the root itself)
         try FileOps.makeDirectories(prefix)
-        if mode == .rootless {
+        if mode != .nonRoot {
             try FileOps.makeDirectories(prefix + ".workdir")
             // a /proc link a NonRoot boot left in the root would stand where the PID namespace's procfs is mounted
             var st = stat()
@@ -162,7 +186,35 @@ public struct Boot {
         }
 
         // the readiness mark: the root's script of one's own at boot (dev.agent-sim.run) writes it once launchd runs jobs
-        try FileOps.writeText("echo ready > /Volumes/SystemRoot\(readyFile)\n", to: prefix + "/private/var/db/agent-sim-run.sh", mode: 0o644)
+        var run = ""
+        if let atBoot { run += try String(contentsOfFile: atBoot, encoding: .utf8) + "\n" }
+        if let ajdSource {
+            // the launcher: compiled once by Xcode's clang (again when its source changes), kept alive by launchd. (Its
+            // clang and SDK by path, not through xcrun: xcrun asks xcodebuild for the SDK, which hung at boot in a root
+            // with Xcode's first-launch packages, 2026-12-17.)
+            let directory = "/private/var/db/applejuice"
+            try FileOps.makeDirectories(prefix + directory)
+            // ajd.c and the request parser it includes, beside it in the runtime (launcher/ajd_request.h)
+            let header = ((ajdSource as NSString).deletingLastPathComponent as NSString).appendingPathComponent("ajd_request.h")
+            for (from, name) in [(ajdSource, "ajd.c"), (header, "ajd_request.h")] {
+                let source = try String(contentsOfFile: from, encoding: .utf8)
+                if (try? String(contentsOfFile: prefix + directory + "/" + name, encoding: .utf8)) != source {
+                    try FileOps.writeText(source, to: prefix + directory + "/" + name, mode: 0o644)
+                    unlink(prefix + directory + "/ajd")
+                }
+            }
+            unlink(socket)
+            run += """
+                if [ ! -x \(directory)/ajd ]; then
+                  X=/Applications/Xcode.app/Contents/Developer
+                  $X/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang -O2 -isysroot $X/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk -o \(directory)/ajd.new \(directory)/ajd.c && /bin/mv \(directory)/ajd.new \(directory)/ajd
+                fi
+                /bin/launchctl remove dev.applejuice.ajd 2> /dev/null
+                /bin/launchctl submit -l dev.applejuice.ajd -- \(directory)/ajd /Volumes/SystemRoot\(socket)
+
+                """
+        }
+        try FileOps.writeText(run + "echo ready > /Volumes/SystemRoot\(readyFile)\n", to: prefix + "/private/var/db/agent-sim-run.sh", mode: 0o644)
 
         // the network as Linux has it, for configd (dev.agent-sim.network runs this at boot)
         if let network = Network.current() {

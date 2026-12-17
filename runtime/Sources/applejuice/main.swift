@@ -7,9 +7,17 @@ import RootKit
 //       installed tree as macOS sees it below /Volumes/SystemRoot (default /usr/local/libexec/darling).
 //   applejuice make-user <root> <name> <password> [--uid N] [--admin] [--autologin] [--sudo-nopasswd]
 //       a local user in a root, as make-user.py makes one
+//   applejuice xcode-first-launch <root> [--xcode <path>]
+//       what Xcode's first launch does to a Mac (its packages, and their receipts) done to a root
+//   applejuice accept-xcode-license <root> [--xcode <path>]
+//       Xcode's license accepted in a root, as `xcodebuild -license accept` does: only ever because the user asked
+//   applejuice make-root --dmgs <fs.dmg> <sys.dmg> <app.dmg> <work directory>
+//       the same from the restore image's three DMGs, already out of it and decrypted
+//   applejuice tree-digest <directory>
+//       the tree's digest (paths, types, modes, contents, link targets; not times or owners) and its entry count
 //   applejuice disabled-jobs <prefix> <disabled-jobs.json> [--remove]
 //       the jobs a boot keeps from starting, as tools/harness/disabled-jobs.py writes them
-//   applejuice up <root> --launcher <darling> --state <dir> [--mode rootless|nonroot] [--prefix <dir>] [--jobs <json>] [--mtlvk <path>] [--init <program>] [--wait S]
+//   applejuice up <root> --launcher <darling> --state <dir> [--mode root|rootless|nonroot] [--prefix <dir>] [--jobs <json>] [--mtlvk <path>] [--init <program>] [--at-boot <script>] [--ajd <ajd.c>] [--wait S]
 //   applejuice down <root> --launcher <darling> --state <dir> [--prefix <dir>]
 //       macOS booted on a root (made by make-root) in one of Darling's unprivileged modes, as boot.sh boots it; or
 //       ended. rootless (default): the prefix (default <root>.prefix) over the root, launchd as process 1 of a PID
@@ -18,8 +26,11 @@ func usage() -> Never {
     FileHandle.standardError.write(Data("""
         usage: applejuice make-root <restore image> <work directory> [--ipsw <tool>] [--dscbake <tool>] [--darling <path>] [--device <id>]
                applejuice make-user <root> <name> <password> [--uid N] [--admin] [--autologin] [--sudo-nopasswd]
+               applejuice xcode-first-launch|accept-xcode-license <root> [--xcode <path>]
+               applejuice make-root --dmgs <fs.dmg> <sys.dmg> <app.dmg> <work directory>
+               applejuice tree-digest <directory>
                applejuice disabled-jobs <prefix> <disabled-jobs.json> [--remove]
-               applejuice up|down <root> --launcher <darling> --state <dir> [--mode rootless|nonroot] [--prefix <dir>] [--jobs <json>] [--mtlvk <path>] [--init <program>] [--wait S]
+               applejuice up|down <root> --launcher <darling> --state <dir> [--mode root|rootless|nonroot] [--prefix <dir>] [--jobs <json>] [--mtlvk <path>] [--init <program>] [--at-boot <script>] [--ajd <ajd.c>] [--wait S]
 
         """.utf8))
     exit(64)
@@ -43,6 +54,14 @@ do {
             dscbake: option("--dscbake", default: here + "/dscbake"),
             darling: option("--darling", default: "/usr/local/libexec/darling"))
         maker.device = option("--device", default: maker.device)
+        // --dmgs <fs> <sys> <app>: the restore image's three DMGs, already out and decrypted (rules_applejuice's rule)
+        if let i = arguments.firstIndex(of: "--dmgs"), i + 3 < arguments.count {
+            let dmgs = Array(arguments[i + 1...i + 3])
+            arguments.removeSubrange(i...i + 3)
+            guard arguments.count == 1 else { usage() }
+            try maker.make(system: dmgs[0], systemCryptex: dmgs[1], appCryptex: dmgs[2], work: arguments[0])
+            exit(0)
+        }
         guard arguments.count == 2 else { usage() }
         if !maker.ipsw.contains("/") {
             // (a bare name: from PATH, as make-root.sh finds it)
@@ -68,6 +87,20 @@ do {
         user.sudoWithoutPassword = sudo
         try user.make(in: arguments[0])
         print("user \(user.name) (\(uid)) in \(arguments[0])")
+    case "xcode-first-launch", "accept-xcode-license":
+        let xcodeOption = option("--xcode", default: "")
+        guard arguments.count == 1 else { usage() }
+        let xcode = xcodeOption.isEmpty ? arguments[0] + "/Applications/Xcode.app" : xcodeOption
+        if command == "xcode-first-launch" {
+            try XcodeFirstLaunch(root: arguments[0], xcode: xcode).run()
+        } else {
+            try XcodeLicense.accept(in: arguments[0], xcode: xcode)
+            print("Xcode's license accepted in \(arguments[0]), as you asked")
+        }
+    case "tree-digest":
+        guard arguments.count == 1 else { usage() }
+        let (digest, entries) = try TreeDigest.of(arguments[0])
+        print("\(digest) \(entries)")
     case "disabled-jobs":
         let remove = arguments.contains("--remove")
         arguments.removeAll { $0 == "--remove" }
@@ -75,10 +108,14 @@ do {
         try DisabledJobs(json: arguments[1]).apply(to: arguments[0], remove: remove)
     case "up", "down":
         let launcher = option("--launcher", default: "/usr/local/bin/darling")
-        let state = option("--state", default: "/tmp/applejuice-boot")
+        // (no shared default: each boot's own directory, made 0700)
+        let state = option("--state", default: "")
+        guard !state.isEmpty else { usage() }
         let jobs = option("--jobs", default: "")
         let mtlvk = option("--mtlvk", default: "")
         let initProgram = option("--init", default: "/sbin/launchd")
+        let atBoot = option("--at-boot", default: "")
+        let ajd = option("--ajd", default: "")
         let wait = TimeInterval(option("--wait", default: "600")) ?? 600
         guard let mode = Boot.Mode(rawValue: option("--mode", default: "rootless")) else { usage() }
         let prefixOption = option("--prefix", default: "")
@@ -89,6 +126,8 @@ do {
         boot.disabledJobs = jobs.isEmpty ? nil : jobs
         boot.mtlvk = mtlvk.isEmpty ? nil : mtlvk
         boot.initProgram = initProgram
+        boot.atBoot = atBoot.isEmpty ? nil : atBoot
+        boot.ajdSource = ajd.isEmpty ? nil : ajd
         if command == "up" { try boot.up(wait: wait) } else { try boot.down() }
     default:
         usage()
