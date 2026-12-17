@@ -49,3 +49,16 @@ import Testing
     try DisabledJobs(json: json).apply(to: prefix, remove: true)
     #expect(!FileManager.default.fileExists(atPath: prefix + "/Library/LaunchDaemons/dev.juicebox.bootout.plist"))
 }
+
+@Test func writesNestedPropertyLists() throws {
+    let plist: [String: Any] = ["Label": "x", "ProgramArguments": ["/bin/sh", "-c"], "RunAtLoad": true, "N": 3,
+                                "Nested": ["a": [1, 2], "b": Data([1, 2])]]
+    let data = try plistData(plist, format: .xml)
+    let back = try #require(try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+    #expect(back["ProgramArguments"] as? [String] == ["/bin/sh", "-c"])
+    #expect(back["RunAtLoad"] as? Bool == true)
+    #expect(back["N"] as? Int == 3)
+    // read back and written again: an integer stays an integer
+    let again = try #require(try PropertyListSerialization.propertyList(from: plistData(back, format: .binary), format: nil) as? [String: Any])
+    #expect(again["N"] as? Int == 3)
+}

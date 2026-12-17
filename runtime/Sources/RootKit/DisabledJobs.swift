@@ -70,7 +70,7 @@ public struct DisabledJobs {
     }
 
     private func writePlist(_ plist: [String: Any], to path: String) throws {
-        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        let data = try plistData(plist, format: .xml)
         try FileOps.makeDirectories((path as NSString).deletingLastPathComponent)
         guard FileManager.default.createFile(atPath: path, contents: data) else { throw RootError.failed("cannot write \(path)") }
     }

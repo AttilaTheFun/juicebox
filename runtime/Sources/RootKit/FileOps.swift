@@ -128,3 +128,32 @@ enum FileOps {
         }
     }
 }
+
+/// A property list's bytes. Swift's values are turned into Foundation's own first: on Linux, PropertyListSerialization
+/// fails on a Swift array or dictionary nested in `Any` ("objects of type 'Not A Type'"), measured with a release
+/// build linked with --static-swift-stdlib.
+func plistData(_ plist: Any, format: PropertyListSerialization.PropertyListFormat) throws -> Data {
+    try PropertyListSerialization.data(fromPropertyList: foundationValue(plist), format: format, options: 0)
+}
+
+func foundationValue(_ value: Any) -> Any {
+    switch value {
+    // (Foundation's own, as a property list read back has them, pass as they are: an NSNumber of 1 would also match Bool)
+    case let v as NSNumber: return v
+    case let v as NSString: return v
+    case let v as NSData: return v
+    case let v as NSDate: return v
+    case let v as String: return NSString(string: v)
+    case let v as Bool: return NSNumber(value: v)
+    case let v as Int: return NSNumber(value: v)
+    case let v as Double: return NSNumber(value: v)
+    case let v as Data: return NSData(data: v)
+    case let v as Date: return NSDate(timeIntervalSinceReferenceDate: v.timeIntervalSinceReferenceDate)
+    case let v as [Any]: return NSArray(array: v.map(foundationValue))
+    case let v as [String: Any]:
+        let d = NSMutableDictionary()
+        for (key, element) in v { d[NSString(string: key)] = foundationValue(element) }
+        return d
+    default: return value
+    }
+}

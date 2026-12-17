@@ -32,9 +32,9 @@ public struct MakeUser {
         let salt = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
         let iterations = 45000
         let entropy = pbkdf2SHA512(password: Data(password.utf8), salt: salt, iterations: iterations, length: 128)
-        let shadow = try PropertyListSerialization.data(
-            fromPropertyList: ["SALTED-SHA512-PBKDF2": ["entropy": entropy, "iterations": iterations, "salt": salt]],
-            format: .binary, options: 0)
+        let shadow = try plistData(
+            ["SALTED-SHA512-PBKDF2": ["entropy": entropy, "iterations": iterations, "salt": salt]] as [String: Any],
+            format: .binary)
         let generated = UUID().uuidString.uppercased()
         let user: [String: Any] = [
             "name": [name], "realname": [name.prefix(1).uppercased() + name.dropFirst()], "uid": [String(uid)],
@@ -100,7 +100,7 @@ public struct MakeUser {
     }
 
     private func writePlist(_ plist: [String: Any], to path: String, mode: mode_t?) throws {
-        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)
+        let data = try plistData(plist, format: .binary)
         try FileOps.makeDirectories((path as NSString).deletingLastPathComponent)
         guard FileManager.default.createFile(atPath: path, contents: data) else { throw RootError.failed("cannot write \(path)") }
         if let mode { chmod(path, mode) }
