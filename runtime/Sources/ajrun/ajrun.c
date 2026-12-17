@@ -295,6 +295,35 @@ int main(int argc, char** argv)
 	// a forwarder? (see the top)
 	extern char** environ;
 	char* self = called_as(argv[0], cwd);
+	// (a link to a forwarder, as rules_applejuice's PATH directory holds: the forwarder it names, followed link by link
+	// until one names a forwarder's path, never past the link to ajrun itself)
+	if (self && !strstr(self, DEVELOPER_SEGMENT) && !strstr(self, ROOT_SEGMENT))
+	{
+		char probe[PATH_MAX];
+		snprintf(probe, sizeof(probe), "%s", self);
+		for (int hop = 0; hop < 8; hop++)
+		{
+			char target[PATH_MAX];
+			ssize_t n = readlink(probe, target, sizeof(target) - 1);
+			if (n <= 0)
+				break;
+			target[n] = 0;
+			char next[2 * PATH_MAX];
+			if (target[0] == '/')
+				snprintf(next, sizeof(next), "%s", target);
+			else
+			{
+				const char* slash = strrchr(probe, '/');
+				snprintf(next, sizeof(next), "%.*s/%s", (int) (slash ? slash - probe : 0), probe, target);
+			}
+			if (strstr(next, DEVELOPER_SEGMENT) || strstr(next, ROOT_SEGMENT))
+			{
+				self = strdup(next);
+				break;
+			}
+			snprintf(probe, sizeof(probe), "%s", next);
+		}
+	}
 	char* segment = self ? strstr(self, DEVELOPER_SEGMENT) : NULL;
 	char* rootSegment = self ? strstr(self, ROOT_SEGMENT) : NULL;
 	char macho[2 * PATH_MAX + 16];
