@@ -5,8 +5,11 @@
 // Xcode's clang and starts it with launchctl submit. It runs commands as the user it runs as.
 //
 // It runs anything it is asked to, so it answers only its owner: the socket is made 0600 (in the boot's state
-// directory, which `applejuice up` makes 0700), and each connection's peer must have ajd's own uid (getpeereid), or the
-// connection is closed unanswered. In Darling's root mode both are root; in the rootless mode, the user who booted.
+// directory, which `applejuice up` makes 0700), and each connection's peer must have ajd's own uid (getpeereid, which
+// Darling answers from Linux's SO_PEERCRED), or the connection is closed unanswered; if the peer's credentials can't be
+// read, it is refused too. In Darling's root mode both are root; in the rootless mode, the user who booted. What this
+// protects is the Linux side: other Linux users reaching the socket. It does not set macOS processes apart from each
+// other: in root mode every Apple process is Linux uid 0, so any of them would pass.
 //
 // The request, one per connection: the client's stdin, stdout and stderr as SCM_RIGHTS, and a byte stream: u32 total
 // length, then NUL-terminated strings: the directory, argc (decimal), the arguments, envc (decimal), the environment's
