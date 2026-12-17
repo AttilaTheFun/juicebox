@@ -135,3 +135,57 @@ private func xip(cpio: [UInt8], chunk: Int) -> [UInt8] {
     try Data(xip(cpio: cpio, chunk: 4096)).write(to: URL(fileURLWithPath: dir + "/x.xip"))
     #expect(throws: XipError.unsafePath("./d")) { try unxip(dir + "/x.xip", into: dir + "/out") }
 }
+
+/// A xar archive of named entries, stored as they are (a flat installer package's shape).
+private func xar(_ entries: [(String, [UInt8])]) -> [UInt8] {
+    var heap: [UInt8] = []
+    var files = ""
+    for (i, (name, bytes)) in entries.enumerated() {
+        files += "<file id=\"\(i + 1)\"><data><length>\(bytes.count)</length><encoding style=\"application/octet-stream\"/>"
+            + "<offset>\(heap.count)</offset><size>\(bytes.count)</size></data><type>file</type><name>\(name)</name></file>"
+        heap += bytes
+    }
+    let toc = Array("<?xml version=\"1.0\" encoding=\"UTF-8\"?><xar><toc>\(files)</toc></xar>".utf8)
+    var compressed = [UInt8](repeating: 0, count: toc.count + 1024)
+    var length = uLongf(compressed.count)
+    _ = compress2(&compressed, &length, toc, uLong(toc.count), 9)
+    let header = Array("xar!".utf8) + be(28, 2) + be(1, 2) + be(UInt64(length), 8) + be(UInt64(toc.count), 8) + be(1, 4)
+    return header + compressed[..<Int(length)] + heap
+}
+
+private func gzip(_ bytes: [UInt8]) -> [UInt8] {
+    var stream = z_stream()
+    deflateInit2_(&stream, 9, Z_DEFLATED, 16 + MAX_WBITS, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
+    var out = [UInt8](repeating: 0, count: bytes.count + 1024)
+    var input = bytes
+    input.withUnsafeMutableBufferPointer { i in
+        out.withUnsafeMutableBufferPointer { o in
+            stream.next_in = i.baseAddress; stream.avail_in = uInt(i.count)
+            stream.next_out = o.baseAddress; stream.avail_out = uInt(o.count)
+            _ = deflate(&stream, Z_FINISH)
+        }
+    }
+    let n = Int(stream.total_out)
+    deflateEnd(&stream)
+    return Array(out[..<n])
+}
+
+@Test func installsAFlatPackagesPayload() throws {
+    var cpio = entry(".", mode: 0o040755, ino: 1)
+    cpio += entry("./System/Library/PrivateFrameworks/MobileDevice.framework", mode: 0o040755, ino: 2)
+    cpio += entry("./System/Library/PrivateFrameworks/MobileDevice.framework/MobileDevice", mode: 0o100755, ino: 3, data: Array("binary".utf8))
+    cpio += entry("TRAILER!!!", mode: 0, ino: 0)
+    let info = Array("<pkg-info format-version=\"2\" identifier=\"com.apple.pkg.MobileDevice\" version=\"4.0\" system-volume-group-install-location=\"/Library/Apple/\" auth=\"root\"></pkg-info>".utf8)
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pkg-\(UUID().uuidString)").path
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    try Data(xar([("Payload", gzip(cpio)), ("Bom", Array("BOMStore".utf8)), ("PackageInfo", info)])).write(to: URL(fileURLWithPath: dir + "/MobileDevice.pkg"))
+    let package = try FlatPackage(path: dir + "/MobileDevice.pkg")
+    #expect(package.attribute("identifier") == "com.apple.pkg.MobileDevice")
+    #expect(package.attribute("system-volume-group-install-location") == "/Library/Apple/")
+    #expect(package.attribute("install-location") == nil)
+    #expect(package.bom == Data("BOMStore".utf8))
+    let counts = try package.extractPayload(into: dir + "/root/Library/Apple")
+    #expect(counts.files == 1)
+    #expect(try String(contentsOfFile: dir + "/root/Library/Apple/System/Library/PrivateFrameworks/MobileDevice.framework/MobileDevice", encoding: .utf8) == "binary")
+}

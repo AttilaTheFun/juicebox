@@ -46,6 +46,13 @@ enum FileOps {
         chmod(path, mode)
     }
 
+    static func writeData(_ data: Data, to path: String, mode: mode_t) throws {
+        try makeDirectories((path as NSString).deletingLastPathComponent)
+        unlink(path)
+        guard FileManager.default.createFile(atPath: path, contents: data) else { throw RootError.failed("cannot write \(path)") }
+        chmod(path, mode)
+    }
+
     /// A regular file's bytes, mode and times (cp -p).
     static func copyFile(_ from: String, to: String) throws {
         var st = stat()

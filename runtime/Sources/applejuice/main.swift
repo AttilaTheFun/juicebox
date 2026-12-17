@@ -7,6 +7,10 @@ import RootKit
 //       installed tree as macOS sees it below /Volumes/SystemRoot (default /usr/local/libexec/darling).
 //   applejuice make-user <root> <name> <password> [--uid N] [--admin] [--autologin] [--sudo-nopasswd]
 //       a local user in a root, as make-user.py makes one
+//   applejuice xcode-first-launch <root> [--xcode <path>]
+//       what Xcode's first launch does to a Mac (its packages, and their receipts) done to a root
+//   applejuice accept-xcode-license <root> [--xcode <path>]
+//       Xcode's license accepted in a root, as `xcodebuild -license accept` does: only ever because the user asked
 //   applejuice disabled-jobs <prefix> <disabled-jobs.json> [--remove]
 //       the jobs a boot keeps from starting, as tools/harness/disabled-jobs.py writes them
 //   applejuice up <root> --launcher <darling> --state <dir> [--mode rootless|nonroot] [--prefix <dir>] [--jobs <json>] [--mtlvk <path>] [--init <program>] [--wait S]
@@ -18,6 +22,7 @@ func usage() -> Never {
     FileHandle.standardError.write(Data("""
         usage: applejuice make-root <restore image> <work directory> [--ipsw <tool>] [--dscbake <tool>] [--darling <path>] [--device <id>]
                applejuice make-user <root> <name> <password> [--uid N] [--admin] [--autologin] [--sudo-nopasswd]
+               applejuice xcode-first-launch|accept-xcode-license <root> [--xcode <path>]
                applejuice disabled-jobs <prefix> <disabled-jobs.json> [--remove]
                applejuice up|down <root> --launcher <darling> --state <dir> [--mode rootless|nonroot] [--prefix <dir>] [--jobs <json>] [--mtlvk <path>] [--init <program>] [--wait S]
 
@@ -68,6 +73,16 @@ do {
         user.sudoWithoutPassword = sudo
         try user.make(in: arguments[0])
         print("user \(user.name) (\(uid)) in \(arguments[0])")
+    case "xcode-first-launch", "accept-xcode-license":
+        let xcodeOption = option("--xcode", default: "")
+        guard arguments.count == 1 else { usage() }
+        let xcode = xcodeOption.isEmpty ? arguments[0] + "/Applications/Xcode.app" : xcodeOption
+        if command == "xcode-first-launch" {
+            try XcodeFirstLaunch(root: arguments[0], xcode: xcode).run()
+        } else {
+            try XcodeLicense.accept(in: arguments[0], xcode: xcode)
+            print("Xcode's license accepted in \(arguments[0]), as you asked")
+        }
     case "disabled-jobs":
         let remove = arguments.contains("--remove")
         arguments.removeAll { $0 == "--remove" }
