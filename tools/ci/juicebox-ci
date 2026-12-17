@@ -122,6 +122,10 @@ down() {
 	for p in $(ps -eo pid,args | awk '/juicebox\/boo[t]\.sh/ {print $1}'); do kill -9 "$p" 2>/dev/null; done
 	P=$(pgrep -x darlingserver | tr '\n' ' '); [ -n "$P" ] && kill -9 $P 2>/dev/null
 	for i in 1 2 3 4 5; do P=$(pgrep -x mldr | tr '\n' ' '); [ -n "$P" ] || break; kill -9 $P 2>/dev/null; sleep 1; done
+	# (and the boot's GPU host, which boot.sh started and only a next boot would stop: a CI job's runner found it still
+	# running after `down`, an orphan to clean up)
+	[ -f /tmp/macos-mtlvk.pid ] && kill "$(cat /tmp/macos-mtlvk.pid)" 2>/dev/null
+	rm -f /tmp/macos-mtlvk.pid
 	rm -f "$PIDFILE" "$Q/ready"
 	echo "juicebox-ci: down"
 }
