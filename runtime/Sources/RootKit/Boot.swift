@@ -179,7 +179,9 @@ public struct Boot {
         var run = ""
         if let atBoot { run += try String(contentsOfFile: atBoot, encoding: .utf8) + "\n" }
         if let ajdSource {
-            // the launcher: compiled once by Xcode's clang (again when its source changes), kept alive by launchd
+            // the launcher: compiled once by Xcode's clang (again when its source changes), kept alive by launchd. (Its
+            // clang and SDK by path, not through xcrun: xcrun asks xcodebuild for the SDK, which hung at boot in a root
+            // with Xcode's first-launch packages, 2026-12-17.)
             let directory = "/private/var/db/applejuice"
             try FileOps.makeDirectories(prefix + directory)
             let source = try String(contentsOfFile: ajdSource, encoding: .utf8)
@@ -190,7 +192,8 @@ public struct Boot {
             unlink(socket)
             run += """
                 if [ ! -x \(directory)/ajd ]; then
-                  DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer /usr/bin/xcrun clang -O2 -o \(directory)/ajd.new \(directory)/ajd.c && /bin/mv \(directory)/ajd.new \(directory)/ajd
+                  X=/Applications/Xcode.app/Contents/Developer
+                  $X/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang -O2 -isysroot $X/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk -o \(directory)/ajd.new \(directory)/ajd.c && /bin/mv \(directory)/ajd.new \(directory)/ajd
                 fi
                 /bin/launchctl remove dev.applejuice.ajd 2> /dev/null
                 /bin/launchctl submit -l dev.applejuice.ajd -- \(directory)/ajd /Volumes/SystemRoot\(socket)
