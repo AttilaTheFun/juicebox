@@ -9,11 +9,15 @@ import RootKit
 //       a local user in a root, as make-user.py makes one
 //   applejuice disabled-jobs <prefix> <disabled-jobs.json> [--remove]
 //       the jobs a boot keeps from starting, as tools/harness/disabled-jobs.py writes them
+//   applejuice up <root> --launcher <darling> --state <dir> [--jobs <disabled-jobs.json>] [--mtlvk <path>] [--init <program>] [--wait S]
+//   applejuice down <root> --launcher <darling> --state <dir>
+//       macOS booted on a root (made by make-root, the user's) in Darling's NonRoot mode, as boot.sh boots it; or ended
 func usage() -> Never {
     FileHandle.standardError.write(Data("""
         usage: applejuice make-root <restore image> <work directory> [--ipsw <tool>] [--dscbake <tool>] [--darling <path>] [--device <id>]
                applejuice make-user <root> <name> <password> [--uid N] [--admin] [--autologin] [--sudo-nopasswd]
                applejuice disabled-jobs <prefix> <disabled-jobs.json> [--remove]
+               applejuice up|down <root> --launcher <darling> --state <dir> [--jobs <json>] [--mtlvk <path>] [--init <program>] [--wait S]
 
         """.utf8))
     exit(64)
@@ -67,6 +71,19 @@ do {
         arguments.removeAll { $0 == "--remove" }
         guard arguments.count == 2 else { usage() }
         try DisabledJobs(json: arguments[1]).apply(to: arguments[0], remove: remove)
+    case "up", "down":
+        let launcher = option("--launcher", default: "/usr/local/bin/darling")
+        let state = option("--state", default: "/tmp/applejuice-boot")
+        let jobs = option("--jobs", default: "")
+        let mtlvk = option("--mtlvk", default: "")
+        let initProgram = option("--init", default: "/sbin/launchd")
+        let wait = TimeInterval(option("--wait", default: "600")) ?? 600
+        guard arguments.count == 1 else { usage() }
+        var boot = Boot(root: arguments[0], launcher: launcher, state: state)
+        boot.disabledJobs = jobs.isEmpty ? nil : jobs
+        boot.mtlvk = mtlvk.isEmpty ? nil : mtlvk
+        boot.initProgram = initProgram
+        if command == "up" { try boot.up(wait: wait) } else { try boot.down() }
     default:
         usage()
     }
