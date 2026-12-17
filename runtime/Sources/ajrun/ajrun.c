@@ -6,10 +6,16 @@
 // Two ways to call it:
 //   ajrun [-s <socket>] [-e NAME=value]... [--] <command> [args...]
 //       the command as macOS names it; the environment only PATH, DEVELOPER_DIR and what -e gives
-//   <...>/Contents/Developer/<path>   (a link to ajrun in an Xcode-shaped directory of forwarders: rules_applejuice's)
-//       Xcode's own <path> in macOS (/Applications/Xcode.app/Contents/Developer/<path>), with this process's whole
-//       environment and arguments, in which this directory's Contents/Developer becomes macOS Xcode's, and this
-//       working directory's absolute path the same directory as macOS sees it (below /Volumes/SystemRoot).
+//   a forwarder (a link to ajrun; rules_applejuice's toolchains are made of them), one of:
+//     <...>/Contents/Developer/<path>     Xcode's own <path> in macOS (/Applications/Xcode.app/Contents/Developer/<path>)
+//     <...>/applejuice-root/<path>        macOS's own /<path> (/usr/bin/xcrun, /usr/bin/codesign, ...)
+//     <...>/<name>, beside <name>.macho   that Mach-O program (built by the build: apple_support's wrapped_clang, say)
+//   with this process's whole environment and arguments, as a Mac's Bazel would give them: the forwarders' Contents/Developer
+//   (absolute, or relative to the working directory) becomes macOS Xcode's; the working directory's absolute path the
+//   same directory as macOS sees it (below /Volumes/SystemRoot); and what Bazel's spawn runner does on a Mac is done
+//   here: DEVELOPER_DIR and SDKROOT from XCODE_VERSION_OVERRIDE and APPLE_SDK_PLATFORM/APPLE_SDK_VERSION_OVERRIDE, and
+//   its placeholders (__BAZEL_XCODE_DEVELOPER_DIR__, __BAZEL_XCODE_SDKROOT__, and __APPLEJUICE_SDKROOT__, the SDKROOT
+//   a Linux action is given for rules_swift's worker to substitute) made those paths.
 #define _GNU_SOURCE
 #include <limits.h>
 #include <stdint.h>
@@ -24,6 +30,8 @@
 #define MACOS_DEVELOPER "/Applications/Xcode.app/Contents/Developer"
 #define SYSTEM_ROOT "/Volumes/SystemRoot"
 #define DEVELOPER_SEGMENT "/Contents/Developer/"
+#define ROOT_SEGMENT "/applejuice-root/"
+#define SDKROOT_TOKEN "__APPLEJUICE_SDKROOT__"
 
 static char* buffer;
 static size_t used, size;
@@ -81,14 +89,64 @@ static char* replace_at_starts(const char* s, const char* from, const char* to)
 // A value as macOS should see it: this directory's Contents/Developer, absolute or relative to the working directory,
 // becomes macOS Xcode's; the working directory's absolute path (unless it is "/") the same directory below
 // /Volumes/SystemRoot.
+static const char* sdkroot; // (the SDK Bazel's environment names, as macOS's xcrun names it; NULL if none)
+
 static char* to_macos(const char* s, const char* linuxDeveloper, const char* relativeDeveloper, const char* cwd, const char* macCwd)
 {
-	char* t = replace_all(s, linuxDeveloper, MACOS_DEVELOPER);
+	char* t = (char*) s;
+	if (linuxDeveloper[0])
+		t = replace_all(t, linuxDeveloper, MACOS_DEVELOPER);
+	char joined[2 * PATH_MAX + 64];
+	// (made absolute against the working directory, as rules_swift's worker makes -resource-dir: before the working
+	// directory's own rewrite below)
 	if (relativeDeveloper[0])
+	{
+		snprintf(joined, sizeof(joined), "%s/%s", cwd, relativeDeveloper);
+		t = replace_all(t, joined, MACOS_DEVELOPER);
 		t = replace_at_starts(t, relativeDeveloper, MACOS_DEVELOPER);
+	}
+	snprintf(joined, sizeof(joined), "%s/__BAZEL_XCODE_DEVELOPER_DIR__", cwd);
+	t = replace_all(t, joined, MACOS_DEVELOPER);
+	t = replace_all(t, "__BAZEL_XCODE_DEVELOPER_DIR__", MACOS_DEVELOPER);
+	if (sdkroot)
+	{
+		snprintf(joined, sizeof(joined), "%s/__BAZEL_XCODE_SDKROOT__", cwd);
+		t = replace_all(t, joined, sdkroot);
+		t = replace_all(t, "__BAZEL_XCODE_SDKROOT__", sdkroot);
+		snprintf(joined, sizeof(joined), "%s/" SDKROOT_TOKEN, cwd);
+		t = replace_all(t, joined, sdkroot);
+		t = replace_all(t, SDKROOT_TOKEN, sdkroot);
+	}
 	if (strlen(cwd) > 1)
 		t = replace_all(t, cwd, macCwd);
 	return t;
+}
+
+// The SDK a Mac's Bazel would set SDKROOT to for this environment (APPLE_SDK_PLATFORM, APPLE_SDK_VERSION_OVERRIDE: as
+// `xcrun --sdk <platform><version> --show-sdk-path` names it), or NULL.
+static const char* sdk_for(char** env)
+{
+	const char* platform = NULL;
+	const char* version = NULL;
+	for (int k = 0; env[k]; k++)
+	{
+		if (strncmp(env[k], "APPLE_SDK_PLATFORM=", 19) == 0) platform = env[k] + 19;
+		if (strncmp(env[k], "APPLE_SDK_VERSION_OVERRIDE=", 27) == 0) version = env[k] + 27;
+	}
+	if (!platform || !version || !platform[0] || strchr(platform, '/') || strchr(version, '/'))
+		return NULL;
+	char* path = malloc(strlen(MACOS_DEVELOPER) + 2 * strlen(platform) + strlen(version) + 64);
+	sprintf(path, MACOS_DEVELOPER "/Platforms/%s.platform/Developer/SDKs/%s%s.sdk", platform, platform, version);
+	return path;
+}
+
+static const char* env_value(char** env, const char* name)
+{
+	size_t n = strlen(name);
+	for (int k = 0; env[k]; k++)
+		if (strncmp(env[k], name, n) == 0 && env[k][n] == '=')
+			return env[k] + n + 1;
+	return NULL;
 }
 
 // The path this was called by, absolute: argv[0] as given (made absolute against the working directory), or found on
@@ -133,51 +191,109 @@ int main(int argc, char** argv)
 	snprintf(directory, sizeof(directory), SYSTEM_ROOT "%s", cwd);
 	const char* socketPath = getenv("APPLEJUICE_SOCKET");
 
-	// a forwarder? (called by a path with .../Contents/Developer/ in it)
+	// a forwarder? (see the top)
+	extern char** environ;
 	char* self = called_as(argv[0], cwd);
 	char* segment = self ? strstr(self, DEVELOPER_SEGMENT) : NULL;
+	char* rootSegment = self ? strstr(self, ROOT_SEGMENT) : NULL;
+	char macho[PATH_MAX + 16];
+	int isMacho = 0;
+	if (self && !segment && !rootSegment)
+	{
+		snprintf(macho, sizeof(macho), "%s.macho", self);
+		isMacho = access(macho, F_OK) == 0;
+	}
 	char** cargv;
 	int cargc;
 	char** cenv;
 	int cenvc = 0;
-	if (segment)
+	if (segment || rootSegment || isMacho)
 	{
-		// this directory's Contents/Developer (on Linux), and the tool's path in macOS's Xcode
-		size_t prefix = (size_t) (segment - self) + strlen(DEVELOPER_SEGMENT) - 1;
-		char linuxDeveloper[PATH_MAX];
-		snprintf(linuxDeveloper, sizeof(linuxDeveloper), "%.*s", (int) prefix, self);
-		char* tool = malloc(strlen(MACOS_DEVELOPER) + strlen(self + prefix) + 1);
-		strcpy(tool, MACOS_DEVELOPER);
-		strcat(tool, self + prefix);
+		// the forwarders' Contents/Developer on Linux (from this path, or DEVELOPER_DIR when Linux's), and the tool
+		char linuxDeveloper[PATH_MAX] = "";
+		char* tool;
+		if (segment)
+		{
+			size_t prefix = (size_t) (segment - self) + strlen(DEVELOPER_SEGMENT) - 1;
+			snprintf(linuxDeveloper, sizeof(linuxDeveloper), "%.*s", (int) prefix, self);
+			tool = malloc(strlen(MACOS_DEVELOPER) + strlen(self + prefix) + 1);
+			strcpy(tool, MACOS_DEVELOPER);
+			strcat(tool, self + prefix);
+		}
+		else
+		{
+			const char* d = getenv("DEVELOPER_DIR");
+			if (d && strcmp(d, MACOS_DEVELOPER) != 0 && strstr(d, "/Contents/Developer"))
+			{
+				if (d[0] == '/')
+					snprintf(linuxDeveloper, sizeof(linuxDeveloper), "%s", d);
+				else
+					snprintf(linuxDeveloper, sizeof(linuxDeveloper), "%s/%s", cwd, d);
+			}
+			else if (rootSegment)
+				snprintf(linuxDeveloper, sizeof(linuxDeveloper), "%.*s/Xcode.app/Contents/Developer", (int) (rootSegment - self), self);
+			if (rootSegment)
+				tool = strdup(rootSegment + strlen(ROOT_SEGMENT) - 1);
+			else
+			{
+				tool = malloc(strlen(SYSTEM_ROOT) + strlen(macho) + 1);
+				strcpy(tool, SYSTEM_ROOT);
+				strcat(tool, macho);
+			}
+		}
+		// (no trailing slash: a value naming the directory itself is rewritten too)
+		size_t ld = strlen(linuxDeveloper);
+		while (ld > 1 && linuxDeveloper[ld - 1] == '/')
+			linuxDeveloper[--ld] = 0;
 		char macCwd[PATH_MAX + 64];
 		snprintf(macCwd, sizeof(macCwd), "%s", directory);
 		// (the same directory relative to the working directory, when it is below it: Bazel's external/... paths)
 		size_t lc = strlen(cwd);
-		const char* relativeDeveloper = (strncmp(linuxDeveloper, cwd, lc) == 0 && linuxDeveloper[lc] == '/') ? linuxDeveloper + lc + 1 : "";
+		const char* relativeDeveloper = (ld && strncmp(linuxDeveloper, cwd, lc) == 0 && linuxDeveloper[lc] == '/') ? linuxDeveloper + lc + 1 : "";
+		sdkroot = sdk_for(environ);
 		cargc = argc;
 		cargv = calloc((size_t) argc + 1, sizeof(char*));
 		cargv[0] = tool;
 		for (int k = 1; k < argc; k++)
 			cargv[k] = to_macos(argv[k], linuxDeveloper, relativeDeveloper, cwd, macCwd);
-		extern char** environ;
 		int n = 0;
 		while (environ[n])
 			n++;
-		cenv = calloc((size_t) n + 3, sizeof(char*));
+		cenv = calloc((size_t) n + 5, sizeof(char*));
+		const char* tempdir = env_value(environ, "TEMPDIR");
+		int hasTmpdir = env_value(environ, "TMPDIR") != NULL;
 		for (int k = 0; k < n; k++)
 		{
 			if (strncmp(environ[k], "PATH=", 5) == 0 || strncmp(environ[k], "APPLEJUICE_SOCKET=", 18) == 0)
 				continue;
+			// (rules_swift's worker, built for Linux, gives a macro expansion directory as TEMPDIR, where on a Mac it
+			// gives it as TMPDIR: the Mac's)
+			if (tempdir && !hasTmpdir && strncmp(environ[k], "TEMPDIR=", 8) == 0)
+				continue;
+			// (SDKROOT as Bazel sets it on a Mac, below, when this one is the Linux action's placeholder)
+			if (sdkroot && strncmp(environ[k], "SDKROOT=", 8) == 0 && strcmp(environ[k] + 8, SDKROOT_TOKEN) == 0)
+				continue;
 			cenv[cenvc++] = to_macos(environ[k], linuxDeveloper, relativeDeveloper, cwd, macCwd);
 		}
+		if (tempdir && !hasTmpdir)
+		{
+			char* t = malloc(strlen(tempdir) + 8);
+			sprintf(t, "TMPDIR=%s", tempdir);
+			cenv[cenvc++] = to_macos(t, linuxDeveloper, relativeDeveloper, cwd, macCwd);
+		}
 		cenv[cenvc++] = "PATH=" MACOS_DEVELOPER "/Toolchains/XcodeDefault.xctoolchain/usr/bin:" MACOS_DEVELOPER "/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin";
-		// (DEVELOPER_DIR at least: if the action set one, its rewrite came first and stands)
-		int hasDeveloperDir = 0;
-		for (int k = 0; k < cenvc; k++)
-			if (strncmp(cenv[k], "DEVELOPER_DIR=", 14) == 0)
-				hasDeveloperDir = 1;
-		if (!hasDeveloperDir)
+		// (as Bazel's spawn runner on a Mac: SDKROOT for an action that names its SDK; DEVELOPER_DIR for every one, where
+		// a Mac's sets it for the Apple actions (those saying XCODE_VERSION_OVERRIDE) and xcrun finds the same Xcode for
+		// the others. A value the action set itself was rewritten above and stands.)
+		cenv[cenvc] = NULL;
+		if (!env_value(cenv, "DEVELOPER_DIR"))
 			cenv[cenvc++] = "DEVELOPER_DIR=" MACOS_DEVELOPER;
+		if (sdkroot && !env_value(cenv, "SDKROOT"))
+		{
+			char* t = malloc(strlen(sdkroot) + 9);
+			sprintf(t, "SDKROOT=%s", sdkroot);
+			cenv[cenvc++] = t;
+		}
 	}
 	else
 	{
