@@ -9,7 +9,8 @@
 //   a forwarder (a link to ajrun; rules_applejuice's toolchains are made of them), one of:
 //     <...>/Contents/Developer/<path>     Xcode's own <path> in macOS (/Applications/Xcode.app/Contents/Developer/<path>)
 //     <...>/applejuice-root/<path>        macOS's own /<path> (/usr/bin/xcrun, /usr/bin/codesign, ...)
-//     <...>/<name>, beside <name>.macho   that Mach-O program (built by the build: apple_support's wrapped_clang, say)
+//     <...>/<name>, with <name>.macho/<name> beside it   that Mach-O program, by its own name (built by the build:
+//                                         apple_support's wrapped_clang, say)
 //   with this process's whole environment and arguments, as a Mac's Bazel would give them: the forwarders' Contents/Developer
 //   (absolute, or relative to the working directory) becomes macOS Xcode's; the working directory's absolute path the
 //   same directory as macOS sees it (below /Volumes/SystemRoot); and what Bazel's spawn runner does on a Mac is done
@@ -196,11 +197,13 @@ int main(int argc, char** argv)
 	char* self = called_as(argv[0], cwd);
 	char* segment = self ? strstr(self, DEVELOPER_SEGMENT) : NULL;
 	char* rootSegment = self ? strstr(self, ROOT_SEGMENT) : NULL;
-	char macho[PATH_MAX + 16];
+	char macho[2 * PATH_MAX + 16];
 	int isMacho = 0;
 	if (self && !segment && !rootSegment)
 	{
-		snprintf(macho, sizeof(macho), "%s.macho", self);
+		// (<name>.macho/<name>: the program keeps its own name, which some read: wrapped_clang_pp is clang++)
+		const char* name = strrchr(self, '/');
+		snprintf(macho, sizeof(macho), "%s.macho/%s", self, name ? name + 1 : self);
 		isMacho = access(macho, F_OK) == 0;
 	}
 	char** cargv;
