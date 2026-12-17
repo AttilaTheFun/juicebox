@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import RootKit
+import CHost
 
 @Test func pbkdf2MatchesItsTestVector() {
     // PBKDF2-HMAC-SHA512, "password", "salt", 1 iteration, 64 bytes (the widely published vector)
@@ -49,3 +50,40 @@ import Testing
     try DisabledJobs(json: json).apply(to: prefix, remove: true)
     #expect(!FileManager.default.fileExists(atPath: prefix + "/Library/LaunchDaemons/dev.juicebox.bootout.plist"))
 }
+
+@Test func writesNestedPropertyLists() throws {
+    let plist: [String: Any] = ["Label": "x", "ProgramArguments": ["/bin/sh", "-c"], "RunAtLoad": true, "N": 3,
+                                "Nested": ["a": [1, 2], "b": Data([1, 2])]]
+    let data = try plistData(plist, format: .xml)
+    let back = try #require(try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+    #expect(back["ProgramArguments"] as? [String] == ["/bin/sh", "-c"])
+    #expect(back["RunAtLoad"] as? Bool == true)
+    #expect(back["N"] as? Int == 3)
+    // read back and written again: an integer stays an integer
+    let again = try #require(try PropertyListSerialization.propertyList(from: plistData(back, format: .binary), format: nil) as? [String: Any])
+    #expect(again["N"] as? Int == 3)
+}
+
+#if os(Linux)
+@Test func downWithAStalePidFileKillsNothing() throws {
+    let state = FileManager.default.temporaryDirectory.appendingPathComponent("boot-\(UUID().uuidString)").path
+    defer { try? FileManager.default.removeItem(atPath: state) }
+    try FileManager.default.createDirectory(atPath: state, withIntermediateDirectories: true)
+    // an unrelated process, leader of a session of its own, as a reused pid could be
+    let argv: [UnsafeMutablePointer<CChar>?] = [strdup("/bin/sleep"), strdup("30"), nil]
+    let envp: [UnsafeMutablePointer<CChar>?] = [strdup("PATH=/bin"), nil]
+    defer { for p in argv + envp { free(p) } }
+    let pid = chost_spawn_session("/bin/sleep", argv, envp, state + "/sleep.log")
+    // (stop here if it didn't start: the cleanup's kill must never be given -1, which is every process one may signal)
+    try #require(pid > 0, "spawn failed: errno \(errno)")
+    defer { if pid > 0 { kill(pid, SIGKILL); var status: Int32 = 0; waitpid(pid, &status, 0) } }
+    try "\(pid)\n".write(toFile: state + "/boot.pid", atomically: true, encoding: .utf8)
+    // and the pid file naming the test's own process: never its session either
+    let boot = Boot(root: state + "/root", launcher: "/nonexistent/darling", state: state)
+    try boot.down()
+    #expect(kill(pid, 0) == 0, "the unrelated process was killed")
+    try "\(getpid())\n".write(toFile: state + "/boot.pid", atomically: true, encoding: .utf8)
+    try boot.down()
+    #expect(kill(getpid(), 0) == 0)
+}
+#endif

@@ -20,14 +20,16 @@ public struct DisabledJobs {
         }
     }
 
-    public func apply(to prefix: String, remove: Bool = false) throws {
+    /// `over`: the root a rootless prefix overlays, whose override lists the prefix's start from (a list of the prefix
+    /// hides the root's whole).
+    public func apply(to prefix: String, over root: String? = nil, remove: Bool = false) throws {
         let jobs = lists.jobs + lists.bootout
         let directory = prefix + "/private/var/db/com.apple.xpc.launchd"
         try FileOps.makeDirectories(directory)
         for domain in Set((jobs + lists.fixed).map { $0[0] }).sorted() {
             let name = domain == "system" ? "disabled.plist" : "disabled.\(domain.split(separator: "/")[1]).plist"
             let path = directory + "/" + name
-            let overrides = try readPlist(path) ?? [:]
+            let overrides = try readPlist(path) ?? root.flatMap { try? readPlist($0 + "/private/var/db/com.apple.xpc.launchd/" + name) } ?? [:]
             var wanted = overrides
             for job in lists.fixed where job[0] == domain { wanted[job[1]] = nil }
             for job in jobs where job[0] == domain { wanted[job[1]] = remove ? nil : true }
@@ -70,7 +72,7 @@ public struct DisabledJobs {
     }
 
     private func writePlist(_ plist: [String: Any], to path: String) throws {
-        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        let data = try plistData(plist, format: .xml)
         try FileOps.makeDirectories((path as NSString).deletingLastPathComponent)
         guard FileManager.default.createFile(atPath: path, contents: data) else { throw RootError.failed("cannot write \(path)") }
     }

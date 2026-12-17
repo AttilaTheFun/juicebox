@@ -37,8 +37,10 @@ let package = Package(
         // the dyld cache baked for applehost (C; make-root.sh builds it too)
         .executableTarget(name: "dscbake"),
         // a container's root made from Apple's restore image, as make-root.sh makes one
-        .target(name: "RootKit", dependencies: ["ApfsKit", .product(name: "Crypto", package: "swift-crypto")]),
-        .testTarget(name: "RootKitTests", dependencies: ["RootKit"]),
+        // what the boot asks of Linux that Swift reaches awkwardly (cpu_set_t, posix_spawn's flags)
+        .target(name: "CHost"),
+        .target(name: "RootKit", dependencies: ["ApfsKit", "CHost", .product(name: "Crypto", package: "swift-crypto")]),
+        .testTarget(name: "RootKitTests", dependencies: ["RootKit", "CHost"]),
         .executableTarget(name: "applejuice", dependencies: ["RootKit"]),
     ]
 )

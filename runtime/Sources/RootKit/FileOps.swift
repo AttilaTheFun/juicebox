@@ -128,3 +128,59 @@ enum FileOps {
         }
     }
 }
+
+/// A property list's bytes, in Apple's XML format, written here rather than by PropertyListSerialization: on Linux a
+/// release build linked with --static-swift-stdlib couldn't write any nested collection ("property lists cannot contain
+/// objects of type 'Not A Type'", measured 2026-12-17). macOS reads XML property lists wherever it reads binary ones.
+/// Keys sorted, so the same values always give the same bytes. (`format` is kept for the callers; it is always XML.)
+func plistData(_ plist: Any, format: PropertyListSerialization.PropertyListFormat = .xml) throws -> Data {
+    var out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        + "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+        + "<plist version=\"1.0\">\n"
+    try plistElement(plist, indent: "", into: &out)
+    out += "</plist>\n"
+    return Data(out.utf8)
+}
+
+private func plistElement(_ value: Any, indent: String, into out: inout String) throws {
+    func escaped(_ s: String) -> String {
+        s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
+    }
+    switch value {
+    // (an NSNumber, as a property list read back has its numbers, says by its type code what it is: "c" a boolean,
+    // "f" or "d" a real, anything else an integer)
+    case let v as NSNumber where !(value is Int) && !(value is Double):
+        switch String(cString: v.objCType) {
+        case "c", "B": out += indent + (v.boolValue ? "<true/>" : "<false/>") + "\n"
+        case "f", "d": out += indent + "<real>\(v.doubleValue)</real>\n"
+        default: out += indent + "<integer>\(v.int64Value)</integer>\n"
+        }
+    case let v as Bool:
+        out += indent + (v ? "<true/>" : "<false/>") + "\n"
+    case let v as Int:
+        out += indent + "<integer>\(v)</integer>\n"
+    case let v as Double:
+        out += indent + "<real>\(v)</real>\n"
+    case let v as String:
+        out += indent + "<string>\(escaped(v))</string>\n"
+    case let v as Data:
+        out += indent + "<data>\(v.base64EncodedString())</data>\n"
+    case let v as Date:
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        out += indent + "<date>\(f.string(from: v))</date>\n"
+    case let v as [String: Any]:
+        out += indent + "<dict>\n"
+        for key in v.keys.sorted() {
+            out += indent + "\t<key>\(escaped(key))</key>\n"
+            try plistElement(v[key]!, indent: indent + "\t", into: &out)
+        }
+        out += indent + "</dict>\n"
+    case let v as [Any]:
+        out += indent + "<array>\n"
+        for element in v { try plistElement(element, indent: indent + "\t", into: &out) }
+        out += indent + "</array>\n"
+    default:
+        throw RootError.failed("a property list value of type \(type(of: value))")
+    }
+}
