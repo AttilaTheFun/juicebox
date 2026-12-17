@@ -13,6 +13,8 @@ import RootKit
 //       Xcode's license accepted in a root, as `xcodebuild -license accept` does: only ever because the user asked
 //   applejuice make-root --dmgs <fs.dmg> <sys.dmg> <app.dmg> <work directory>
 //       the same from the restore image's three DMGs, already out of it and decrypted
+//   applejuice forwarders <Xcode's Contents/Developer> <out> <ajrun>
+//       an Xcode-shaped directory of forwarders: each executable a link to ajrun, which runs Xcode's own in macOS
 //   applejuice tree-digest <directory>
 //       the tree's digest (paths, types, modes, contents, link targets; not times or owners) and its entry count
 //   applejuice disabled-jobs <prefix> <disabled-jobs.json> [--remove]
@@ -28,6 +30,7 @@ func usage() -> Never {
                applejuice make-user <root> <name> <password> [--uid N] [--admin] [--autologin] [--sudo-nopasswd]
                applejuice xcode-first-launch|accept-xcode-license <root> [--xcode <path>]
                applejuice make-root --dmgs <fs.dmg> <sys.dmg> <app.dmg> <work directory>
+               applejuice forwarders <Xcode's Contents/Developer> <out> <ajrun>
                applejuice tree-digest <directory>
                applejuice disabled-jobs <prefix> <disabled-jobs.json> [--remove]
                applejuice up|down <root> --launcher <darling> --state <dir> [--mode root|rootless|nonroot] [--prefix <dir>] [--jobs <json>] [--mtlvk <path>] [--init <program>] [--at-boot <script>] [--ajd <ajd.c>] [--wait S]
@@ -97,6 +100,11 @@ do {
             try XcodeLicense.accept(in: arguments[0], xcode: xcode)
             print("Xcode's license accepted in \(arguments[0]), as you asked")
         }
+    case "forwarders":
+        // forwarders <Xcode's Contents/Developer> <out> <ajrun>: an Xcode-shaped directory of links to ajrun
+        guard arguments.count == 3 else { usage() }
+        let made = try Forwarders.make(developer: arguments[0], into: arguments[1], ajrun: arguments[2])
+        print("\(made) forwarders in \(arguments[1])/Contents/Developer")
     case "tree-digest":
         guard arguments.count == 1 else { usage() }
         let (digest, entries) = try TreeDigest.of(arguments[0])
