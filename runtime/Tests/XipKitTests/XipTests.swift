@@ -124,3 +124,14 @@ private func xip(cpio: [UInt8], chunk: Int) -> [UInt8] {
     try Data(xip(cpio: cpio, chunk: 4096)).write(to: URL(fileURLWithPath: dir + "/x.xip"))
     #expect(throws: XipError.unsafePath("./out/evil")) { try unxip(dir + "/x.xip", into: dir + "/out") }
 }
+
+@Test func refusesADirectoryOverASymbolicLink() throws {
+    var cpio = entry("./d", mode: 0o120755, ino: 1, data: Array("/tmp".utf8))
+    cpio += entry("./d", mode: 0o040700, ino: 2)
+    cpio += entry("TRAILER!!!", mode: 0, ino: 0)
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("unxip-\(UUID().uuidString)").path
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    try Data(xip(cpio: cpio, chunk: 4096)).write(to: URL(fileURLWithPath: dir + "/x.xip"))
+    #expect(throws: XipError.unsafePath("./d")) { try unxip(dir + "/x.xip", into: dir + "/out") }
+}

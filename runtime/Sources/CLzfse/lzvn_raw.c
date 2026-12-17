@@ -1,4 +1,4 @@
-// rules_applejuice (not part of Apple's LZFSE): raw LZVN through the reference decoder's lzvn_decode.
+// juicebox (not part of Apple's LZFSE): raw LZVN through the reference decoder's lzvn_decode.
 #include "lzvn_raw.h"
 #include <string.h>
 #include "lzvn_decode_base.h"

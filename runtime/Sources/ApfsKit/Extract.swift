@@ -45,7 +45,13 @@ public final class Extractor {
             let child = path + "/" + entry.name
             switch inode.mode & 0o170000 {
             case 0o040000:
-                if mkdir(child, 0o700) != 0 && errno != EEXIST { throw ApfsError.system("mkdir \(child)", errno) }
+                if mkdir(child, 0o700) != 0 {
+                    // (only a directory of this walk's may be there: never one through a symbolic link already written)
+                    var st = stat()
+                    guard errno == EEXIST, lstat(child, &st) == 0, st.st_mode & S_IFMT == S_IFDIR else {
+                        throw ApfsError.format("a directory where something else was written: \(child)")
+                    }
+                }
                 report.directories += 1
                 try directory(entry.id, path: child)
                 try finish(child, inode, symlink: false)
@@ -75,7 +81,7 @@ public final class Extractor {
     }
 
     private func file(_ id: UInt64, _ inode: Inode, path: String) throws {
-        let fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
+        let fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw ApfsError.system("open \(path)", errno) }
         defer { close(fd) }
         let xattrs = volume.xattrs[id] ?? [:]
