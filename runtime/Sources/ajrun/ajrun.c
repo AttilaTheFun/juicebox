@@ -125,27 +125,68 @@ static int linux_only(const char* p)
 	return access(path, F_OK) == 0;
 }
 
+// Where this process's /tmp really is, as a path from the machine's root: /tmp, unless /tmp is a bind mount of a
+// directory (Bazel's sandbox gives each action its own, <sandbox>/_hermetic_tmp), which macOS sees at that path. From
+// /proc/self/mountinfo: /tmp's entry (the last) names its directory within its filesystem, mounted whole at another
+// entry's mount point.
+static const char* real_tmp(void)
+{
+	static char real[PATH_MAX];
+	if (real[0])
+		return real;
+	strcpy(real, "/tmp");
+	FILE* f = fopen("/proc/self/mountinfo", "r");
+	if (!f)
+		return real;
+	char line[4 * PATH_MAX], device[64] = "", root[PATH_MAX] = "", wholeAt[PATH_MAX] = "";
+	char d[64], r[PATH_MAX], m[PATH_MAX];
+	while (fgets(line, sizeof(line), f))
+		if (sscanf(line, "%*s %*s %63s %4095s %4095s", d, r, m) == 3 && strcmp(m, "/tmp") == 0)
+		{
+			strcpy(device, d);
+			strcpy(root, r);
+		}
+	if (device[0] && strcmp(root, "/") != 0)
+	{
+		rewind(f);
+		while (fgets(line, sizeof(line), f))
+			if (sscanf(line, "%*s %*s %63s %4095s %4095s", d, r, m) == 3 && strcmp(d, device) == 0 && strcmp(r, "/") == 0)
+				strcpy(wholeAt, m);
+		if (wholeAt[0])
+			snprintf(real, sizeof(real), "%s%s", strcmp(wholeAt, "/") == 0 ? "" : wholeAt, root);
+	}
+	fclose(f);
+	return real;
+}
+
 // `s` with each Linux-only absolute path (see linux_only) where a value starts given as macOS sees it: below
-// /Volumes/SystemRoot
+// /Volumes/SystemRoot (and /tmp's where it really is: real_tmp)
 static char* system_root_paths(const char* s)
 {
 	size_t extra = 0;
 	for (const char* p = s; *p; p++)
 		if ((p == s || p[-1] == '=' || p[-1] == ':' || p[-1] == ',') && linux_only(p))
-			extra += strlen(SYSTEM_ROOT);
+			extra += strlen(SYSTEM_ROOT) + strlen(real_tmp());
 	if (!extra)
 		return (char*) s;
 	char* out = malloc(strlen(s) + extra + 1);
 	if (!out) { perror("ajrun"); exit(2); }
 	char* o = out;
-	for (const char* p = s; *p; p++)
+	for (const char* p = s; *p;)
 	{
 		if ((p == s || p[-1] == '=' || p[-1] == ':' || p[-1] == ',') && linux_only(p))
 		{
 			memcpy(o, SYSTEM_ROOT, strlen(SYSTEM_ROOT));
 			o += strlen(SYSTEM_ROOT);
+			if (strncmp(p, "/tmp/", 5) == 0)
+			{
+				const char* t = real_tmp();
+				memcpy(o, t, strlen(t));
+				o += strlen(t);
+				p += 4;
+			}
 		}
-		*o++ = *p;
+		*o++ = *p++;
 	}
 	*o = 0;
 	return out;
