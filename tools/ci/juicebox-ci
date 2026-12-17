@@ -119,7 +119,11 @@ run() {
 down() {
 	[ -f "$PIDFILE" ] && kill "$(cat "$PIDFILE")" 2>/dev/null
 	# (the boot's processes outlive boot.sh's own end: its server, then every Apple process)
-	for p in $(ps -eo pid,args | awk '/juicebox\/boo[t]\.sh/ {print $1}'); do kill -9 "$p" 2>/dev/null; done
+	# (its children first: boot.sh waits out the boot in a `sleep`, which outlived a boot.sh killed alone, an orphan)
+	for p in $(ps -eo pid,args | awk '/juicebox\/boo[t]\.sh/ {print $1}'); do
+		for c in $(ps -o pid= --ppid "$p"); do kill -9 "$c" 2>/dev/null; done
+		kill -9 "$p" 2>/dev/null
+	done
 	P=$(pgrep -x darlingserver | tr '\n' ' '); [ -n "$P" ] && kill -9 $P 2>/dev/null
 	for i in 1 2 3 4 5; do P=$(pgrep -x mldr | tr '\n' ' '); [ -n "$P" ] || break; kill -9 $P 2>/dev/null; sleep 1; done
 	# (and the boot's GPU host, which boot.sh started and only a next boot would stop: a CI job's runner found it still
