@@ -125,6 +125,9 @@ int main(int argc, char** argv)
 		return 1;
 	}
 	chmod(a.sun_path, 0600); // (its owner only: ajd's user, the boot's)
+	// the commands' umask: a Mac's (022), never the 077 above, which would leave every file a build writes its owner's
+	// alone (and an app's files' modes go into its .ipa)
+	umask(022);
 	fprintf(stderr, "ajd: listening on %s\n", a.sun_path);
 	for (;;)
 	{
