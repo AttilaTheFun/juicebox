@@ -444,7 +444,10 @@ int main(int argc, char** argv)
 		int hasTmpdir = env_value(environ, "TMPDIR") != NULL;
 		for (int k = 0; k < n; k++)
 		{
-			if (strncmp(environ[k], "PATH=", 5) == 0 || strncmp(environ[k], "APPLEJUICE_SOCKET=", 18) == 0)
+			// (PATH is macOS's, below; TOOLCHAIN_PATH only rules_swift's Linux-built worker reads, where a Mac's asks
+			// xcrun: a Mac's actions have neither ours)
+			if (strncmp(environ[k], "PATH=", 5) == 0 || strncmp(environ[k], "APPLEJUICE_SOCKET=", 18) == 0 ||
+				strncmp(environ[k], "TOOLCHAIN_PATH=", 15) == 0)
 				continue;
 			// (rules_swift's worker, built for Linux, gives a macro expansion directory as TEMPDIR, where on a Mac it
 			// gives it as TMPDIR: the Mac's)
