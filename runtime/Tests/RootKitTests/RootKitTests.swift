@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import RootKit
+import CHost
 
 @Test func pbkdf2MatchesItsTestVector() {
     // PBKDF2-HMAC-SHA512, "password", "salt", 1 iteration, 64 bytes (the widely published vector)
@@ -62,3 +63,26 @@ import Testing
     let again = try #require(try PropertyListSerialization.propertyList(from: plistData(back, format: .binary), format: nil) as? [String: Any])
     #expect(again["N"] as? Int == 3)
 }
+
+#if os(Linux)
+@Test func downWithAStalePidFileKillsNothing() throws {
+    let state = FileManager.default.temporaryDirectory.appendingPathComponent("boot-\(UUID().uuidString)").path
+    defer { try? FileManager.default.removeItem(atPath: state) }
+    try FileManager.default.createDirectory(atPath: state, withIntermediateDirectories: true)
+    // an unrelated process, leader of a session of its own, as a reused pid could be
+    let argv: [UnsafeMutablePointer<CChar>?] = [strdup("/bin/sleep"), strdup("30"), nil]
+    let envp: [UnsafeMutablePointer<CChar>?] = [strdup("PATH=/bin"), nil]
+    defer { for p in argv + envp { free(p) } }
+    let pid = chost_spawn_session("/bin/sleep", argv, envp, state + "/sleep.log")
+    #expect(pid > 0)
+    defer { kill(pid, SIGKILL); var status: Int32 = 0; waitpid(pid, &status, 0) }
+    try "\(pid)\n".write(toFile: state + "/boot.pid", atomically: true, encoding: .utf8)
+    // and the pid file naming the test's own process: never its session either
+    let boot = Boot(root: state + "/root", launcher: "/nonexistent/darling", state: state)
+    try boot.down()
+    #expect(kill(pid, 0) == 0, "the unrelated process was killed")
+    try "\(getpid())\n".write(toFile: state + "/boot.pid", atomically: true, encoding: .utf8)
+    try boot.down()
+    #expect(kill(getpid(), 0) == 0)
+}
+#endif

@@ -85,6 +85,33 @@ How a process is put together (`applehost.c` has the long version):
 | `make-user.py` | a local user written into such a root (`make-user.py <root> tester tester --admin --autologin --sudo-nopasswd`), logged in at boot where asked, its sudo asking nothing where asked (as a Nimbus Mac VM's runner's) |
 | `run-init.sh`, `boot.sh` | a container on that root: a script, or Apple's launchd, as its first process |
 
+## As an unprivileged user in a container (runtime/)
+
+`runtime/` (Swift; `swift build -c release --static-swift-stdlib` gives programs that need only glibc, libstdc++ and
+zlib) makes a root from Apple's own files and boots it without root, setuid, FUSE, bash or python3. rules_applejuice
+runs it; it runs by hand too:
+
+```sh
+applejuice make-root <your macOS restore image>.ipsw <work>       # <work>/root: macOS's root (about 90 s)
+unxip <your Xcode>.xip <work>/root/Applications                   # Xcode in it (about 60 s)
+applejuice make-user <work>/root tester tester --admin
+applejuice up <work>/root --prefix <volume>/prefix --launcher <darling> --state <dir> --jobs tools/harness/disabled-jobs.json
+applejuice down <work>/root --prefix <volume>/prefix --launcher <darling> --state <dir>
+```
+
+**Requirements in a container.** Apple's launchd runs only as process 1, which takes a PID namespace: `up`'s default
+(rootless) mode makes one in a user namespace of its own. Docker's default profile allows neither, so a Docker
+container needs two flags, plus a volume for the prefix (it and `<prefix>.workdir` beside it must share a filesystem
+that isn't overlayfs), and an init that reaps:
+
+```sh
+docker run --init --security-opt seccomp=unconfined --security-opt systempaths=unconfined -v <volume>:<volume> ...
+```
+
+In a stock container (no flags), `up --mode nonroot` runs single programs of the root (Xcode's swiftc and actool
+among them), not launchd. The root and Xcode are the user's own files: nothing of Apple's is in this repository or
+its releases.
+
 ## The prebuilt image
 
 Nimbus keeps a prepared container as the image `juicebox`: this repository at a tag, built, with Apple's root,
