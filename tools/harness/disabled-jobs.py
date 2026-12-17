@@ -9,28 +9,15 @@
 # boot, by a LaunchDaemon of the prefix's (dev.juicebox.bootout, in <prefix>/Library/LaunchDaemons), the system's at
 # once and a gui domain's once it is there; what it did is in /tmp/juicebox-bootout.out of the lease.
 #   disabled-jobs.py <prefix> [--remove]       (boot.sh runs it at every boot)
-import os, plistlib, sys
+import json, os, plistlib, sys
 
-# (domain, label, symptom: what it does in the container, measured on local/juicebox:2, 2026-12-09): jobs the override
-# keeps off. (geod is an XPC service, which no job of its own starts: docs/tracing.md.)
-JOBS = [
-    ("gui/501", "com.apple.privatecloudcomputed", "privatecloudcomputed: SIGTRAP soon after it starts, again and again"),
-]
-
-# (domain, label, symptom): jobs launchd starts though disabled, booted out at boot as well
-BOOTOUT = [
-    ("system", "com.apple.mobileactivationd",
-     "mobileactivationd: SIGTRAP after \"libMobileGestalt: invalid product id '(null)'\" and \"cannot find io registry "
-     "entry for IOPMUPrimary\", again every 10 s (booted out at once: measured, no loop after it)"),
-]
-JOBS = JOBS + BOOTOUT
-
-# (domain, label, what fixed it): jobs this list kept off once, whose fault is fixed; their overrides are taken out
-FIXED = [
-    ("system", "com.apple.security.cryptexd",
-     "libimage4's panic: the device tree's /chosen, /defaults and the manifest's properties (iokitd), and "
-     "FSIOC_GET_GRAFT_INFO (applehost)"),
-]
+# The lists are in disabled-jobs.json beside this (runtime/'s `applejuice disabled-jobs` reads the same file): jobs the
+# override keeps off, jobs also booted out at boot, and jobs whose fault is fixed, each [domain, label, why].
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "disabled-jobs.json")) as f:
+    _lists = json.load(f)
+BOOTOUT = [tuple(j) for j in _lists["bootout"]]
+JOBS = [tuple(j) for j in _lists["jobs"]] + BOOTOUT
+FIXED = [tuple(j) for j in _lists["fixed"]]
 
 prefix = sys.argv[1]
 remove = "--remove" in sys.argv[2:]

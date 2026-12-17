@@ -25,3 +25,27 @@ import Testing
     #expect(kc.count == 12 && kc.first == UInt8(ascii: "t") ^ 0x7d)
     #expect(try String(contentsOfFile: root + "/private/etc/sudoers.d/tester", encoding: .utf8) == "tester ALL=(ALL) NOPASSWD: ALL\n")
 }
+
+@Test func disablesTheJobsAsThePythonScriptDoes() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("jobs-\(UUID().uuidString)").path
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let json = dir + "/jobs.json"
+    try Data("""
+        {"jobs": [["gui/501", "com.example.a", "x"]], "bootout": [["system", "com.example.b", "y"]],
+         "fixed": [["system", "com.example.c", "z"]]}
+        """.utf8).write(to: URL(fileURLWithPath: json))
+    let prefix = dir + "/prefix"
+    let launchd = prefix + "/private/var/db/com.apple.xpc.launchd"
+    try FileManager.default.createDirectory(atPath: launchd, withIntermediateDirectories: true)
+    try PropertyListSerialization.data(fromPropertyList: ["com.example.c": true, "com.example.keep": true], format: .xml, options: 0)
+        .write(to: URL(fileURLWithPath: launchd + "/disabled.plist"))
+    try DisabledJobs(json: json).apply(to: prefix)
+    let system = try PropertyListSerialization.propertyList(from: Data(contentsOf: URL(fileURLWithPath: launchd + "/disabled.plist")), format: nil) as? [String: Bool]
+    #expect(system == ["com.example.b": true, "com.example.keep": true])
+    let gui = try PropertyListSerialization.propertyList(from: Data(contentsOf: URL(fileURLWithPath: launchd + "/disabled.501.plist")), format: nil) as? [String: Bool]
+    #expect(gui == ["com.example.a": true])
+    #expect(try String(contentsOfFile: prefix + "/private/var/db/juicebox-bootout.sh", encoding: .utf8).contains("bootout system/com.example.b"))
+    try DisabledJobs(json: json).apply(to: prefix, remove: true)
+    #expect(!FileManager.default.fileExists(atPath: prefix + "/Library/LaunchDaemons/dev.juicebox.bootout.plist"))
+}

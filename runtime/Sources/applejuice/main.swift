@@ -7,10 +7,13 @@ import RootKit
 //       installed tree as macOS sees it below /Volumes/SystemRoot (default /usr/local/libexec/darling).
 //   applejuice make-user <root> <name> <password> [--uid N] [--admin] [--autologin] [--sudo-nopasswd]
 //       a local user in a root, as make-user.py makes one
+//   applejuice disabled-jobs <prefix> <disabled-jobs.json> [--remove]
+//       the jobs a boot keeps from starting, as tools/harness/disabled-jobs.py writes them
 func usage() -> Never {
     FileHandle.standardError.write(Data("""
         usage: applejuice make-root <restore image> <work directory> [--ipsw <tool>] [--dscbake <tool>] [--darling <path>] [--device <id>]
                applejuice make-user <root> <name> <password> [--uid N] [--admin] [--autologin] [--sudo-nopasswd]
+               applejuice disabled-jobs <prefix> <disabled-jobs.json> [--remove]
 
         """.utf8))
     exit(64)
@@ -59,6 +62,11 @@ do {
         user.sudoWithoutPassword = sudo
         try user.make(in: arguments[0])
         print("user \(user.name) (\(uid)) in \(arguments[0])")
+    case "disabled-jobs":
+        let remove = arguments.contains("--remove")
+        arguments.removeAll { $0 == "--remove" }
+        guard arguments.count == 2 else { usage() }
+        try DisabledJobs(json: arguments[1]).apply(to: arguments[0], remove: remove)
     default:
         usage()
     }
