@@ -37,6 +37,11 @@ public struct Boot {
     public var initProgram = "/sbin/launchd"
     /// a script run as root at boot, by the root's own boot job (dev.agent-sim.run), before readiness is marked
     public var atBoot: String?
+    /// runtime/launcher/ajd.c: with it, the boot compiles ajd (Xcode's clang, once: kept in the prefix) and starts it
+    /// (launchctl submit) on `socket`, and the boot is up once ajd listens there
+    public var ajdSource: String?
+    /// ajd's socket, as Linux sees it (ajrun connects there; macOS sees it below /Volumes/SystemRoot)
+    public var socket: String { state + "/aj.sock" }
     public var log: (String) -> Void = { print($0) }
 
     public init(root: String, prefix: String? = nil, launcher: String, state: String) {
@@ -97,7 +102,14 @@ public struct Boot {
             }
             usleep(200_000)
         }
-        log("up after \(Int(Date().timeIntervalSince(start))) s")
+        if ajdSource != nil {
+            // (the launcher listening: what rules_applejuice's actions need)
+            while !FileManager.default.fileExists(atPath: socket) {
+                guard Date().timeIntervalSince(start) < wait else { throw RootError.failed("ajd isn't listening at \(socket) after \(Int(wait)) s") }
+                usleep(100_000)
+            }
+        }
+        log("up after \(Int(Date().timeIntervalSince(start))) s\(ajdSource != nil ? ", ajd at \(socket)" : "")")
     }
 
     /// Everything of the boot ended: the sessions of the launcher and of the prefix's darlingserver (whose children,
@@ -126,7 +138,7 @@ public struct Boot {
            let mtlvk, Self.arguments(of: pid).first == mtlvk {
             kill(pid, SIGTERM)
         }
-        for file in [pidFile, readyFile, state + "/mtlvk.pid"] { unlink(file) }
+        for file in [pidFile, readyFile, socket, state + "/mtlvk.pid"] { unlink(file) }
     }
 
     /// Whether `pid` is this boot's launcher: `<launcher> shell true`, with DPREFIX the prefix in its environment.
@@ -166,6 +178,25 @@ public struct Boot {
         // the readiness mark: the root's script of one's own at boot (dev.agent-sim.run) writes it once launchd runs jobs
         var run = ""
         if let atBoot { run += try String(contentsOfFile: atBoot, encoding: .utf8) + "\n" }
+        if let ajdSource {
+            // the launcher: compiled once by Xcode's clang (again when its source changes), kept alive by launchd
+            let directory = "/private/var/db/applejuice"
+            try FileOps.makeDirectories(prefix + directory)
+            let source = try String(contentsOfFile: ajdSource, encoding: .utf8)
+            if (try? String(contentsOfFile: prefix + directory + "/ajd.c", encoding: .utf8)) != source {
+                try FileOps.writeText(source, to: prefix + directory + "/ajd.c", mode: 0o644)
+                unlink(prefix + directory + "/ajd")
+            }
+            unlink(socket)
+            run += """
+                if [ ! -x \(directory)/ajd ]; then
+                  DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer /usr/bin/xcrun clang -O2 -o \(directory)/ajd.new \(directory)/ajd.c && /bin/mv \(directory)/ajd.new \(directory)/ajd
+                fi
+                /bin/launchctl remove dev.applejuice.ajd 2> /dev/null
+                /bin/launchctl submit -l dev.applejuice.ajd -- \(directory)/ajd /Volumes/SystemRoot\(socket)
+
+                """
+        }
         try FileOps.writeText(run + "echo ready > /Volumes/SystemRoot\(readyFile)\n", to: prefix + "/private/var/db/agent-sim-run.sh", mode: 0o644)
 
         // the network as Linux has it, for configd (dev.agent-sim.network runs this at boot)

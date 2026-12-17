@@ -13,7 +13,7 @@ import RootKit
 //       Xcode's license accepted in a root, as `xcodebuild -license accept` does: only ever because the user asked
 //   applejuice disabled-jobs <prefix> <disabled-jobs.json> [--remove]
 //       the jobs a boot keeps from starting, as tools/harness/disabled-jobs.py writes them
-//   applejuice up <root> --launcher <darling> --state <dir> [--mode rootless|nonroot] [--prefix <dir>] [--jobs <json>] [--mtlvk <path>] [--init <program>] [--at-boot <script>] [--wait S]
+//   applejuice up <root> --launcher <darling> --state <dir> [--mode rootless|nonroot] [--prefix <dir>] [--jobs <json>] [--mtlvk <path>] [--init <program>] [--at-boot <script>] [--ajd <ajd.c>] [--wait S]
 //   applejuice down <root> --launcher <darling> --state <dir> [--prefix <dir>]
 //       macOS booted on a root (made by make-root) in one of Darling's unprivileged modes, as boot.sh boots it; or
 //       ended. rootless (default): the prefix (default <root>.prefix) over the root, launchd as process 1 of a PID
@@ -24,7 +24,7 @@ func usage() -> Never {
                applejuice make-user <root> <name> <password> [--uid N] [--admin] [--autologin] [--sudo-nopasswd]
                applejuice xcode-first-launch|accept-xcode-license <root> [--xcode <path>]
                applejuice disabled-jobs <prefix> <disabled-jobs.json> [--remove]
-               applejuice up|down <root> --launcher <darling> --state <dir> [--mode rootless|nonroot] [--prefix <dir>] [--jobs <json>] [--mtlvk <path>] [--init <program>] [--at-boot <script>] [--wait S]
+               applejuice up|down <root> --launcher <darling> --state <dir> [--mode rootless|nonroot] [--prefix <dir>] [--jobs <json>] [--mtlvk <path>] [--init <program>] [--at-boot <script>] [--ajd <ajd.c>] [--wait S]
 
         """.utf8))
     exit(64)
@@ -95,6 +95,7 @@ do {
         let mtlvk = option("--mtlvk", default: "")
         let initProgram = option("--init", default: "/sbin/launchd")
         let atBoot = option("--at-boot", default: "")
+        let ajd = option("--ajd", default: "")
         let wait = TimeInterval(option("--wait", default: "600")) ?? 600
         guard let mode = Boot.Mode(rawValue: option("--mode", default: "rootless")) else { usage() }
         let prefixOption = option("--prefix", default: "")
@@ -106,6 +107,7 @@ do {
         boot.mtlvk = mtlvk.isEmpty ? nil : mtlvk
         boot.initProgram = initProgram
         boot.atBoot = atBoot.isEmpty ? nil : atBoot
+        boot.ajdSource = ajd.isEmpty ? nil : ajd
         if command == "up" { try boot.up(wait: wait) } else { try boot.down() }
     default:
         usage()

@@ -16,6 +16,7 @@ let package = Package(
         .executable(name: "apfs-extract", targets: ["apfs-extract"]),
         .executable(name: "dscbake", targets: ["dscbake"]),
         .executable(name: "applejuice", targets: ["applejuice"]),
+        .executable(name: "ajrun", targets: ["ajrun"]),
     ],
     dependencies: [
         // HMAC-SHA512 for a user's password hash (make-user): CryptoKit's API on every platform
@@ -42,5 +43,8 @@ let package = Package(
         .target(name: "RootKit", dependencies: ["ApfsKit", "XipKit", "CHost", .product(name: "Crypto", package: "swift-crypto")]),
         .testTarget(name: "RootKitTests", dependencies: ["RootKit", "CHost"]),
         .executableTarget(name: "applejuice", dependencies: ["RootKit"]),
+        // an action's command run in macOS through ajd (launcher/ajd.c, compiled in macOS at boot): C, as it runs once a
+        // command and starts in a millisecond
+        .executableTarget(name: "ajrun"),
     ]
 )
