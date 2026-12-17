@@ -117,13 +117,17 @@ run() {
 }
 
 down() {
+	# Every process of the boot's two sessions first: boot.sh's own (up starts it with setsid, so its session is the
+	# pid file's; it waits out the boot in a `sleep`), and the one boot.sh starts for `darling shell` (setsid timeout).
+	# Killed one by one, boot.sh's `sleep` and that `timeout` outlived it as orphans a CI runner had to clean up.
+	local sessions s p
+	sessions="$(cat "$PIDFILE" 2>/dev/null) $(ps -eo pid=,args= | awk '$2 == "timeout" && $4 == "darling" && $5 == "shell" {print $1}')"
+	for s in $sessions; do
+		for p in $(ps -eo pid=,sid= | awk -v s="$s" '$2 == s {print $1}'); do kill -9 "$p" 2>/dev/null; done
+	done
 	[ -f "$PIDFILE" ] && kill "$(cat "$PIDFILE")" 2>/dev/null
 	# (the boot's processes outlive boot.sh's own end: its server, then every Apple process)
-	# (its children first: boot.sh waits out the boot in a `sleep`, which outlived a boot.sh killed alone, an orphan)
-	for p in $(ps -eo pid,args | awk '/juicebox\/boo[t]\.sh/ {print $1}'); do
-		for c in $(ps -o pid= --ppid "$p"); do kill -9 "$c" 2>/dev/null; done
-		kill -9 "$p" 2>/dev/null
-	done
+	for p in $(ps -eo pid,args | awk '/juicebox\/boo[t]\.sh/ {print $1}'); do kill -9 "$p" 2>/dev/null; done
 	P=$(pgrep -x darlingserver | tr '\n' ' '); [ -n "$P" ] && kill -9 $P 2>/dev/null
 	for i in 1 2 3 4 5; do P=$(pgrep -x mldr | tr '\n' ' '); [ -n "$P" ] || break; kill -9 $P 2>/dev/null; sleep 1; done
 	# (and the boot's GPU host, which boot.sh started and only a next boot would stop: a CI job's runner found it still
