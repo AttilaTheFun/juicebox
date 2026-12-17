@@ -73,7 +73,7 @@ How a process is put together (`applehost.c` has the long version):
 
 | File | What |
 |---|---|
-| `dscbake.c` | the dyld cache as files a Linux process maps as they are |
+| `runtime/Sources/dscbake/dscbake.c` | the dyld cache as files a Linux process maps as they are |
 | `applehost.c`, `build-applehost.sh` | the kernel side of an Apple process |
 | `build-darling.sh`, `install.sh` | Darling built from AttilaTheFun's forks at a pinned commit, with juicebox's changes to it as commits there (`docs/darling-forks.md`: which forks, and how to change Darling); mtlvk (`mtlvk/`) on AttilaTheFun/metal2vulkan; then applehost |
 | `mtlvk/` | the GPU's host: x86Sim's mtlvk (Metal's work on Vulkan through metal2vulkan), taken in on 2026-12-10 (`mtlvk/NOTICE`) |
