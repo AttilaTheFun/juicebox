@@ -35,6 +35,8 @@ public struct Boot {
     public var state: String
     /// the first process (launchd, or a script of the root's)
     public var initProgram = "/sbin/launchd"
+    /// a script run as root at boot, by the root's own boot job (dev.agent-sim.run), before readiness is marked
+    public var atBoot: String?
     public var log: (String) -> Void = { print($0) }
 
     public init(root: String, prefix: String? = nil, launcher: String, state: String) {
@@ -162,7 +164,9 @@ public struct Boot {
         }
 
         // the readiness mark: the root's script of one's own at boot (dev.agent-sim.run) writes it once launchd runs jobs
-        try FileOps.writeText("echo ready > /Volumes/SystemRoot\(readyFile)\n", to: prefix + "/private/var/db/agent-sim-run.sh", mode: 0o644)
+        var run = ""
+        if let atBoot { run += try String(contentsOfFile: atBoot, encoding: .utf8) + "\n" }
+        try FileOps.writeText(run + "echo ready > /Volumes/SystemRoot\(readyFile)\n", to: prefix + "/private/var/db/agent-sim-run.sh", mode: 0o644)
 
         // the network as Linux has it, for configd (dev.agent-sim.network runs this at boot)
         if let network = Network.current() {
