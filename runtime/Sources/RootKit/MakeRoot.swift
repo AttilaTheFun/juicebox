@@ -119,6 +119,7 @@ public struct MakeRoot {
     /// A raw APFS image's first volume written out (apfs-extract), compressed files decompressed.
     func extractVolume(_ image: String, into directory: String) throws {
         let start = Date()
+        try FileOps.makeDirectories((directory as NSString).deletingLastPathComponent)
         let volume = try Container(path: image).volume(0)
         let report = try Extractor(volume: volume, root: directory).run()
         log("\(volume.name): \(report.files) files, \(report.directories) directories, \(report.symlinks) symbolic links, \(report.hardLinks) hard links in \(Int(Date().timeIntervalSince(start))) s")
