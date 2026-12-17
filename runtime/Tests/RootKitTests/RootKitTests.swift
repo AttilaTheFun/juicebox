@@ -74,8 +74,9 @@ import CHost
     let envp: [UnsafeMutablePointer<CChar>?] = [strdup("PATH=/bin"), nil]
     defer { for p in argv + envp { free(p) } }
     let pid = chost_spawn_session("/bin/sleep", argv, envp, state + "/sleep.log")
-    #expect(pid > 0)
-    defer { kill(pid, SIGKILL); var status: Int32 = 0; waitpid(pid, &status, 0) }
+    // (stop here if it didn't start: the cleanup's kill must never be given -1, which is every process one may signal)
+    try #require(pid > 0, "spawn failed: errno \(errno)")
+    defer { if pid > 0 { kill(pid, SIGKILL); var status: Int32 = 0; waitpid(pid, &status, 0) } }
     try "\(pid)\n".write(toFile: state + "/boot.pid", atomically: true, encoding: .utf8)
     // and the pid file naming the test's own process: never its session either
     let boot = Boot(root: state + "/root", launcher: "/nonexistent/darling", state: state)
