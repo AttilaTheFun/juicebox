@@ -73,7 +73,7 @@ public enum RuntimeBundle {
         }
         // (the prefix as Darling now has it compiled in, for the boot: iokitd's job names Darling's tree by this same
         // string, which dyld takes as DYLD_ROOT_PATH only when it is the one darlingserver gives)
-        try FileOps.writeText(String(decoding: replacement, as: UTF8.self) + "\n", to: here + "/relocated-prefix", mode: 0o644)
+        try FileOps.writeText(String(decoding: replacement, as: UTF8.self) + "\n", to: String(decoding: replacement, as: UTF8.self) + "/relocated-prefix", mode: 0o644)
         var rewritten = 0
         let root = String(decoding: replacement, as: UTF8.self)
         for relative in manifest.files {
