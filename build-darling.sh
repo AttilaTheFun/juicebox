@@ -6,6 +6,7 @@
 # needed. Re-runnable: a checkout at another pin is moved to this one and built again (ninja builds what changed); one
 # at this pin, built, is left.
 #   build-darling.sh [darling checkout, default ~/darling-juicebox]
+# DARLING_PREFIX: where it is installed (default /usr/local; a runtime bundle's placeholder: docs/runtime-bundle.md)
 # Run as root on arm64 Linux (Ubuntu 24.04 or 26.04): a fresh machine gets its packages first. JOBS: parallel jobs.
 set -Eeuo pipefail
 DARLING_PIN=bff318db6bd1a4caed651a5ed38bccd15fc0d4c5   # AttilaTheFun/darling, branch juicebox-pins
@@ -52,7 +53,7 @@ NO_SWIFT_PATH=$(printf '%s\n' "$PATH" | tr ':' '\n' | while read -r p; do [ -x "
 	# (every time, so that a build directory made before a change of these takes it; the host tests of darlingserver
 	# and mldr do not build with juicebox's changes yet: docs/darling-forks.md)
 	cmake .. -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DTARGET_ARM64=ON \
-		-DDSERVER_TESTS=OFF -DMLDR_TESTS=OFF > /dev/null &&
+		-DDSERVER_TESTS=OFF -DMLDR_TESTS=OFF -DCMAKE_INSTALL_PREFIX="${DARLING_PREFIX:-/usr/local}" > /dev/null &&
 	# (twice: Ruby's bundles link against CFNetwork, which the build does not wait for; the second run finishes them)
 	{ ninja -j "$JOBS" -k 0 || ninja -j "$JOBS"; } && ninja install > /dev/null)
 
