@@ -84,6 +84,8 @@ public struct Boot {
         if let mtlvk, FileManager.default.isExecutableFile(atPath: mtlvk) {
             unlink(mtlvkSocket)
             var environment = ProcessInfo.processInfo.environment
+            // (what rules_applejuice builds must be a Mac's: mtlvk's like-a-mac lowering, which a desktop boot leaves off)
+            environment["MTLVK_LIKE_A_MAC"] = "1"
             // a runtime bundle's own lavapipe (share/vulkan/icd.d beside its bin/), and none of the host's layers
             let bundled = ((mtlvk as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent + "/share/vulkan/icd.d/lvp_icd.json"
             if FileManager.default.fileExists(atPath: bundled) {
