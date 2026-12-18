@@ -132,3 +132,19 @@ here (all interposed into actool's own processes, public API only):
 So the remaining 38,930 differing pixels (of 1,048,576, one half-precision step each) mostly come from rendering a
 different scene: the next step is why the helper doesn't take the Mac's path (its environment: preferences,
 AppKit/WindowServer state, the binary archive), not more rounding fixes.
+
+## 2026-12-18 (evening): blending into R8Unorm and RG8Unorm (juicebox#136)
+
+Measured with `r8blend.swift` (one/one, source over, one/one-minus-source-colour; from a half and from a float fragment
+output; 65,536 pixels each), fitted offline against its inputs. Every model below matches the Mac bit for bit:
+
+| Operation | Mac (VM) |
+|---|---|
+| Any blend into R8Unorm or RG8Unorm from a **float** output | in float: the destination `b/255`, the blend in f32, written as `round(v·255)` |
+| Into RG8Unorm from a **half** output | as BGRA8Unorm: in half, `RTE16( d·RTE16(Fd) + RTE16(s·Fs) )`, `d = RTE16(b/255)` |
+| Into R8Unorm from a **half** output, complementary factors (source over) | a lerp in half, rounded once: `RTE16( d + Fs·RTE16(s − d) )` |
+| Into R8Unorm from a **half** output, other factors (one/one, one/one-minus-source-colour) | as RG8Unorm |
+
+So a Mac blends in the precision of the fragment output, not of the attachment. lavapipe (mesa/lavapipe-like-metal.patch)
+now blends R8Unorm and RG8Unorm in float like the four-channel formats, in half only for an output metal2vulkan marks
+`RelaxedPrecision` (a Metal `half` output, with like-a-mac), and as the lerp above for one channel.
