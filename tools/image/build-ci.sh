@@ -16,6 +16,8 @@
 #   build-ci.sh packages        Rosetta's amd64 libraries, isomer's packages, gh, buildah, Pillow, Rust (for mtlvk), Mesa's build
 #   build-ci.sh juicebox [ref]  this repository at <ref> (default main) in /root/juicebox, built and installed
 #                               (install.sh: Darling at DARLING_PIN, mtlvk, applehost); juicebox-ci on PATH
+#   build-ci.sh mesa            juicebox's lavapipe (Mesa with mesa/lavapipe-like-metal.patch) at /opt/juicebox-mesa,
+#                               which boot.sh gives mtlvk (after packages and juicebox)
 #   build-ci.sh apple           Apple's root and the prefix, received as one tar stream on port 9000 from a juicebox
 #                               lease: there, `tar -C /root -cpf - --numeric-owner --xattrs --xattrs-include='*' --acls
 #                               macos2 .macos-prefix > /dev/tcp/<this lease's address>/9000`
@@ -103,6 +105,26 @@ juicebox() {
 		bash /root/juicebox/install.sh > /root/install.log 2>&1 || { tail -30 /root/install.log; exit 1; }
 	! grep -q "AssertionError" /root/install.log || { echo "install.sh reported errors: /root/install.log"; exit 1; }
 	ln -sfn /root/juicebox/tools/ci/juicebox-ci /usr/local/bin/juicebox-ci
+}
+
+mesa() {
+	# juicebox's lavapipe (mesa/README.md): Mesa 26.2.4 from /opt/src with mesa/lavapipe-like-metal.patch, at
+	# /opt/juicebox-mesa. Only mtlvk uses it (boot.sh points its Vulkan loader there); the system's Vulkan is left as it
+	# is for every other job. After `packages` (its build dependencies and source) and `juicebox` (the patch).
+	say "juicebox's lavapipe at /opt/juicebox-mesa"
+	echo "bce5f7fbebb934373b86c999a064d52fb5065878dc57f287f95346648ec832e9  /opt/src/mesa-26.2.4.tar.xz" | sha256sum -c -
+	local w=/root/mesa-build
+	rm -rf "$w" && mkdir -p "$w" && tar -C "$w" -xf /opt/src/mesa-26.2.4.tar.xz
+	(cd "$w/mesa-26.2.4" && patch -p1 -s < /root/juicebox/mesa/lavapipe-like-metal.patch &&
+		printf "[binaries]\nllvm-config = '/usr/lib/llvm-22/bin/llvm-config'\n" > native.ini &&
+		meson setup build --native-file native.ini -Dprefix=/opt/juicebox-mesa -Dbuildtype=release -Dgallium-drivers= \
+			-Dvulkan-drivers=swrast -Dplatforms=x11,wayland -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false \
+			-Dgles1=disabled -Dgles2=disabled -Dllvm=enabled -Dshared-llvm=enabled -Dvideo-codecs= -Dvulkan-layers= -Dtools= \
+			-Dbuild-tests=false > /root/mesa-build.log 2>&1 &&
+		ninja -C build -j "${JOBS:-8}" >> /root/mesa-build.log 2>&1 && ninja -C build install >> /root/mesa-build.log 2>&1) ||
+		{ tail -30 /root/mesa-build.log; exit 1; }
+	rm -rf "$w" /root/mesa-build.log
+	ls /opt/juicebox-mesa/share/vulkan/icd.d/
 }
 
 apple() {
@@ -208,8 +230,11 @@ clean() {
 	juicebox-ci down > /dev/null 2>&1 || true
 	local T=/root/.macos-prefix/Users/tester
 	rm -rf /root/darling-juicebox /root/juicebox/mtlvk/target/release/{build,deps,incremental,.fingerprint} \
-		/root/.cargo/registry /root/.cargo/git /root/.cache /var/tmp/juicebox-ci /root/install.log \
+		/root/.cargo/registry /root/.cargo/git /var/tmp/juicebox-ci /root/install.log \
 		"$T/visor" "$T/Library/Caches/bazel" "$T/Library/Caches/org.swift.swiftpm" "$T/.cache" "$T/Library/Developer/Xcode/DerivedData"
+	# (every cache but the ones check's boot warmed: mtlvk's lowered pipelines and Mesa's compiled shaders, which a CI
+	# job's first boot then finds)
+	[ ! -d /root/.cache ] || find /root/.cache -mindepth 1 -maxdepth 1 ! -name metal2vulkan-rt ! -name 'mesa_shader_cache*' -exec rm -rf {} +
 	rm -f "$T/.netrc" "$T/.bazelrc" /root/.bash_history "$T/.bash_history" "$T/.zsh_history"
 	rm -rf /root/.ssh /root/.git-credentials /root/.config/gh
 	apt-get clean
@@ -228,14 +253,20 @@ check() {
 	meson --version; llvm-config-22 --version; glslangValidator --version | head -1; command -v byacc flex bison patchelf zstd
 	python3 -c 'import mako, yaml, ply'
 	echo "bce5f7fbebb934373b86c999a064d52fb5065878dc57f287f95346648ec832e9  /opt/src/mesa-26.2.4.tar.xz" | sha256sum -c -
+	say "juicebox's lavapipe, which mtlvk's boots use"
+	ls /opt/juicebox-mesa/share/vulkan/icd.d/lvp_icd.*.json
 	say "isomer's job tools install nothing (ISOMER_PLATFORMS=linux android web)"
 	rm -rf /tmp/isomer-check && git clone -q --depth 1 https://github.com/AttilaTheFun/isomer.git /tmp/isomer-check
 	(cd /tmp/isomer-check && ISOMER_PLATFORMS="linux android web" bash tools/ci/job_tools.sh)
 	rm -rf /tmp/isomer-check
 	say "Waydroid and juicebox at once"
 	android-start 1080x2400 420 > /tmp/android-start.log 2>&1 &
+	export BOOT_START=$(date +%s) MTLVK_LIKE_A_MAC=1
 	juicebox-ci up 600
 	juicebox-ci run -- sw_vers
+	# (a login within 45 s with like-a-mac on, juicebox CI's boot check; the boot also warms the caches clean keeps)
+	sleep 45
+	juicebox-ci run -e BOOT_START -- /bin/bash -c 'log show --start "$(date -j -f %s "$BOOT_START" "+%Y-%m-%d %H:%M:%S")" --predicate "eventMessage CONTAINS \"oot windows\"" | grep "No boot windows available"'
 	for i in $(seq 1 60); do grep -q "android: ready" /tmp/android-start.log && break; sleep 5; done
 	grep "android: ready" /tmp/android-start.log
 	[ "$(adb devices | grep -cw device)" = 1 ]
