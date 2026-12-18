@@ -24,8 +24,9 @@ import Darwin
 ///   licenses/            each component's license and where its source is (NOTICE.md)
 ///   relocate.json        the placeholder, and the files and links that hold it
 ///
-/// The placeholder is a long fixed path; `relocate` rewrites it in place to wherever the bundle was unpacked, padded with
-/// slashes to the same length (a path with repeated slashes is the same path), so no file changes size.
+/// The placeholder is a long fixed path; `relocate` rewrites it in place to wherever the bundle was unpacked, made up to
+/// the same length by a link in the bundle to itself (`<bundle>/___…` -> `.`), so no file changes size and every path
+/// stays an ordinary one.
 public enum RuntimeBundle {
     public struct Manifest: Codable {
         public var placeholder: String
@@ -47,10 +48,21 @@ public enum RuntimeBundle {
         }
         let manifest = try JSONDecoder().decode(Manifest.self, from: data)
         let placeholder = Array(manifest.placeholder.utf8)
-        guard here.utf8.count <= placeholder.count else {
-            throw RootError.failed("the bundle's path (\(here.utf8.count) bytes) is longer than its placeholder (\(placeholder.count)): unpack it at a shorter path")
+        // The same length: the bundle's path, then (when shorter) a link in it to itself named to make up the
+        // difference, so that every rewritten path is an ordinary one. (Padding with slashes instead gave Darling's
+        // tree a path with repeated slashes, which dyld refused as DYLD_ROOT_PATH: iokitd found none of its libraries.)
+        var replacement = Array(here.utf8)
+        let missing = placeholder.count - replacement.count
+        if missing < 0 || missing == 1 || missing > 256 {
+            throw RootError.failed("the bundle's path is \(replacement.count) bytes; its placeholder \(placeholder.count): unpack it at a path of at most \(placeholder.count - 2) bytes (and over \(placeholder.count - 257))")
         }
-        let replacement = Array(here.utf8) + [UInt8](repeating: UInt8(ascii: "/"), count: placeholder.count - here.utf8.count)
+        if missing > 1 {
+            let name = String(repeating: "_", count: missing - 1)
+            let link = here + "/" + name
+            var st = stat()
+            if lstat(link, &st) != 0 { try FileOps.makeSymlink(".", at: link) }
+            replacement += Array(("/" + name).utf8)
+        }
         var rewritten = 0
         for relative in manifest.files {
             let path = here + "/" + relative
