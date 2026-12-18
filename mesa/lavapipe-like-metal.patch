@@ -672,7 +672,7 @@
  
  #include "lp_bld_blend.h"
  
-@@ -188,6 +189,35 @@ lp_build_blend_func(struct lp_build_context *bld,
+@@ -188,6 +189,55 @@ lp_build_blend_func(struct lp_build_context *bld,
   * due to unorm values not going above 1.0 meaning factorisation can change results.
   * e.g. (0.9 * 0.9) + (0.9 * 0.9) != 0.9 * (0.9 + 0.9) as result of + is always <= 1.
   */
@@ -684,9 +684,10 @@
 + */
 +_Thread_local bool lp_blend_half_like_metal = false;
 +/*
-+ * juicebox: set with lp_blend_half_like_metal for a one-channel attachment (R8Unorm), which a Mac blends with
-+ * complementary factors as a lerp: d + RTE16(s - d)·Fs, rounded once to half (measured:
-+ * tools/gpu-precision/r8blend.swift; two- and four-channel attachments blend as above).
++ * juicebox: set with lp_blend_half_like_metal for a one-channel attachment (R8Unorm). A Mac blends a lone channel
++ * (R8Unorm's red, a four-channel attachment's alpha: lp_bld_blend_aos.c) with complementary factors as a lerp:
++ * d + RTE16(s - d)·Fs, rounded once to half; the channels it blends together (RG, RGB) as below (measured:
++ * tools/gpu-precision/r8blend.swift).
 + */
 +_Thread_local bool lp_blend_half_lerp_like_metal = false;
 +/*
@@ -705,10 +706,29 @@
 +   return LLVMBuildFPExt(builder, LLVMBuildFPTrunc(builder, x, ty, ""), bld->vec_type, "");
 +}
 +
++/* juicebox: the lerp above, in every lane */
++LLVMValueRef
++lp_build_blend_half_lerp(struct lp_build_context *bld, LLVMValueRef src, LLVMValueRef dst, LLVMValueRef src_factor)
++{
++   LLVMValueRef d = lp_build_round_to_half(bld, dst);
++   LLVMValueRef diff = lp_build_round_to_half(bld, lp_build_sub(bld, src, d));
++   return lp_build_round_to_half(bld, lp_build_add(bld, d,
++                                 lp_build_mul(bld, lp_build_round_to_half(bld, src_factor), diff)));
++}
++
++/* juicebox: whether a lone channel blends as that lerp */
++bool
++lp_build_blend_half_lerps(enum pipe_blend_func func, enum pipe_blendfactor factor_src,
++                          enum pipe_blendfactor factor_dst)
++{
++   return func == PIPE_BLEND_ADD && lp_build_blend_factor_complementary(factor_src, factor_dst) &&
++          factor_src < factor_dst;
++}
++
  LLVMValueRef
  lp_build_blend(struct lp_build_context *bld,
                 enum pipe_blend_func func,
-@@ -202,6 +232,33 @@ lp_build_blend(struct lp_build_context *bld,
+@@ -202,6 +252,28 @@ lp_build_blend(struct lp_build_context *bld,
  {
     LLVMValueRef result, src_term, dst_term;
  
@@ -725,13 +745,8 @@
 +       (func == PIPE_BLEND_ADD || func == PIPE_BLEND_SUBTRACT || func == PIPE_BLEND_REVERSE_SUBTRACT)) {
 +      if (optimise_only)
 +         return NULL;
-+      if (lp_blend_half_lerp_like_metal && func == PIPE_BLEND_ADD &&
-+          lp_build_blend_factor_complementary(factor_src, factor_dst) && factor_src < factor_dst) {
-+         LLVMValueRef d = lp_build_round_to_half(bld, dst);
-+         LLVMValueRef diff = lp_build_round_to_half(bld, lp_build_sub(bld, src, d));
-+         return lp_build_round_to_half(bld, lp_build_add(bld, d,
-+                                       lp_build_mul(bld, lp_build_round_to_half(bld, src_factor), diff)));
-+      }
++      if (lp_blend_half_lerp_like_metal && lp_build_blend_half_lerps(func, factor_src, factor_dst))
++         return lp_build_blend_half_lerp(bld, src, dst, src_factor);
 +      src_term = lp_build_round_to_half(bld, lp_build_mul(bld, src, lp_build_round_to_half(bld, src_factor)));
 +      /* the destination is a half already, or (an 8-bit unorm one, read in float) rounded to one */
 +      dst_term = lp_build_mul(bld, lp_build_round_to_half(bld, dst), lp_build_round_to_half(bld, dst_factor));
@@ -744,7 +759,7 @@
        if (lp_build_blend_factor_complementary(factor_src, factor_dst)) {
 --- a/src/gallium/drivers/llvmpipe/lp_bld_blend.h
 +++ b/src/gallium/drivers/llvmpipe/lp_bld_blend.h
-@@ -41,6 +41,10 @@ struct lp_build_context;
+@@ -41,6 +41,18 @@ struct lp_build_context;
  struct lp_build_mask_context;
  
  
@@ -752,9 +767,39 @@
 +extern _Thread_local bool lp_blend_half_lerp_like_metal;
 +extern _Thread_local bool lp_blend_float_like_metal;
 +
++LLVMValueRef
++lp_build_blend_half_lerp(struct lp_build_context *bld, LLVMValueRef src, LLVMValueRef dst,
++                         LLVMValueRef src_factor);
++
++bool
++lp_build_blend_half_lerps(enum pipe_blend_func func, enum pipe_blendfactor factor_src,
++                          enum pipe_blendfactor factor_dst);
++
  LLVMValueRef
  lp_build_blend(struct lp_build_context *bld,
                 enum pipe_blend_func func,
+--- a/src/gallium/drivers/llvmpipe/lp_bld_blend_aos.c
++++ b/src/gallium/drivers/llvmpipe/lp_bld_blend_aos.c
+@@ -419,6 +419,19 @@ lp_build_blend_aos(struct gallivm_state *gallivm,
+                                          alpha_swizzle,
+                                          nr_channels);
+       }
++
++      /* juicebox: a Mac blends the alpha channel alone, and so (in half) with complementary factors as a lerp */
++      if (lp_blend_half_like_metal && type.floating && type.width == 32 && nr_channels > 1 &&
++          alpha_swizzle != PIPE_SWIZZLE_NONE &&
++          lp_build_blend_half_lerps(state->alpha_func, state->alpha_src_factor, state->alpha_dst_factor)) {
++         LLVMValueRef alpha = lp_build_blend_half_lerp(&bld.base, src, dst, src_factor);
++         result = lp_build_blend_swizzle(&bld,
++                                         result,
++                                         alpha,
++                                         LP_BUILD_BLEND_SWIZZLE_RGBA,
++                                         alpha_swizzle,
++                                         nr_channels);
++      }
+    }
+ 
+    /* Check if color mask is necessary */
 --- a/src/gallium/drivers/llvmpipe/lp_screen.c
 +++ b/src/gallium/drivers/llvmpipe/lp_screen.c
 @@ -57,6 +57,7 @@
