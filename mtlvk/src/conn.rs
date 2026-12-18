@@ -733,6 +733,10 @@ impl State {
                         if self.log {
                             eprintln!("mtlvk: library {id:#x}: {len} bytes, functions {names:?}");
                         }
+                        // each library as received, for reading its AIR (MTLVK_DUMP_LIBRARIES=<directory>)
+                        if let Some(dir) = std::env::var_os("MTLVK_DUMP_LIBRARIES") {
+                            let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{id:x}.metallib")), data);
+                        }
                         self.objs.insert(id, Obj::Lib(l));
                         self.lib_bytes.insert(id, data.to_vec());
                     }
