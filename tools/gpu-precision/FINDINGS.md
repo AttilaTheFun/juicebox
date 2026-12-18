@@ -40,3 +40,15 @@ arithmetic and sRGB models, and actool's icon again.
 
 Blending into RGBA16Float (all four blends 65,536/65,536), float textures' linear weights (RGBA32Float within 1e-6
 everywhere). Visor's icon: the 1024 px renders 77,486 → 45,650 pixels differing of 1,048,576; the 120 px icon 924 → 571.
+
+## Fixed in metal2vulkan (AttilaTheFun/metal2vulkan branch like-a-mac)
+
+- `mix` as `fma(t, y, fma(−t, x, x))`; a `half` `fma` by the `float` route, rounded once.
+- `spirv::contract`: a `float` multiply fused into the addition it feeds (both contractable, the multiply read once).
+
+With both patches: float arithmetic 262,144 of 262,144 values a Mac's (211,110 before); half 375,058 of 393,216
+(341,995). Visor's icon: the 1024 px renders 45,650 → 34,528 pixels differing (2-level differences 1,133 → 139); the
+120 px icon 571 → 449.
+
+Still open: half arithmetic (fusing rules not settled), a half texture's filtered value read as float, blending into
+BGRA8Unorm, sRGB encoding.
