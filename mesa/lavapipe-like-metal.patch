@@ -242,20 +242,47 @@
     rescale_src = lp_build_and(&i32_bld, rescale_src, i32_roundmask);
  
     /* largest non-infinity number */
+--- a/src/gallium/auxiliary/gallivm/lp_bld_nir.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_nir.c
+@@ -24,6 +24,7 @@
+  **************************************************************************/
+ 
+ #include "lp_bld_nir.h"
++#include "util/detect_arch.h"
+ #include "nir.h"
+ 
+ /* do some basic opts to remove some things we don't want to see. */
+@@ -56,7 +57,15 @@ lp_build_opt_nir(struct nir_shader *nir)
+    }
+ 
+    NIR_PASS(_, nir, nir_lower_flrp, 16|32|64, true);
++#if DETECT_ARCH_AARCH64
++   /* juicebox: an f2f16 that rounds to nearest even (undefined rounding, or rtne) is the CPU's own conversion
++    * (lp_bld_nir_soa.c: fptrunc, FCVT under the default FPCR, with NaNs made the lowering's canonical 0x7E00):
++    * the lowering wrote each as an if/else of integer operations, and shaders with thousands of them (metal2vulkan's
++    * like-a-mac lowering keeps every narrowing to half) took LLVM tens of seconds to compile. The same bits. */
++   NIR_PASS(_, nir, nir_lower_fp16_casts, nir_lower_fp16_rtz | nir_lower_fp16_ru | nir_lower_fp16_rd | nir_lower_fp16_split_fp64);
++#else
+    NIR_PASS(_, nir, nir_lower_fp16_casts, nir_lower_fp16_all | nir_lower_fp16_split_fp64);
++#endif
+ 
+    NIR_PASS(_, nir, nir_lower_alu);
+ 
 --- a/src/gallium/auxiliary/gallivm/lp_bld_nir_soa.c
 +++ b/src/gallium/auxiliary/gallivm/lp_bld_nir_soa.c
-@@ -23,7 +23,10 @@
+@@ -23,7 +23,11 @@
   *
   **************************************************************************/
  
 +#include <stdlib.h>
 +#include <string.h>
  #include "lp_bld_nir.h"
++#include "util/detect_arch.h"
 +#include "lp_bld_apple_math.h"
  #include "lp_bld_init.h"
  #include "lp_bld_conv.h"
  #include "lp_bld_debug.h"
-@@ -326,6 +329,21 @@ static int bit_size_to_shift_size(int bit_size)
+@@ -326,6 +330,21 @@ static int bit_size_to_shift_size(int bit_size)
  /*
   * Combine the global mask if there is one with the current execution mask.
   */
@@ -277,7 +304,40 @@
  static LLVMValueRef
  mask_vec(struct lp_build_nir_soa_context *bld)
  {
-@@ -3337,10 +3355,10 @@ do_alu_action(struct lp_build_nir_soa_context *bld,
+@@ -3271,6 +3290,7 @@ do_alu_action(struct lp_build_nir_soa_context *bld,
+       result = lp_build_bitfield_reverse(int_bld, src[0]);
+       break;
+    case nir_op_f2f16:
++   case nir_op_f2f16_rtne: /* juicebox: not lowered on aarch64 (lp_bld_nir.c): rounds to nearest even as f2f16 */
+    case nir_op_f2f32:
+    case nir_op_f2f64:
+       /*
+@@ -3294,6 +3314,24 @@ do_alu_action(struct lp_build_nir_soa_context *bld,
+                llvm_dst_type = LLVMVectorType(llvm_dst_type, dst_float_bld->type.length);
+          }
+          result = LLVMBuildFPTrunc(builder, src[0], llvm_dst_type, "");
++#if DETECT_ARCH_AARCH64
++         if (instr->def.bit_size == 16 && src_bit_size[0] == 32) {
++            /* juicebox: a NaN as nir_lower_fp16_casts wrote it, 0x7E00 with its sign (the CPU keeps payload bits) */
++            LLVMTypeRef src_type = LLVMTypeOf(src[0]);
++            unsigned n = LLVMGetTypeKind(src_type) == LLVMVectorTypeKind ? LLVMGetVectorSize(src_type) : 1;
++            LLVMTypeRef i32t = LLVMInt32TypeInContext(gallivm->context), i16t = LLVMInt16TypeInContext(gallivm->context);
++            LLVMTypeRef i32v = n == 1 ? i32t : LLVMVectorType(i32t, n), i16v = n == 1 ? i16t : LLVMVectorType(i16t, n);
++            LLVMValueRef bits = LLVMBuildBitCast(builder, src[0], i32v, "");
++            LLVMValueRef shift = n == 1 ? LLVMConstInt(i32t, 16, 0) : lp_build_const_int_vec(gallivm, lp_type_int_vec(32, 32 * n), 16);
++            LLVMValueRef sign = LLVMBuildTrunc(builder, LLVMBuildLShr(builder, bits, shift, ""), i16v, "");
++            LLVMValueRef mask = n == 1 ? LLVMConstInt(i16t, 0x8000, 0) : lp_build_const_int_vec(gallivm, lp_type_int_vec(16, 16 * n), 0x8000);
++            LLVMValueRef qnan = n == 1 ? LLVMConstInt(i16t, 0x7E00, 0) : lp_build_const_int_vec(gallivm, lp_type_int_vec(16, 16 * n), 0x7E00);
++            LLVMValueRef nan = LLVMBuildOr(builder, LLVMBuildAnd(builder, sign, mask, ""), qnan, "");
++            nan = LLVMBuildBitCast(builder, nan, LLVMTypeOf(result), "");
++            LLVMValueRef is_nan = LLVMBuildFCmp(builder, LLVMRealUNO, src[0], src[0], "");
++            result = LLVMBuildSelect(builder, is_nan, nan, result, "");
++         }
++#endif
+          /* don't need a bit cast for f16, caller already has one */
+       } else {
+          LLVMValueRef src0 = src[0];
+@@ -3337,10 +3375,10 @@ do_alu_action(struct lp_build_nir_soa_context *bld,
        result = lp_build_ceil(float_bld, src[0]);
        break;
     case nir_op_fcos:
@@ -290,7 +350,7 @@
        break;
     case nir_op_feq:
        result = LLVMBuildFCmp(builder, LLVMRealOEQ, src[0], src[1], "");
-@@ -3355,7 +3373,7 @@ do_alu_action(struct lp_build_nir_soa_context *bld,
+@@ -3355,7 +3393,7 @@ do_alu_action(struct lp_build_nir_soa_context *bld,
        result = LLVMBuildFCmp(builder, LLVMRealUNE, src[0], src[1], "");
        break;
     case nir_op_fexp2:
@@ -299,7 +359,7 @@
        break;
     case nir_op_ffloor:
        result = lp_build_floor(float_bld, src[0]);
-@@ -3379,7 +3397,7 @@ do_alu_action(struct lp_build_nir_soa_context *bld,
+@@ -3379,7 +3417,7 @@ do_alu_action(struct lp_build_nir_soa_context *bld,
     case nir_op_fisfinite32:
        UNREACHABLE("Should have been lowered in nir_opt_algebraic_late.");
     case nir_op_flog2:
@@ -308,7 +368,7 @@
        break;
     case nir_op_fmax:
     case nir_op_fmin: {
-@@ -3425,16 +3443,16 @@ do_alu_action(struct lp_build_nir_soa_context *bld,
+@@ -3425,16 +3463,16 @@ do_alu_action(struct lp_build_nir_soa_context *bld,
        result = lp_build_negate(float_bld, src[0]);
        break;
     case nir_op_fpow:
@@ -328,7 +388,7 @@
        break;
     case nir_op_fsat:
        result = lp_build_clamp_zero_one_nanzero(float_bld, src[0]);
-@@ -3443,10 +3461,10 @@ do_alu_action(struct lp_build_nir_soa_context *bld,
+@@ -3443,10 +3481,10 @@ do_alu_action(struct lp_build_nir_soa_context *bld,
        result = lp_build_sgn(float_bld, src[0]);
        break;
     case nir_op_fsin:
