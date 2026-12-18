@@ -1,24 +1,29 @@
 # lavapipe for mtlvk
 
-mtlvk runs Metal on Vulkan; on a machine without a GPU, Vulkan is Mesa's lavapipe. One patch makes its blending round as
-a Mac's GPU does (measured black-box, tools/gpu-precision/FINDINGS.md):
+mtlvk runs Metal on Vulkan; on a machine without a GPU, Vulkan is Mesa's lavapipe. One patch makes its blending, filtering and some math round
+as a Mac's GPU does (measured black-box, tools/gpu-precision/FINDINGS.md):
 
 - `lavapipe-like-metal.patch` (Mesa 26.2.4), measured on tools/gpu-precision's exact.swift against a Mac VM:
   - a blended color converted to half rounds to nearest even, where llvmpipe rounded toward zero (its own comment:
     "XXX: For GL, would prefer rounding towards nearest(-even)"); a plain store keeps rounding toward zero, as a Mac's;
   - a blend into a 16-bit float attachment takes a Mac's form: each factor and the source term rounded to half, the
-    destination term not (llvmpipe's lerp for complementary factors otherwise);
-  - a float texture's linear weights rounded to 1/256, and a 16-bit float texture's filtered value rounded to half.
-
+    destination term not; the sum rounded to half;
+  - a blend into an 8-bit unorm RGBA or BGRA attachment does the same in half precision, through llvmpipe's float
+    blend path (the sRGB formats'), the destination read as the half nearest its code and the result written as the
+    code nearest it (one- and two-channel 8-bit formats not yet: juicebox#136);
+  - linear filtering, every weight rounded half up to 1/256 after the coordinate is clamped to the edge texels'
+    centres: a float texture's exact weighted sum rounded once to f32, ties away from zero; a 16-bit float texture's
+    products each truncated to a multiple of 2^(E - 17) (E the largest of the terms' texel-plus-weight exponents),
+    their sum rounded to half, ties away; an 8-bit unorm texture's sum in bytes rounded half up to 1/16 of a byte
+    (llvmpipe's 8-bit AoS sampling is off for these);
   - float32 reciprocal, reciprocal square root, division and square root from tables of a Mac's own outputs for every
     mantissa (`lp_bld_apple_math.c`; tables from tools/gpu-precision's sweep.swift on a Mac: `rcp.b0.bin`,
     `rsqrt.b0.bin`, `rsqrt.b1.bin`, 32 MB each, in `$JUICEBOX_APPLE_MATH_DIR`): measured a function of the mantissa (and
     the exponent's parity), `a / b = a · rcp(b)`, `sqrt(x) = x · rsqrt(x)`; 100% of 8M inputs per binade a Mac's. The
     tables are a Mac GPU's outputs: keep them private like Apple's other files (not in this repository).
 
-  Blending into RGBA16Float (add, straight and premultiplied source-over, multiply): 32,668–41,107 → 65,536 of 65,536
-  values a Mac's; stores unchanged (65,536). Linear sampling of RGBA32Float: 20 → 55,111 exact, all 65,536 within 1e-6;
-  of RGBA16Float, into a half or a float: 7 and 35,654 → 65,223.
+  Every case above now matches a Mac in all of the measured values (tools/gpu-precision: exact.swift, sample8.swift,
+  half1d/half2d/r16f2d.swift); before the patch, for example, 32,668–41,107 of 65,536 blended RGBA16Float values did.
 
 Built on arm64 Ubuntu 26.04, against LLVM 22 (Ubuntu's own lavapipe's) and with the X11 and Wayland platforms (without
 them mtlvk took a path that wrote garbage):
@@ -34,6 +39,13 @@ and used with `VK_ICD_FILENAMES=/opt/juicebox-mesa/share/vulkan/icd.d/lvp_icd.aa
 Clear mtlvk's pipeline cache (`~/.cache/metal2vulkan-rt`) when changing drivers: both report the same device, so its
 cached pipelines would be reused.
 
-Shader arithmetic is metal2vulkan's (AttilaTheFun/metal2vulkan branch like-a-mac: mix, half fma, float contraction).
-Still different from a Mac (FINDINGS.md): half arithmetic's fusing, blending into BGRA8Unorm, sRGB encoding. Visor's icon: 1024 px renders 77,486 → 45,650 of
-1,048,576 pixels differing; the 120 px icon 924 → 571.
+Shader arithmetic is metal2vulkan's like-a-mac lowering (AttilaTheFun/metal2vulkan branch like-a-mac, switched on
+by mtlvk with `metal2vulkan::set_like_a_mac(true)`): multiply-adds fused as Apple's compiler fuses them, `dot` as its
+chain of fused multiply-adds, `mix` in Metal's form, and every narrowing to half kept.
+
+A probe for finding which operations a workload depends on: `JUICEBOX_PERTURB=<exp2|log2|sin|cos|pow>` in mtlvk's
+environment moves that function's float32 results by one ulp.
+
+Visor's icon against a Mac VM (Xcode 27.2), 2026-12-18: the 120 px icon 924 → 54 of 14,400 pixels differing, the 1024
+px icon 77,486 → 2,843 of 1,048,576 (by one, in 88 channels two). What remains is listed in rules_applejuice's
+docs/known-differences.md and juicebox#136, #137.
