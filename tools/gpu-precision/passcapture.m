@@ -4,8 +4,10 @@
 // (-fno-objc-arc). Public Metal API only.
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
+#include <dlfcn.h>
 #include <unistd.h>
 #include <mach-o/dyld.h>
+#include <execinfo.h>
 static void logLine(const char *s) {
     char p[512]; snprintf(p, sizeof p, "%s/probe-%d", getenv("PASSDUMP_DIR"), getpid());
     FILE *f = fopen(p, "a"); if (f) { fprintf(f, "%s\n", s); fclose(f); }
@@ -135,9 +137,32 @@ static id q1(id s, SEL c) {
 }
 static id q2(id s, SEL c, NSUInteger n) { logLine("newCommandQueueWithMaxCommandBufferCount"); return ((id (*)(id, SEL, NSUInteger))o2)(s, c, n); }
 static id q3(id s, SEL c) { logLine("newMTL4CommandQueue"); return ((id (*)(id, SEL))o3)(s, c); }
-static IMP otex;
+static IMP otex, oreplace, oreplace2;
+// the contents a small texture (at most 64 x 64) is given from the CPU: $PASSDUMP_DIR/<pid>-upload-<n>-f<format>-<w>x<h>.raw
+static int uploads;
+static void dumpUpload(id t, MTLRegion r, const void *bytes, NSUInteger bpr) {
+    id<MTLTexture> tex = t;
+    if (tex.width > 64 || tex.height > 64 || !getenv("PASSDUMP_DIR")) return;
+    char p[512]; snprintf(p, sizeof p, "%s/%d-upload-%02d-f%lu-%lux%lu-at%lu,%lu-r%lu.raw", getenv("PASSDUMP_DIR"), getpid(), uploads++,
+        (unsigned long)tex.pixelFormat, (unsigned long)r.size.width, (unsigned long)r.size.height, (unsigned long)r.origin.x, (unsigned long)r.origin.y, (unsigned long)bpr);
+    FILE *f = fopen(p, "wb"); if (f) { fwrite(bytes, 1, bpr * r.size.height, f); fclose(f); }
+}
+static void myReplace(id self, SEL c, MTLRegion r, NSUInteger level, const void *bytes, NSUInteger bpr) {
+    dumpUpload(self, r, bytes, bpr);
+    ((void (*)(id, SEL, MTLRegion, NSUInteger, const void *, NSUInteger))oreplace)(self, c, r, level, bytes, bpr);
+}
+static void myReplace2(id self, SEL c, MTLRegion r, NSUInteger level, NSUInteger slice, const void *bytes, NSUInteger bpr, NSUInteger bpi) {
+    dumpUpload(self, r, bytes, bpr);
+    ((void (*)(id, SEL, MTLRegion, NSUInteger, NSUInteger, const void *, NSUInteger, NSUInteger))oreplace2)(self, c, r, level, slice, bytes, bpr, bpi);
+}
 static id newTex(id s, SEL c, MTLTextureDescriptor *t) {
     id r = ((id (*)(id, SEL, id))otex)(s, c, t);
+    if (r && !oreplace) {
+        Method m = class_getInstanceMethod(object_getClass(r), @selector(replaceRegion:mipmapLevel:withBytes:bytesPerRow:));
+        if (m) { oreplace = method_getImplementation(m); method_setImplementation(m, (IMP)myReplace); }
+        m = class_getInstanceMethod(object_getClass(r), @selector(replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:));
+        if (m) { oreplace2 = method_getImplementation(m); method_setImplementation(m, (IMP)myReplace2); }
+    }
     char b[256];
     snprintf(b, sizeof b, "tex f%lu %lux%lux%lu type%lu usage%lu storage%lu samples%lu mips%lu -> %s", (unsigned long)t.pixelFormat,
              (unsigned long)t.width, (unsigned long)t.height, (unsigned long)t.depth, (unsigned long)t.textureType, (unsigned long)t.usage,
@@ -145,6 +170,22 @@ static id newTex(id s, SEL c, MTLTextureDescriptor *t) {
     logLine(b);
     return r;
 }
+// each render pipeline's fragment function and colour attachments' blending
+static IMP orps1, orps2, orps3;
+static void logPipeline(MTLRenderPipelineDescriptor *d) {
+    NSMutableString *l = [NSMutableString stringWithFormat:@"pipeline vs=%@ fs=%@", d.vertexFunction.name, d.fragmentFunction.name];
+    for (int a = 0; a < 4; a++) {
+        MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[a];
+        if (c.pixelFormat == MTLPixelFormatInvalid) continue;
+        [l appendFormat:@" | a%d f%lu blend%d rgb(op%lu s%lu d%lu) a(op%lu s%lu d%lu) mask%lu", a, (unsigned long)c.pixelFormat, c.blendingEnabled,
+            (unsigned long)c.rgbBlendOperation, (unsigned long)c.sourceRGBBlendFactor, (unsigned long)c.destinationRGBBlendFactor,
+            (unsigned long)c.alphaBlendOperation, (unsigned long)c.sourceAlphaBlendFactor, (unsigned long)c.destinationAlphaBlendFactor, (unsigned long)c.writeMask];
+    }
+    logLine(l.UTF8String);
+}
+static id rps1(id s, SEL c, id d, NSError **e) { logPipeline(d); return ((id (*)(id, SEL, id, NSError **))orps1)(s, c, d, e); }
+static id rps2(id s, SEL c, id d, NSUInteger o, id *r, NSError **e) { logPipeline(d); return ((id (*)(id, SEL, id, NSUInteger, id *, NSError **))orps2)(s, c, d, o, r, e); }
+static void rps3(id s, SEL c, id d, id h) { logPipeline(d); ((void (*)(id, SEL, id, id))orps3)(s, c, d, h); }
 static void hookDevice(id d) {
     static int done;
     if (done || !d) return;
@@ -155,6 +196,9 @@ static void hookDevice(id d) {
     if ((m = class_getInstanceMethod(c, @selector(newCommandQueueWithMaxCommandBufferCount:)))) { o2 = method_getImplementation(m); method_setImplementation(m, (IMP)q2); }
     if ((m = class_getInstanceMethod(c, @selector(newMTL4CommandQueue)))) { o3 = method_getImplementation(m); method_setImplementation(m, (IMP)q3); }
     if ((m = class_getInstanceMethod(c, @selector(newTextureWithDescriptor:)))) { otex = method_getImplementation(m); method_setImplementation(m, (IMP)newTex); }
+    if ((m = class_getInstanceMethod(c, @selector(newRenderPipelineStateWithDescriptor:error:)))) { orps1 = method_getImplementation(m); method_setImplementation(m, (IMP)rps1); }
+    if ((m = class_getInstanceMethod(c, @selector(newRenderPipelineStateWithDescriptor:options:reflection:error:)))) { orps2 = method_getImplementation(m); method_setImplementation(m, (IMP)rps2); }
+    if ((m = class_getInstanceMethod(c, @selector(newRenderPipelineStateWithDescriptor:completionHandler:)))) { orps3 = method_getImplementation(m); method_setImplementation(m, (IMP)rps3); }
     logLine(class_getName(c));
     // where the rendering frameworks come from (macOS's own, or a platform runtime's)
     for (uint32_t i = 0; i < _dyld_image_count(); i++) {
@@ -163,13 +207,35 @@ static void hookDevice(id d) {
             char b[1024]; snprintf(b, sizeof b, "image %s", img); logLine(b);
         }
     }
+    // every image, when asked ($PASSDUMP_DIR/images-<pid>)
+    if (getenv("PASSDUMP_IMAGES")) {
+        char ip[512]; snprintf(ip, sizeof ip, "%s/images-%d", getenv("PASSDUMP_DIR"), getpid());
+        FILE *f = fopen(ip, "w");
+        for (uint32_t i = 0; f && i < _dyld_image_count(); i++) fprintf(f, "%s\n", _dyld_get_image_name(i));
+        if (f) fclose(f);
+    }
     const char *root = getenv("DYLD_ROOT_PATH");
     char b[1024]; snprintf(b, sizeof b, "DYLD_ROOT_PATH %s", root ? root : "(none)"); logLine(b);
+}
+// who loads an image named in $PASSDUMP_WATCH (a substring): its backtrace, to $PASSDUMP_DIR/watch-<pid>
+static void watchAdd(const struct mach_header *mh, intptr_t slide) {
+    const char *w = getenv("PASSDUMP_WATCH");
+    if (!w) return;
+    Dl_info info;
+    if (!dladdr(mh, &info) || !info.dli_fname || !strstr(info.dli_fname, w)) return;
+    char p[512]; snprintf(p, sizeof p, "%s/watch-%d", getenv("PASSDUMP_DIR"), getpid());
+    FILE *f = fopen(p, "a"); if (!f) return;
+    fprintf(f, "loaded %s\n", info.dli_fname);
+    void *frames[64]; int n = backtrace(frames, 64);
+    char **sy = backtrace_symbols(frames, n);
+    for (int i = 0; i < n; i++) fprintf(f, "  %s\n", sy ? sy[i] : "?");
+    fclose(f);
 }
 extern void instrumentObjcMessageSends(BOOL);
 __attribute__((constructor)) static void install(void) {
     if (!getenv("PASSDUMP_DIR")) return;
     // every Objective-C message this process sends, to /tmp/msgSends-<pid> (libobjc's own tracing)
     if (getenv("PASSDUMP_MSGSENDS")) instrumentObjcMessageSends(YES);
+    if (getenv("PASSDUMP_WATCH")) _dyld_register_func_for_add_image(watchAdd);
     char exe[256] = {0}; snprintf(exe, sizeof exe, "start %s", getprogname()); logLine(exe);
 }
