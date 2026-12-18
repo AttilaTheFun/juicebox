@@ -233,7 +233,8 @@ public enum RuntimeBundle {
         let output = try capture("/usr/bin/ldd", [path])
         var found: [(String, String)] = []
         for line in output.split(separator: "\n") {
-            let fields = line.split(separator: " ", omittingEmptySubsequences: true)
+            // (ldd indents each line with a tab)
+            let fields = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
             // "libx.so.1 => /usr/lib/.../libx.so.1 (0x...)", or the loader: "/lib/ld-linux-aarch64.so.1 (0x...)"
             var source: String?
             if fields.count >= 3, fields[1] == "=>", fields[2].hasPrefix("/") { source = String(fields[2]) }
