@@ -7,8 +7,8 @@ license = "GPL-2.0-or-later OR LGPL-3.0-or-later"
 
 [dependencies]
 # AttilaTheFun/metal2vulkan, branch like-a-mac (juicebox-steelbrain plus the Mac-matching lowering): steelbrain/metal2vulkan's master (forget_idle_contents is upstream since #45)
-metal2vulkan-runtime = { git = "https://github.com/AttilaTheFun/metal2vulkan", rev = "df66dc9b035e7626f02b2b230e368cb8be81348c" }
-metal2vulkan = { git = "https://github.com/AttilaTheFun/metal2vulkan", rev = "df66dc9b035e7626f02b2b230e368cb8be81348c" }
+metal2vulkan-runtime = { git = "https://github.com/AttilaTheFun/metal2vulkan", rev = "e471ff6288d93cfb4194f7a1bf1548a8bcbc70b3" }
+metal2vulkan = { git = "https://github.com/AttilaTheFun/metal2vulkan", rev = "e471ff6288d93cfb4194f7a1bf1548a8bcbc70b3" }
 libc = "0.2"
 ash = { version = "0.38", default-features = false, features = ["std", "loaded"] }
 
