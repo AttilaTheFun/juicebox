@@ -63,6 +63,9 @@ public enum RuntimeBundle {
             if lstat(link, &st) != 0 { try FileOps.makeSymlink(".", at: link) }
             replacement += Array(("/" + name).utf8)
         }
+        // (the prefix as Darling now has it compiled in, for the boot: iokitd's job names Darling's tree by this same
+        // string, which dyld takes as DYLD_ROOT_PATH only when it is the one darlingserver gives)
+        try FileOps.writeText(String(decoding: replacement, as: UTF8.self) + "\n", to: here + "/relocated-prefix", mode: 0o644)
         var rewritten = 0
         for relative in manifest.files {
             let path = here + "/" + relative

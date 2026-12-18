@@ -187,10 +187,17 @@ public struct Boot {
 
         // juicebox's jobs with Darling's tree where it is (the launcher's ../libexec/darling): make-root wrote them for
         // /usr/local, which a runtime bundle unpacked elsewhere (rules_applejuice's) isn't
+        // (a relocated runtime bundle: exactly the prefix Darling has compiled in, which dyld must be given; else the
+        // launcher's own ../libexec/darling)
         let launcherDirectory = (launcher as NSString).deletingLastPathComponent
-        if let real = realpath(launcherDirectory + "/../libexec/darling", nil) {
-            let darling = String(cString: real)
+        var darling: String?
+        if let relocated = try? String(contentsOfFile: launcherDirectory + "/../relocated-prefix", encoding: .utf8) {
+            darling = relocated.trimmingCharacters(in: .whitespacesAndNewlines) + "/libexec/darling"
+        } else if let real = realpath(launcherDirectory + "/../libexec/darling", nil) {
+            darling = String(cString: real)
             free(real)
+        }
+        if let darling {
             for (path, contents) in RootJobs.all(darling: darling) where path.hasSuffix("iokitd.plist") {
                 try FileOps.writeText(contents, to: prefix + "/" + path, mode: 0o644)
             }
