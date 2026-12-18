@@ -15,11 +15,28 @@ textures); Visor's icon on juicebox differed from the Mac's by up to 2 in ~7% of
 | Store float into BGRA8Unorm | 4 of 65,536 bytes differ by 1 | |
 | Store into RGBA8Unorm_sRGB (encode) | differs in ~5% of bytes, by 1 | (model not fitted yet) |
 | Nearest sampling | identical | identical |
+| Store float into RGBA16Float (no blending) | rounded toward zero (65,536/65,536) | rounded toward zero |
 | Blend into RGBA16Float, `one + one` | sum rounded to nearest even (65,536/65,536) | sum rounded toward zero (65,536/65,536) |
 | Blend into RGBA16Float, source over, straight and premultiplied | `RTE16( d·RTE16(1−αs) + RTE16(s·Fs) )`, the destination product unrounded (65,536/65,536 each) | computed in fp32, rounded toward zero (65,536/65,536) |
 | Linear sampling of RGBA16Float | weights rounded to 8 fractional bits, result rounded to half (65,224/65,536) | full-precision weights, fp32 result |
-| half `fma`, `mix`, `exp`; float `a*b+c`, `fma`, `mix` | differ (model not fitted yet) | |
+| Linear sampling of RGBA32Float | weights rounded to 8 fractional bits (65,404 exact, all within 1e-6) | full-precision weights |
+| float `a*b+c` (one statement) | fused: one rounding (65,536/65,536) | multiply, then add |
+| float `fma(a,b,c)` | fused | fused |
+| float and half `mix(a,b,t)` | `fma(t, b, fma(−t, a, a))` (65,536/65,536 each) | `a·(1−t) + b·t`, unfused |
+| float and half `a*(1-t) + b*t` written out | `fma(b−a, t, a)` (65,536/65,536 each) | float: `a + (b−a)·t` unfused; half: neither |
+| half `a*b+c` (one statement) | not fused | not fused |
+| half `fma(a,b,c)` | fused (65,536/65,536) | rounded twice |
+| half `exp` | identical | identical |
+
+The arithmetic differences are about when a multiply and an add fuse: Apple's compiler front end is the same in both
+(juicebox compiles the Metal source with macOS's own), so the AIR mtlvk receives is the Mac's; what differs is the GPU
+compiler's fusing after it. Next: read the AIR of these kernels (our own source) to tell which AIR operations fuse.
 
 Next: in-shader blending for half-float attachments with the Mac's rounding (metal2vulkan already blends in the
 shader for some formats: `extended_blend`, `rotated_blend`), filtering with 8-bit weights for half textures, then the
 arithmetic and sRGB models, and actool's icon again.
+
+## Fixed so far (mesa/lavapipe-like-metal.patch)
+
+Blending into RGBA16Float (all four blends 65,536/65,536), float textures' linear weights (RGBA32Float within 1e-6
+everywhere). Visor's icon: the 1024 px renders 77,486 → 45,650 pixels differing of 1,048,576; the 120 px icon 924 → 571.
