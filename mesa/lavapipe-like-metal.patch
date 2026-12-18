@@ -47,7 +47,7 @@
                               struct lp_type i32_type,
 --- a/src/gallium/auxiliary/gallivm/lp_bld_sample_soa.c
 +++ b/src/gallium/auxiliary/gallivm/lp_bld_sample_soa.c
-@@ -1124,6 +1124,180 @@
+@@ -1124,6 +1124,167 @@
   * If linear_mask is present, only pixels having their mask set
   * will receive linear filtering, the rest will use nearest.
   */
@@ -153,7 +153,7 @@
 +      }
 +      return;
 +   }
-+   if (to_half && !getenv("JUICEBOX_H16_OFF")) {
++   if (to_half) {
 +      /*
 +       * a 16-bit float texture (measured black-box: tools/gpu-precision half1d, half2d, exact): each texel's product
 +       * with its weight truncated toward zero to a multiple of 2^(E - 17), E the largest of the terms' exponent sums
@@ -183,7 +183,7 @@
 +            e = e ? LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntSGT, ek, e, ""), ek, e, "") : ek;
 +         }
 +         /* e holds the two biased exponents' sum: the unbiased sum is e - 2046; the step 2^(e - 2046 - 17) */
-+         LLVMValueRef se = LLVMBuildSub(b, e, I64(2046 + (getenv("JUICEBOX_H16_G") ? atoi(getenv("JUICEBOX_H16_G")) : 17)), "");
++         LLVMValueRef se = LLVMBuildSub(b, e, I64(2046 + 17), "");
 +         se = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntSLT, se, I64(-1000), ""), I64(-1000), se, "");
 +         LLVMValueRef inv = LLVMBuildBitCast(b, LLVMBuildShl(b, LLVMBuildSub(b, I64(1023), se, ""), I64(52), ""), vf64, "");
 +         LLVMValueRef stp = LLVMBuildBitCast(b, LLVMBuildShl(b, LLVMBuildAdd(b, I64(1023), se, ""), I64(52), ""), vf64, "");
@@ -193,8 +193,6 @@
 +            p = LLVMBuildFMul(b, lp_build_intrinsic_unary(b, tname, vf64, LLVMBuildFMul(b, p, inv, "")), stp, "");
 +            acc = acc ? LLVMBuildFAdd(b, acc, p, "") : p;
 +         }
-+         if (getenv("JUICEBOX_H16_ZERO"))
-+            acc = LLVMBuildFMul(b, acc, F64(0.0), "");  /* experiment: every 16-bit float texture's sample zero */
 +         out[c] = juicebox_f32_to_half_ties_away(bld, juicebox_f64_to_f32_ties_away(gallivm, length, acc));
 +      }
 +      #undef EXPO
@@ -208,19 +206,8 @@
 +      acc = LLVMBuildFAdd(b, acc, LLVMBuildFMul(b, LLVMBuildFPExt(b, v10[c], vf64, ""), w10, ""), "");
 +      acc = LLVMBuildFAdd(b, acc, LLVMBuildFMul(b, LLVMBuildFPExt(b, v11[c], vf64, ""), w11, ""), "");
 +      out[c] = juicebox_f64_to_f32_ties_away(gallivm, length, acc);
-+      if (to_half && getenv("JUICEBOX_H16_FILTER_RTE")) {
-+         LLVMTypeRef hs = LLVMHalfTypeInContext(gallivm->context);
-+         LLVMTypeRef ht = length == 1 ? hs : LLVMVectorType(hs, length);
-+         out[c] = LLVMBuildFPExt(b, LLVMBuildFPTrunc(b, LLVMBuildFPTrunc(b, acc, bld->vec_type, ""), ht, ""), bld->vec_type, "");
-+      } else if (to_half)
++      if (to_half)
 +         out[c] = juicebox_f32_to_half_ties_away(bld, out[c]);
-+      else if (getenv("JUICEBOX_F32_SAMPLE_RTZ16")) {
-+         /* experiment: a float texture's value as a half read sees it, rounded toward zero (keep 10 mantissa bits) */
-+         struct lp_type itype = lp_int_type(bld->type);
-+         LLVMValueRef bits = LLVMBuildBitCast(b, out[c], lp_build_vec_type(gallivm, itype), "");
-+         bits = LLVMBuildAnd(b, bits, lp_build_const_int_vec(gallivm, itype, ~((1 << 13) - 1)), "");
-+         out[c] = LLVMBuildBitCast(b, bits, bld->vec_type, "");
-+      }
 +   }
 +}
 +
@@ -228,7 +215,7 @@
  static void
  lp_build_sample_image_linear(struct lp_build_sample_context *bld,
                               bool is_gather,
-@@ -1247,6 +1421,34 @@
+@@ -1247,6 +1408,34 @@
           lp_build_name(z00, "tex.z0.layer");
           lp_build_name(z1, "tex.z1.layer");
        }
@@ -244,7 +231,7 @@
 +          * clamped first, so the texel's weight is all (measured: tools/gpu-precision half2d; lavapipe weights the
 +          * same texel twice, which the per-term truncation below would not round alike)
 +          */
-+         if (util_format_is_float(bld->static_texture_state->format) && !getenv("JUICEBOX_H16_NOEDGE") &&
++         if (util_format_is_float(bld->static_texture_state->format) &&
 +             util_format_get_component_bits(bld->static_texture_state->format, UTIL_FORMAT_COLORSPACE_RGB, 0) == 16) {
 +            s_fpart = lp_build_select(coord_bld, lp_build_cmp(ivec_bld, PIPE_FUNC_EQUAL, x00, x01), coord_bld->zero, s_fpart);
 +            if (t_fpart)
@@ -263,7 +250,7 @@
     } else {
        struct lp_build_if_state edge_if;
        LLVMValueRef new_faces[4], new_xcoords[4][2], new_ycoords[4][2];
-@@ -1733,6 +1935,17 @@
+@@ -1733,6 +1922,17 @@
                                                        chan_swiz);
           } else {
              /* Bilinear interpolate the four samples from the 2D image / 3D slice */
@@ -281,7 +268,7 @@
              lp_build_reduce_filter_2d(texel_bld,
                                        bld->static_sampler_state->reduction_mode,
                                        0,
-@@ -1877,6 +2090,18 @@
+@@ -1877,6 +2077,18 @@
           }
        }
     }
@@ -300,7 +287,7 @@
  }
  
  
-@@ -3672,6 +3897,8 @@
+@@ -3672,6 +3884,8 @@
        if (gallivm_perf & GALLIVM_PERF_NO_AOS_SAMPLING) {
           use_aos = 0;
        }

@@ -229,6 +229,9 @@ fn tune_malloc() {
 }
 
 fn main() {
+    // translate as a Mac's GPU computes (metal2vulkan's like-a-mac lowering; measured in tools/gpu-precision), so
+    // what juicebox renders matches a Mac's bit for bit wherever the device allows
+    metal2vulkan::set_like_a_mac(true);
     tune_malloc();
     // x86Sim Speed 7: SIGUSR1 -> per-connection object counts on stderr (next request)
     // SAFETY: the handler only bumps an atomic.
