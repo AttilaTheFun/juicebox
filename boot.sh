@@ -228,7 +228,13 @@ if [ -z "$METAL_HOST_READY" ] && [ -x "$MTLVK_BIN" ]; then
 	# (MTLVK_VRAM_TARGETS=0 turns mtlvk's "VRAM render targets" off: every render target over an IOSurface is then
 	# drawn in the surface's own pages. Slower, and some 3 GB more memory with a simulator up; for telling whether a
 	# missing picture is theirs. patches/mtlvk-vram-target-read.patch was one.)
-	(setsid "$MTLVK_BIN" "$MTLVK_SOCKET" > /tmp/macos-mtlvk.log 2>&1 < /dev/null & echo $! > /tmp/macos-mtlvk.pid)
+	# (juicebox's lavapipe where the image has it, mesa/README.md, and none of the host's Vulkan layers)
+	MTLVK_ICD=$(ls /opt/juicebox-mesa/share/vulkan/icd.d/lvp_icd.*.json 2>/dev/null | head -1)
+	if [ -n "$MTLVK_ICD" ]; then
+		(VK_DRIVER_FILES="$MTLVK_ICD" VK_ICD_FILENAMES="$MTLVK_ICD" VK_LOADER_LAYERS_DISABLE='~all~' setsid "$MTLVK_BIN" "$MTLVK_SOCKET" > /tmp/macos-mtlvk.log 2>&1 < /dev/null & echo $! > /tmp/macos-mtlvk.pid)
+	else
+		(setsid "$MTLVK_BIN" "$MTLVK_SOCKET" > /tmp/macos-mtlvk.log 2>&1 < /dev/null & echo $! > /tmp/macos-mtlvk.pid)
+	fi
 	for i in $(seq 1 50); do [ -S "$MTLVK_SOCKET" ] && break; sleep 0.1; done
 fi
 # (a small environment: process 1 inherits it)
