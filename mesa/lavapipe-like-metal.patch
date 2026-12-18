@@ -894,7 +894,7 @@
  static inline bool
  format_expands_to_float_soa(const struct util_format_description *format_desc)
  {
-@@ -156,9 +217,75 @@ format_expands_to_float_soa(const struct util_format_description *format_desc)
+@@ -156,9 +217,90 @@ format_expands_to_float_soa(const struct util_format_description *format_desc)
         format_desc->colorspace == UTIL_FORMAT_COLORSPACE_SRGB) {
        return true;
     }
@@ -903,6 +903,26 @@
     return false;
  }
  
++/* juicebox: floats to 8-bit codes (in 32-bit lanes), clamped and v·255 rounded exactly to the nearest code, as a Mac
++ * writes them (in f32, v·255 can round onto a tie: done in f64, where it is exact) */
++static LLVMValueRef
++lp_build_unorm8_code_exact(struct gallivm_state *gallivm, struct lp_type f32_type, LLVMValueRef v)
++{
++   LLVMBuilderRef builder = gallivm->builder;
++   struct lp_build_context f32_bld;
++   struct lp_type f64_type = f32_type, i32_type = lp_int_type(f32_type);
++   char intrinsic[32];
++   f64_type.width = 64;
++   lp_build_context_init(&f32_bld, gallivm, f32_type);
++   v = lp_build_clamp_zero_one_nanzero(&f32_bld, v);
++   LLVMTypeRef f64_vec = lp_build_vec_type(gallivm, f64_type);
++   v = LLVMBuildFPExt(builder, v, f64_vec, "");
++   v = LLVMBuildFMul(builder, v, lp_build_const_vec(gallivm, f64_type, 255.0), "");
++   lp_format_intrinsic(intrinsic, sizeof intrinsic, "llvm.round", f64_vec);
++   v = lp_build_intrinsic_unary(builder, intrinsic, f64_vec, v);
++   return LLVMBuildFPToSI(builder, v, lp_build_vec_type(gallivm, i32_type), "");
++}
++
 +/* juicebox: SoA floats packed into an 8-bit unorm RGBA format, each clamped and rounded to the nearest code */
 +static LLVMValueRef
 +lp_build_float_to_unorm8_packed(struct gallivm_state *gallivm,
@@ -911,16 +931,11 @@
 +                                LLVMValueRef *src)
 +{
 +   LLVMBuilderRef builder = gallivm->builder;
-+   struct lp_build_context f32_bld;
 +   struct lp_type int32_type = lp_int_type(src_type);
 +   LLVMValueRef code[4], dst;
 +
-+   lp_build_context_init(&f32_bld, gallivm, src_type);
-+   for (unsigned chan = 0; chan < 4; chan++) {
-+      LLVMValueRef v = lp_build_clamp_zero_one_nanzero(&f32_bld, src[chan]);
-+      v = lp_build_mul(&f32_bld, v, lp_build_const_vec(gallivm, src_type, 255.0f));
-+      code[chan] = lp_build_iround(&f32_bld, v);
-+   }
++   for (unsigned chan = 0; chan < 4; chan++)
++      code[chan] = lp_build_unorm8_code_exact(gallivm, src_type, src[chan]);
 +   dst = lp_build_zero(gallivm, int32_type);
 +   for (unsigned chan = 0; chan < dst_fmt->nr_channels; chan++) {
 +      if (dst_fmt->swizzle[chan] <= PIPE_SWIZZLE_W) {
@@ -970,7 +985,7 @@
  
  /**
   * Retrieves the type representing the memory layout for a format
-@@ -1838,6 +1965,12 @@ lp_blend_type_from_format_desc(const struct util_format_description *format_desc
+@@ -1838,6 +1980,12 @@ lp_blend_type_from_format_desc(const struct util_format_description *format_desc
           type->width = format_desc->channel[i].size;
     }
  
@@ -983,7 +998,7 @@
     if (type->floating) {
        type->width = 32;
     } else {
-@@ -2089,6 +2222,8 @@ convert_to_blend_type(struct gallivm_state *gallivm,
+@@ -2089,6 +2237,8 @@ convert_to_blend_type(struct gallivm_state *gallivm,
           }
           if (src_fmt->format == PIPE_FORMAT_R11G11B10_FLOAT) {
              lp_build_r11g11b10_to_float(gallivm, tmps, tmpsoa);
@@ -992,7 +1007,7 @@
           } else {
              lp_build_unpack_rgba_soa(gallivm, src_fmt, dst_type, tmps, tmpsoa);
           }
-@@ -2103,6 +2238,7 @@ convert_to_blend_type(struct gallivm_state *gallivm,
+@@ -2103,6 +2253,7 @@ convert_to_blend_type(struct gallivm_state *gallivm,
     /* Is the format arithmetic */
     is_arith = blend_type.length * blend_type.width != mem_type.width * mem_type.length;
     is_arith &= !(mem_type.width == 16 && mem_type.floating);
@@ -1000,7 +1015,7 @@
  
     /* Pad if necessary */
     if (!is_arith && src_type.length < dst_type.length) {
-@@ -2120,6 +2256,19 @@ convert_to_blend_type(struct gallivm_state *gallivm,
+@@ -2120,6 +2271,19 @@ convert_to_blend_type(struct gallivm_state *gallivm,
        is_arith = false;
     }
  
@@ -1020,7 +1035,7 @@
     if (!is_arith) {
        return;
     }
-@@ -2226,6 +2375,8 @@ convert_from_blend_type(struct gallivm_state *gallivm,
+@@ -2226,6 +2390,8 @@ convert_from_blend_type(struct gallivm_state *gallivm,
  
           if (src_fmt->format == PIPE_FORMAT_R11G11B10_FLOAT) {
              tmpdst = lp_build_float_to_r11g11b10(gallivm, tmpsoa);
@@ -1029,21 +1044,17 @@
           } else {
              tmpdst = lp_build_float_to_srgb_packed(gallivm, src_fmt,
                                                     src_type, tmpsoa);
-@@ -2291,6 +2442,22 @@ convert_from_blend_type(struct gallivm_state *gallivm,
+@@ -2291,6 +2457,18 @@ convert_from_blend_type(struct gallivm_state *gallivm,
        is_arith = false;
     }
  
-+   /* juicebox: float32 to bytes, clamped and rounded to the nearest code (as lp_build_float_to_unorm8_packed) */
++   /* juicebox: float32 to bytes, clamped and rounded to the nearest code (lp_build_unorm8_code_exact) */
 +   if (blends_unorm8_in_float_rows(src_fmt)) {
-+      struct lp_build_context f32_bld;
 +      struct lp_type i8_type = dst_type;
 +      assert(src_type.floating && src_type.width == 32);
 +      i8_type.length = src_type.length;
-+      lp_build_context_init(&f32_bld, gallivm, src_type);
 +      for (i = 0; i < num_srcs; ++i) {
-+         LLVMValueRef v = lp_build_clamp_zero_one_nanzero(&f32_bld, src[i]);
-+         v = lp_build_mul(&f32_bld, v, lp_build_const_vec(gallivm, src_type, 255.0f));
-+         v = lp_build_iround(&f32_bld, v);
++         LLVMValueRef v = lp_build_unorm8_code_exact(gallivm, src_type, src[i]);
 +         dst[i] = LLVMBuildTrunc(builder, v, lp_build_vec_type(gallivm, i8_type), "");
 +      }
 +      return;
@@ -1052,7 +1063,7 @@
     /* Remove any padding */
     if (!is_arith && (src_type.length % mem_type.length)) {
        src_type.length -= (src_type.length % mem_type.length);
-@@ -2477,7 +2644,7 @@ convert_alpha(struct gallivm_state *gallivm,
+@@ -2477,7 +2655,7 @@ convert_alpha(struct gallivm_state *gallivm,
   * Also generates the read & write from colour buffer
   */
  static void
@@ -1061,7 +1072,7 @@
                            unsigned rt,
                            struct lp_fragment_shader_variant *variant,
                            enum pipe_format out_format,
-@@ -2741,7 +2908,7 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+@@ -2741,7 +2919,7 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
      * Note: for 16bit sizes really need matching pack conversion code
      */
     bool twiddle_after_convert = false;
@@ -1070,7 +1081,7 @@
        twiddle_after_convert = true;
     }
  
-@@ -2842,7 +3009,8 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+@@ -2842,7 +3020,8 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
     lp_build_conv(gallivm, fs_type, blend_type, &blend_color, 1,
                   &blend_color, 1);
  
@@ -1080,7 +1091,7 @@
        /*
         * since blending is done with floats, there was no conversion.
         * However, the rules according to fixed point renderbuffers still
-@@ -3092,6 +3260,14 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+@@ -3092,6 +3271,14 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
      * used for SRGB here and I think OpenGL expects this to work as expected
      * (that is incoming values converted to srgb then logic op applied).
      */
@@ -1095,7 +1106,7 @@
     for (unsigned i = 0; i < src_count; ++i) {
        dst[i] = lp_build_blend_aos(gallivm,
                                    &variant->key.blend,
-@@ -3110,8 +3286,13 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+@@ -3110,8 +3297,13 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
                                    pad_inline ? 4 : dst_channels);
     }
  
@@ -1109,7 +1120,7 @@
  
     /* Split the blend rows back to memory rows */
     if (dst_count > src_count) {
-@@ -3157,6 +3338,58 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+@@ -3157,6 +3349,58 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
  }
  
  
