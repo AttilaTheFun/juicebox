@@ -1,7 +1,8 @@
 # juicebox's runtime release (Logan, 2026-12-18: a workflow, dispatched by hand, main only): the runtime bundle
 # (docs/runtime-bundle.md) built from this commit on Nimbus' `ci` runner, checked by building rules_applejuice's
 # examples/ios_app from it as a Mac would (HelloJuice_is_the_macs: the IPA byte for byte the Mac's), and a draft
-# release made with the asset and its sha256, which Logan publishes. The asset holds open-source code only, with
+# release made with the asset, its sha256 and its proof (proof.zip: the runtime's tests and that check, by build_tools'
+# tests-proof; proof-diff.json against the release before's), which Logan publishes. The asset holds open-source code only, with
 # its licenses inside (licenses/NOTICE.md); never a file of Apple's, never the Mac GPU's rcp/rsqrt tables. Apple's
 # xip and restore image are fetched only for the check, from Nimbus' private file server, and leave nothing behind.
 name: release
@@ -34,6 +35,9 @@ jobs:
       MESA_SHA256: bce5f7fbebb934373b86c999a064d52fb5065878dc57f287f95346648ec832e9
       IPSW_URL: https://github.com/blacktop/ipsw/releases/download/v3.1.752/ipsw_3.1.752_linux_arm64.tar.gz
       IPSW_SHA256: 306c20b31d7478b7154cd27209603fbd4fb0bab28025226fa946f66ac1a3376d
+      VERSION: ${{ inputs.version }}
+      # the shared tools, by tag (AttilaTheFun/build_tools): tests-proof and proof-diff
+      BUILD_TOOLS_VERSION: v0.11.4
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Darling under the bundle's placeholder prefix, applehost into it
@@ -53,6 +57,8 @@ jobs:
           ninja -C build -j "$JOBS" > "$RUNNER_TEMP/mesa.log" && ninja -C build install > /dev/null
       - name: The runtime's programs, mtlvk and ipsw; the bundle and its asset
         run: |
+          # (the runtime's tests first: their log is the proof's)
+          (cd runtime && swift build -j "$JOBS" --build-tests && set -o pipefail && swift test --skip-build 2>&1 | tee "$RUNNER_TEMP/runtime-tests.log")
           (cd runtime && swift build -j "$JOBS" -c release --static-swift-stdlib)
           B=$(cd runtime && swift build -c release --static-swift-stdlib --show-bin-path)
           (cd mtlvk && ~/.cargo/bin/cargo build --release --locked -j "$JOBS" -q)
@@ -87,16 +93,33 @@ jobs:
           sed -i "s|^applejuice.runtime(.*|applejuice.runtime(urls = [\"file://$RUNNER_TEMP/$ASSET\"], sha256 = \"$S\")|" MODULE.bazel
           sed -i "s|https://updates.cdn-apple.com/[^\"]*|file:///srv/apple/macos.ipsw|" MODULE.bazel
           bazel run --remote_cache= @applejuice//:up
-          bazel test --remote_cache= --test_output=errors //:HelloJuice_is_the_macs
+          set -o pipefail
+          bazel test --remote_cache= --test_output=errors //:HelloJuice_is_the_macs 2>&1 | tee "$RUNNER_TEMP/hellojuice.log"
+          # (tests-proof reads XCTest's and Swift Testing's totals; Bazel's "Executed 1 out of 1 test: 1 test passes",
+          # which pipefail has just made sure of, said in Swift Testing's words)
+          echo "Test run with 1 test passed (Bazel: //:HelloJuice_is_the_macs)" >> "$RUNNER_TEMP/hellojuice.log"
       - if: always()
         name: Down; Apple's files gone
         run: |
           (cd "$RUNNER_TEMP/rules_applejuice/examples/ios_app" 2>/dev/null && bazel run --remote_cache= @applejuice//:down; bazel clean --expunge) || true
           rm -rf /srv/apple
+      - name: The proof (build_tools' tests-proof) and its comparison with the release before's (proof-diff)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone --quiet --depth 1 --branch "$BUILD_TOOLS_VERSION" https://github.com/AttilaTheFun/build_tools.git "$RUNNER_TEMP/build_tools"
+          swift build -c release --package-path "$RUNNER_TEMP/build_tools" --product tests-proof
+          swift build -c release --package-path "$RUNNER_TEMP/build_tools" --product proof-diff
+          bin="$(swift build -c release --package-path "$RUNNER_TEMP/build_tools" --show-bin-path)"
+          cd "$RUNNER_TEMP"
+          "$bin/tests-proof" --out proof --zip proof.zip --app juicebox --version "$VERSION" \
+            "runtime=The runtime's tests (Linux)=$RUNNER_TEMP/runtime-tests.log" \
+            "hellojuice=HelloJuice from the asset, byte for byte a Mac's (rules_applejuice)=$RUNNER_TEMP/hellojuice.log"
+          "$bin/proof-diff" make proof.zip --out proof-diff.json
       - name: The draft release (Logan publishes it)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "juicebox runtime $TAG" \
-            --notes "juicebox's runtime bundle for rules_applejuice (docs/runtime-bundle.md), built from $GITHUB_SHA by run $GITHUB_RUN_ID and checked by rules_applejuice's examples/ios_app (HelloJuice byte for byte a Mac's). Open-source code only; its licenses and sources are in licenses/NOTICE.md inside it. sha256: $(cut -d' ' -f1 "$RUNNER_TEMP/$ASSET.sha256")" \
-            "$RUNNER_TEMP/$ASSET" "$RUNNER_TEMP/$ASSET.sha256"
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Juicebox runtime $VERSION" \
+            --notes "juicebox's runtime bundle for rules_applejuice (docs/runtime-bundle.md), built from $GITHUB_SHA by run $GITHUB_RUN_ID and checked by rules_applejuice's examples/ios_app (HelloJuice byte for byte a Mac's); its proof (proof.zip) is the runtime's tests and that check. Open-source code only; its licenses and sources are in licenses/NOTICE.md inside it. sha256: $(cut -d' ' -f1 "$RUNNER_TEMP/$ASSET.sha256")" \
+            "$RUNNER_TEMP/$ASSET" "$RUNNER_TEMP/$ASSET.sha256" "$RUNNER_TEMP/proof.zip" "$RUNNER_TEMP/proof-diff.json"
