@@ -664,7 +664,7 @@
      'gallivm/lp_bld_arit_overflow.h',
 --- a/src/gallium/drivers/llvmpipe/lp_bld_blend.c
 +++ b/src/gallium/drivers/llvmpipe/lp_bld_blend.c
-@@ -188,6 +188,24 @@ lp_build_blend_func(struct lp_build_context *bld,
+@@ -188,6 +188,30 @@ lp_build_blend_func(struct lp_build_context *bld,
   * due to unorm values not going above 1.0 meaning factorisation can change results.
   * e.g. (0.9 * 0.9) + (0.9 * 0.9) != 0.9 * (0.9 + 0.9) as result of + is always <= 1.
   */
@@ -675,6 +675,12 @@
 + * (to nearest even: lp_half_nearest_even).
 + */
 +_Thread_local bool lp_blend_half_like_metal = false;
++/*
++ * juicebox: set with lp_blend_half_like_metal for a one-channel attachment (R8Unorm), which a Mac blends with
++ * complementary factors as a lerp: d + RTE16(s - d)·Fs, rounded once to half (measured:
++ * tools/gpu-precision/r8blend.swift; two- and four-channel attachments blend as above).
++ */
++_Thread_local bool lp_blend_half_lerp_like_metal = false;
 +
 +/* x (f32) rounded to the nearest half (even), kept in f32 */
 +static LLVMValueRef
@@ -689,7 +695,7 @@
  LLVMValueRef
  lp_build_blend(struct lp_build_context *bld,
                 enum pipe_blend_func func,
-@@ -202,6 +220,17 @@ lp_build_blend(struct lp_build_context *bld,
+@@ -202,6 +226,24 @@ lp_build_blend(struct lp_build_context *bld,
  {
     LLVMValueRef result, src_term, dst_term;
  
@@ -697,6 +703,13 @@
 +       (func == PIPE_BLEND_ADD || func == PIPE_BLEND_SUBTRACT || func == PIPE_BLEND_REVERSE_SUBTRACT)) {
 +      if (optimise_only)
 +         return NULL;
++      if (lp_blend_half_lerp_like_metal && func == PIPE_BLEND_ADD &&
++          lp_build_blend_factor_complementary(factor_src, factor_dst) && factor_src < factor_dst) {
++         LLVMValueRef d = lp_build_round_to_half(bld, dst);
++         LLVMValueRef diff = lp_build_round_to_half(bld, lp_build_sub(bld, src, d));
++         return lp_build_round_to_half(bld, lp_build_add(bld, d,
++                                       lp_build_mul(bld, lp_build_round_to_half(bld, src_factor), diff)));
++      }
 +      src_term = lp_build_round_to_half(bld, lp_build_mul(bld, src, lp_build_round_to_half(bld, src_factor)));
 +      /* the destination is a half already, or (an 8-bit unorm one, read in float) rounded to one */
 +      dst_term = lp_build_mul(bld, lp_build_round_to_half(bld, dst), lp_build_round_to_half(bld, dst_factor));
@@ -709,11 +722,12 @@
        if (lp_build_blend_factor_complementary(factor_src, factor_dst)) {
 --- a/src/gallium/drivers/llvmpipe/lp_bld_blend.h
 +++ b/src/gallium/drivers/llvmpipe/lp_bld_blend.h
-@@ -41,6 +41,8 @@ struct lp_build_context;
+@@ -41,6 +41,9 @@ struct lp_build_context;
  struct lp_build_mask_context;
  
  
 +extern _Thread_local bool lp_blend_half_like_metal;
++extern _Thread_local bool lp_blend_half_lerp_like_metal;
 +
  LLVMValueRef
  lp_build_blend(struct lp_build_context *bld,
@@ -744,7 +758,7 @@
     mesa_bytes_to_hex(cache_id, blake3, BLAKE3_KEY_LEN);
 --- a/src/gallium/drivers/llvmpipe/lp_state_fs.c
 +++ b/src/gallium/drivers/llvmpipe/lp_state_fs.c
-@@ -149,6 +149,59 @@ is_arithmetic_format(const struct util_format_description *format_desc)
+@@ -149,6 +149,67 @@ is_arithmetic_format(const struct util_format_description *format_desc)
   * to floats for blending, and furthermore has "natural" packed AoS ->
   * unpacked SoA conversion.
   */
@@ -763,6 +777,14 @@
 + * the value (as lp_build_float_to_unorm8_packed).
 + */
 +static _Thread_local bool lp_unorm8_small_float_blend = false;
++
++/*
++ * juicebox: whether the color output an 8-bit unorm attachment blends in float is half: a Mac blends a half output
++ * in half and a float one in float (r8blend.swift). metal2vulkan widens Metal's half outputs to 32 bits and marks
++ * them RelaxedPrecision (with like-a-mac), which spirv_to_nir keeps as the variable's precision.
++ */
++static _Thread_local bool lp_unorm8_half_output = false;
++
 +
 +static inline bool
 +is_plain_unorm8_r_rg(const struct util_format_description *format_desc)
@@ -804,7 +826,7 @@
  static inline bool
  format_expands_to_float_soa(const struct util_format_description *format_desc)
  {
-@@ -156,9 +209,41 @@ format_expands_to_float_soa(const struct util_format_description *format_desc)
+@@ -156,9 +217,41 @@ format_expands_to_float_soa(const struct util_format_description *format_desc)
         format_desc->colorspace == UTIL_FORMAT_COLORSPACE_SRGB) {
        return true;
     }
@@ -846,7 +868,7 @@
  
  /**
   * Retrieves the type representing the memory layout for a format
-@@ -1838,6 +1923,12 @@ lp_blend_type_from_format_desc(const struct util_format_description *format_desc
+@@ -1838,6 +1931,12 @@ lp_blend_type_from_format_desc(const struct util_format_description *format_desc
           type->width = format_desc->channel[i].size;
     }
  
@@ -859,7 +881,7 @@
     if (type->floating) {
        type->width = 32;
     } else {
-@@ -2103,6 +2194,7 @@ convert_to_blend_type(struct gallivm_state *gallivm,
+@@ -2103,6 +2202,7 @@ convert_to_blend_type(struct gallivm_state *gallivm,
     /* Is the format arithmetic */
     is_arith = blend_type.length * blend_type.width != mem_type.width * mem_type.length;
     is_arith &= !(mem_type.width == 16 && mem_type.floating);
@@ -867,7 +889,7 @@
  
     /* Pad if necessary */
     if (!is_arith && src_type.length < dst_type.length) {
-@@ -2120,6 +2212,19 @@ convert_to_blend_type(struct gallivm_state *gallivm,
+@@ -2120,6 +2220,19 @@ convert_to_blend_type(struct gallivm_state *gallivm,
        is_arith = false;
     }
  
@@ -887,7 +909,7 @@
     if (!is_arith) {
        return;
     }
-@@ -2226,6 +2331,8 @@ convert_from_blend_type(struct gallivm_state *gallivm,
+@@ -2226,6 +2339,8 @@ convert_from_blend_type(struct gallivm_state *gallivm,
  
           if (src_fmt->format == PIPE_FORMAT_R11G11B10_FLOAT) {
              tmpdst = lp_build_float_to_r11g11b10(gallivm, tmpsoa);
@@ -896,7 +918,7 @@
           } else {
              tmpdst = lp_build_float_to_srgb_packed(gallivm, src_fmt,
                                                     src_type, tmpsoa);
-@@ -2291,6 +2398,22 @@ convert_from_blend_type(struct gallivm_state *gallivm,
+@@ -2291,6 +2406,22 @@ convert_from_blend_type(struct gallivm_state *gallivm,
        is_arith = false;
     }
  
@@ -919,7 +941,7 @@
     /* Remove any padding */
     if (!is_arith && (src_type.length % mem_type.length)) {
        src_type.length -= (src_type.length % mem_type.length);
-@@ -2477,7 +2600,7 @@ convert_alpha(struct gallivm_state *gallivm,
+@@ -2477,7 +2608,7 @@ convert_alpha(struct gallivm_state *gallivm,
   * Also generates the read & write from colour buffer
   */
  static void
@@ -928,7 +950,7 @@
                            unsigned rt,
                            struct lp_fragment_shader_variant *variant,
                            enum pipe_format out_format,
-@@ -2741,7 +2864,7 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+@@ -2741,7 +2872,7 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
      * Note: for 16bit sizes really need matching pack conversion code
      */
     bool twiddle_after_convert = false;
@@ -937,7 +959,7 @@
        twiddle_after_convert = true;
     }
  
-@@ -2842,7 +2965,8 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+@@ -2842,7 +2973,8 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
     lp_build_conv(gallivm, fs_type, blend_type, &blend_color, 1,
                   &blend_color, 1);
  
@@ -947,22 +969,26 @@
        /*
         * since blending is done with floats, there was no conversion.
         * However, the rules according to fixed point renderbuffers still
-@@ -3092,6 +3216,10 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+@@ -3092,6 +3224,13 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
      * used for SRGB here and I think OpenGL expects this to work as expected
      * (that is incoming values converted to srgb then logic op applied).
      */
-+   /* juicebox: a 16-bit float attachment blends as Metal on a Mac does (lp_bld_blend.c) */
++   /* juicebox: a 16-bit float attachment blends as Metal on a Mac does (lp_bld_blend.c); an 8-bit unorm one so
++    * when the shader's output is half (else in float, as a Mac blends a float output) */
 +   lp_blend_half_like_metal = (util_format_is_float(out_format) &&
 +      util_format_get_component_bits(out_format, UTIL_FORMAT_COLORSPACE_RGB, 0) == 16) ||
-+      lp_unorm8_float_blend || lp_unorm8_small_float_blend;
++      ((lp_unorm8_float_blend || lp_unorm8_small_float_blend) && lp_unorm8_half_output);
++   lp_blend_half_lerp_like_metal = lp_blend_half_like_metal && lp_unorm8_small_float_blend &&
++      out_format_desc->nr_channels == 1;
     for (unsigned i = 0; i < src_count; ++i) {
        dst[i] = lp_build_blend_aos(gallivm,
                                    &variant->key.blend,
-@@ -3110,8 +3238,11 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+@@ -3110,8 +3249,12 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
                                    pad_inline ? 4 : dst_channels);
     }
  
 +   lp_blend_half_like_metal = false;
++   lp_blend_half_lerp_like_metal = false;
 +   lp_half_nearest_even = variant->key.blend.rt[rt].blend_enable;
     convert_from_blend_type(gallivm, block_size, out_format_desc,
                             row_type, dst_type, dst, src_count);
@@ -970,10 +996,28 @@
  
     /* Split the blend rows back to memory rows */
     if (dst_count > src_count) {
-@@ -3157,6 +3288,37 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+@@ -3157,6 +3300,58 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
  }
  
  
++static bool
++color_output_is_half(const nir_shader *nir, unsigned rt)
++{
++   if (!nir)
++      return false;
++   nir_foreach_shader_out_variable(var, (nir_shader *)nir) {
++      if (var->data.location < FRAG_RESULT_DATA0)
++         continue;
++      int slots = nir_variable_count_slots(var, var->type);
++      for (int s = 0; s < slots; s++) {
++         if (get_cbuf_location(var, s) == rt && var->data.index == 0)
++            return var->data.precision == GLSL_PRECISION_MEDIUM || var->data.precision == GLSL_PRECISION_LOW;
++      }
++   }
++   return false;
++}
++
++
 +static void
 +generate_unswizzled_blend(struct gallivm_state *gallivm,
 +                          unsigned rt,
@@ -998,10 +1042,13 @@
 +   lp_unorm8_small_float_blend = variant->key.blend.rt[rt].blend_enable &&
 +      !variant->key.blend.logicop_enable &&
 +      is_plain_unorm8_r_rg(util_format_description(out_format));
++   lp_unorm8_half_output = (lp_unorm8_float_blend || lp_unorm8_small_float_blend) &&
++      color_output_is_half(variant->shader->base.ir.nir, rt);
 +   generate_unswizzled_blend_impl(gallivm, rt, variant, out_format, num_fs, fs_type, fs_mask, fs_out_color,
 +                                  context_type, context_ptr, color_type, color_ptr, stride, partial_mask, do_branch);
 +   lp_unorm8_float_blend = false;
 +   lp_unorm8_small_float_blend = false;
++   lp_unorm8_half_output = false;
 +}
 +
 +
