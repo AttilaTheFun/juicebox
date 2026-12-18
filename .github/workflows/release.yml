@@ -48,10 +48,9 @@ jobs:
           bash build-applehost.sh "$RUNNER_TEMP/darling" "$P/libexec/darling/usr/libexec/darling/applehost"
       - name: Mesa with mesa/lavapipe-like-metal.patch (mesa/README.md)
         run: |
-          apt-get update -q > /dev/null
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -q meson python3-mako python3-yaml python3-ply glslang-tools libdrm-dev libelf-dev byacc flex bison llvm-22-dev libclang-cpp22-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-dri3-dev libxcb-present-dev libxcb-randr0-dev libxcb-shm0-dev libxcb-xfixes0-dev libxshmfence-dev libxrandr-dev libxext-dev libxxf86vm-dev libwayland-dev wayland-protocols libwayland-egl-backend-dev zlib1g-dev libzstd-dev libexpat1-dev pkg-config > /dev/null
-          cd "$RUNNER_TEMP" && curl -fsSLO "https://archive.mesa3d.org/$MESA.tar.xz" && echo "$MESA_SHA256  $MESA.tar.xz" | sha256sum -c
-          tar xf "$MESA.tar.xz" && cd "$MESA" && patch -p1 < "$GITHUB_WORKSPACE/mesa/lavapipe-like-metal.patch"
+          # (the CI image has Mesa's build deps, LLVM 22 and the tarball: tools/image/build-ci.sh's packages)
+          cd "$RUNNER_TEMP" && echo "$MESA_SHA256  /opt/src/$MESA.tar.xz" | sha256sum -c
+          tar xf "/opt/src/$MESA.tar.xz" && cd "$MESA" && patch -p1 < "$GITHUB_WORKSPACE/mesa/lavapipe-like-metal.patch"
           printf "[binaries]\nllvm-config = '/usr/lib/llvm-22/bin/llvm-config'\n" > native.ini
           meson setup build --native-file native.ini -Dprefix=/opt/juicebox-mesa -Dbuildtype=release -Dgallium-drivers= -Dvulkan-drivers=swrast -Dplatforms=x11,wayland -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dllvm=enabled -Dshared-llvm=enabled -Dvideo-codecs= -Dvulkan-layers= -Dtools= -Dbuild-tests=false > "$RUNNER_TEMP/meson.log"
           ninja -C build -j "$JOBS" > "$RUNNER_TEMP/mesa.log" && ninja -C build install > /dev/null
