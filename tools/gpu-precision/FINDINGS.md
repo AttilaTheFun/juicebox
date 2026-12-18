@@ -64,3 +64,25 @@ some `c + a*b`. Half: `length`, `normalize`, `dot`, and fused forms (`a + b*c` a
 
 Bit-exact results would need each approximation fitted black-box, function by function: open-ended (Manager asked,
 2026-12-18).
+
+## 2026-12-18: blending into 8-bit unorm, filtering exactly, and where the icon still differs
+
+Measured with `exact.swift` and `sample8.swift` (linear sampling of R8Unorm, RGBA8Unorm, BGRA8Unorm and RG32Float, read
+as float and as half), on the same kind of VM; every model below matches the Mac's outputs bit for bit (65,536/65,536,
+or 16,384/16,384 pixels per channel).
+
+| Operation | Mac (VM) |
+|---|---|
+| Blend into BGRA8Unorm, source over, straight and premultiplied | in half, as into RGBA16Float: the destination byte read as `RTE16(b/255)`, `RTE16( d·RTE16(1−αs) + RTE16(s·Fs) )`, then written as `round(v·255)` (the half's exact product, to nearest) |
+| Linear sampling of a float texture (RGBA32Float, RG32Float) | weights rounded half up to 8 fractional bits; the exact weighted sum of the four texels, rounded once to f32, ties away from zero |
+| Linear sampling of RGBA16Float | the same sum rounded to half, ties away from zero, matches 99.72%: the rest are values just below a tie that the Mac rounds down, so its sum is not exact here (not fitted) |
+| Linear sampling of an 8-bit unorm texture (R8, RGBA8, BGRA8), read as float or half | the same weights; the exact sum in bytes, rounded half up to 1/16 of a byte (12 bits), then `k/4080` rounded to nearest |
+| A float texture's sample read as half (`texture2d<half>` of RG32Float) | the f32 value rounded toward zero |
+| half `dot` | `fma` chain in half: each step rounded to half (65,536/65,536); `length` = `RTE16(sqrt(dot))`, `normalize(v)` = `RTE16(v·RTE16(rsqrt(dot)))` |
+
+actool's last step is on the CPU: Core Graphics draws the 1024 px render, as 16-bit unorm Display P3 premultiplied RGBA
+(bitmap info 0x1003), into each icon size's 8-bit sRGB context with high interpolation. Captured on both sides (a
+`CGContextDrawImage` interposer in actool's `ibtoold`, a re-signed copy in a throwaway VM only), the 1024 px image
+differs in 42,716 of its 1,048,576 pixels, by one half-precision step of the value, never in alpha: a dotted lattice
+over the background, the glass rim, and lines inside the glyph's shapes. The CPU step itself is Apple's code running
+unchanged, so these come from the GPU passes.
