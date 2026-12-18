@@ -50,9 +50,7 @@ and used with `VK_ICD_FILENAMES=/opt/juicebox-mesa/share/vulkan/icd.d/lvp_icd.aa
 Clear mtlvk's pipeline cache (`~/.cache/metal2vulkan-rt`) when changing drivers: both report the same device, so its
 cached pipelines would be reused.
 
-Shader arithmetic is metal2vulkan's like-a-mac lowering (AttilaTheFun/metal2vulkan#1, switched on in mtlvk by
-`MTLVK_LIKE_A_MAC=1`, which rules_applejuice's `applejuice up` sets; a desktop boot leaves it off: WindowServer's first
-login on lavapipe took 45 s with it rather than 1 s): multiply-adds fused as Apple's compiler fuses them, `dot` as its
+Shader arithmetic is metal2vulkan's like-a-mac lowering (AttilaTheFun/metal2vulkan#1, on in mtlvk by default; `MTLVK_LIKE_A_MAC=0` turns it off): multiply-adds fused as Apple's compiler fuses them, `dot` as its
 chain of fused multiply-adds, `mix` in Metal's form, and every narrowing to half kept.
 
 A probe for finding which operations a workload depends on: `JUICEBOX_PERTURB=<exp2|log2|sin|cos|pow>` in mtlvk's
