@@ -95,7 +95,13 @@ pub fn budget_summary(device: &metal2vulkan_runtime::Device) -> String {
 /// census: its memory by class, textures, kernels and render contents alive.
 pub fn gauges_summary(device: &metal2vulkan_runtime::Device) -> String {
     let g = device.counters().gauges();
-    format!("rt: {g:?}")
+    // (where a pipeline's make goes: the translator's lowering, and the driver's vkCreate*Pipelines, e.g. lavapipe's
+    // LLVM; thread-seconds, summed over the threads that made them)
+    let m = device.counters().metrics();
+    format!(
+        "makes: translations {} ({} loaded) {:.1} s, pipelines {} {:.1} s | rt: {g:?}",
+        m.translations, m.translations_loaded, m.translation_nanos as f64 / 1e9, m.pipelines_created, m.pipeline_creation_nanos as f64 / 1e9
+    )
 }
 
 /// Starts the MTLVK_MEMSTATS thread.
