@@ -25,8 +25,8 @@ import Darwin
 ///   relocate.json        the placeholder, and the files and links that hold it
 ///
 /// The placeholder is a long fixed path; `relocate` rewrites it in place to wherever the bundle was unpacked, made up to
-/// the same length by a link in the bundle to itself (`<bundle>/___…` -> `.`), so no file changes size and every path
-/// stays an ordinary one.
+/// the same length by a directory in the bundle (`<bundle>/___…`) that its contents move into (a link to each left at
+/// the top), so no file changes size and Darling's tree has a real, canonical path.
 public enum RuntimeBundle {
     public struct Manifest: Codable {
         public var placeholder: String
@@ -57,18 +57,27 @@ public enum RuntimeBundle {
             throw RootError.failed("the bundle's path is \(replacement.count) bytes; its placeholder \(placeholder.count): unpack it at a path of at most \(placeholder.count - 2) bytes (and over \(placeholder.count - 257))")
         }
         if missing > 1 {
+            // the bundle's contents moved into a directory of that name, a link to each left where it was: Darling's
+            // tree is then reached by its real, canonical path (dyld took neither a link nor repeated slashes in it)
             let name = String(repeating: "_", count: missing - 1)
-            let link = here + "/" + name
+            let inner = here + "/" + name
             var st = stat()
-            if lstat(link, &st) != 0 { try FileOps.makeSymlink(".", at: link) }
+            if lstat(inner, &st) != 0 {
+                guard mkdir(inner, 0o755) == 0 else { throw RootError.system("mkdir \(inner)", errno) }
+                for entry in try FileManager.default.contentsOfDirectory(atPath: here) where entry != name && entry != "relocate.json" {
+                    try FileOps.move(here + "/" + entry, to: inner + "/" + entry)
+                    try FileOps.makeSymlink(name + "/" + entry, at: here + "/" + entry)
+                }
+            }
             replacement += Array(("/" + name).utf8)
         }
         // (the prefix as Darling now has it compiled in, for the boot: iokitd's job names Darling's tree by this same
         // string, which dyld takes as DYLD_ROOT_PATH only when it is the one darlingserver gives)
         try FileOps.writeText(String(decoding: replacement, as: UTF8.self) + "\n", to: here + "/relocated-prefix", mode: 0o644)
         var rewritten = 0
+        let root = String(decoding: replacement, as: UTF8.self)
         for relative in manifest.files {
-            let path = here + "/" + relative
+            let path = root + "/" + relative
             guard var bytes = FileManager.default.contents(atPath: path).map({ [UInt8]($0) }) else {
                 throw RootError.missing("\(path): listed in relocate.json, not in the bundle")
             }
@@ -82,7 +91,7 @@ public enum RuntimeBundle {
             rewritten += 1
         }
         for relative in manifest.links {
-            let path = here + "/" + relative
+            let path = root + "/" + relative
             let target = try FileManager.default.destinationOfSymbolicLink(atPath: path)
             var bytes = Array(target.utf8)
             if replace(&bytes, placeholder, with: replacement) == 0 { continue }
