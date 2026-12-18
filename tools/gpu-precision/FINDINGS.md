@@ -86,3 +86,26 @@ actool's last step is on the CPU: Core Graphics draws the 1024 px render, as 16-
 differs in 42,716 of its 1,048,576 pixels, by one half-precision step of the value, never in alpha: a dotted lattice
 over the background, the glass rim, and lines inside the glyph's shapes. The CPU step itself is Apple's code running
 unchanged, so these come from the GPU passes.
+
+## 2026-12-18 (later): the icon is rendered by a different code path under juicebox
+
+The GPU arithmetic above is not what keeps Visor's icon from being identical. Captured on both sides with the tools
+here (all interposed into actool's own processes, public API only):
+
+- actool's ibtoold runs Icon Composer's `ictool --export-build-intermediary fully-specialize-for iOS`, then renders in
+  `AssetCatalogAgent-AssetRuntime` (spawnlog.c). Both sides do both; the intermediary is byte-identical.
+- The Metal device answers the same on both sides: every public capability (devcaps.swift) and every argument-less
+  query the helper made (devanswers.m), apart from ports and registry IDs.
+- But the helper takes another path under juicebox. The Mac's RenderBox allocates its layer textures from heaps, at
+  exact sizes (842x974, 496x503, ...), with RG16Float plus memoryless RGBA16Float and Depth32Float_Stencil8; under
+  juicebox it allocates them directly, at sizes rounded up to multiples of 16 or 32 and about 1.25 times larger
+  (1056x1216, 616x624, ...), with RG32Float (passcapture.m's texture log). The Mac's helper also does CoreUI's
+  theme/schema work (AppKit appearance), calls `RBDisplayList addShadowStyleWithRadius:offset:color:mode:` and
+  `RBShaderLibrary setBinaryArchiveURL:`; juicebox's calls none of them (libobjc's `instrumentObjcMessageSends`).
+- Not the host's sysctls: answering as the VM does (6 CPUs, 16 GiB, 16 KiB pages, its brand string; hostlike.c) changes
+  nothing. Host differences found (hostinfo.m): page size 4096 v 16384, 8 v 6 CPUs, memory 16.89 v 17.18 GB,
+  brand string, no hw.memsize_usable.
+
+So the remaining 38,930 differing pixels (of 1,048,576, one half-precision step each) mostly come from rendering a
+different scene: the next step is why the helper doesn't take the Mac's path (its environment: preferences,
+AppKit/WindowServer state, the binary archive), not more rounding fixes.

@@ -5,6 +5,7 @@
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
 #include <unistd.h>
+#include <mach-o/dyld.h>
 static void logLine(const char *s) {
     char p[512]; snprintf(p, sizeof p, "%s/probe-%d", getenv("PASSDUMP_DIR"), getpid());
     FILE *f = fopen(p, "a"); if (f) { fprintf(f, "%s\n", s); fclose(f); }
@@ -50,9 +51,21 @@ static void endEnc(id self, SEL _cmd) {
     NSMutableArray *list = objc_getAssociatedObject(cb, &kList);
     if (!list) { list = [NSMutableArray array]; objc_setAssociatedObject(cb, &kList, list, OBJC_ASSOCIATION_RETAIN); }
     id<MTLBlitCommandEncoder> blit = nil;
+    NSMutableString *desc = [NSMutableString stringWithFormat:@"pass %d of cb %p:", pass, cb];
     for (int a = 0; a < 8; a++) {
         id<MTLTexture> t = d.colorAttachments[a].texture;
-        if (!t || t.sampleCount > 1 || t.width < (NSUInteger)minw || t.storageMode == MTLStorageModeMemoryless || t.textureType != MTLTextureType2D) continue;
+        if (!t) continue;
+        [desc appendFormat:@" a%d f%lu %lux%lu s%lu m%lu load%lu store%lu%s", a, (unsigned long)t.pixelFormat, (unsigned long)t.width,
+            (unsigned long)t.height, (unsigned long)t.sampleCount, (unsigned long)t.storageMode, (unsigned long)d.colorAttachments[a].loadAction,
+            (unsigned long)d.colorAttachments[a].storeAction, d.colorAttachments[a].resolveTexture ? " resolve" : ""];
+        // a multisampled attachment: its resolve texture
+        NSUInteger slice = d.colorAttachments[a].slice, level = d.colorAttachments[a].level;
+        if (t.sampleCount > 1) {
+            t = d.colorAttachments[a].resolveTexture;
+            slice = d.colorAttachments[a].resolveSlice; level = d.colorAttachments[a].resolveLevel;
+            if (!t) continue;
+        }
+        if (t.sampleCount > 1 || t.width < (NSUInteger)minw || t.storageMode == MTLStorageModeMemoryless || t.textureType != MTLTextureType2D) continue;
         NSUInteger bpp = 0;
         switch (t.pixelFormat) {
             case MTLPixelFormatR8Unorm: bpp = 1; break;
@@ -66,12 +79,13 @@ static void endEnc(id self, SEL _cmd) {
         NSUInteger rb = t.width * bpp;
         id<MTLBuffer> buf = [[cb.device newBufferWithLength:rb * t.height options:MTLResourceStorageModeShared] autorelease];
         if (!blit) blit = [cb blitCommandEncoder];
-        [blit copyFromTexture:t sourceSlice:d.colorAttachments[a].slice sourceLevel:d.colorAttachments[a].level
+        [blit copyFromTexture:t sourceSlice:slice sourceLevel:level
                  sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(t.width, t.height, 1)
                      toBuffer:buf destinationOffset:0 destinationBytesPerRow:rb destinationBytesPerImage:rb * t.height];
         [list addObject:@[ @(pass), @(a), @(t.pixelFormat), @(t.width), @(t.height), @(rb), buf ]];
     }
     if (blit) [blit endEncoding];
+    logLine(desc.UTF8String);
     if (!ocommit) {
         Method m = class_getInstanceMethod(object_getClass(cb), @selector(commit));
         ocommit = method_getImplementation(m); method_setImplementation(m, (IMP)commitCB);
@@ -121,6 +135,16 @@ static id q1(id s, SEL c) {
 }
 static id q2(id s, SEL c, NSUInteger n) { logLine("newCommandQueueWithMaxCommandBufferCount"); return ((id (*)(id, SEL, NSUInteger))o2)(s, c, n); }
 static id q3(id s, SEL c) { logLine("newMTL4CommandQueue"); return ((id (*)(id, SEL))o3)(s, c); }
+static IMP otex;
+static id newTex(id s, SEL c, MTLTextureDescriptor *t) {
+    id r = ((id (*)(id, SEL, id))otex)(s, c, t);
+    char b[256];
+    snprintf(b, sizeof b, "tex f%lu %lux%lux%lu type%lu usage%lu storage%lu samples%lu mips%lu -> %s", (unsigned long)t.pixelFormat,
+             (unsigned long)t.width, (unsigned long)t.height, (unsigned long)t.depth, (unsigned long)t.textureType, (unsigned long)t.usage,
+             (unsigned long)t.storageMode, (unsigned long)t.sampleCount, (unsigned long)t.mipmapLevelCount, r ? "ok" : "nil");
+    logLine(b);
+    return r;
+}
 static void hookDevice(id d) {
     static int done;
     if (done || !d) return;
@@ -130,9 +154,22 @@ static void hookDevice(id d) {
     if ((m = class_getInstanceMethod(c, @selector(newCommandQueue)))) { o1 = method_getImplementation(m); method_setImplementation(m, (IMP)q1); }
     if ((m = class_getInstanceMethod(c, @selector(newCommandQueueWithMaxCommandBufferCount:)))) { o2 = method_getImplementation(m); method_setImplementation(m, (IMP)q2); }
     if ((m = class_getInstanceMethod(c, @selector(newMTL4CommandQueue)))) { o3 = method_getImplementation(m); method_setImplementation(m, (IMP)q3); }
+    if ((m = class_getInstanceMethod(c, @selector(newTextureWithDescriptor:)))) { otex = method_getImplementation(m); method_setImplementation(m, (IMP)newTex); }
     logLine(class_getName(c));
+    // where the rendering frameworks come from (macOS's own, or a platform runtime's)
+    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+        const char *img = _dyld_get_image_name(i);
+        if (strstr(img, "RenderBox") || strstr(img, "IconRendering") || strstr(img, "CoreUI.framework") || strstr(img, "RuntimeRoot")) {
+            char b[1024]; snprintf(b, sizeof b, "image %s", img); logLine(b);
+        }
+    }
+    const char *root = getenv("DYLD_ROOT_PATH");
+    char b[1024]; snprintf(b, sizeof b, "DYLD_ROOT_PATH %s", root ? root : "(none)"); logLine(b);
 }
+extern void instrumentObjcMessageSends(BOOL);
 __attribute__((constructor)) static void install(void) {
     if (!getenv("PASSDUMP_DIR")) return;
+    // every Objective-C message this process sends, to /tmp/msgSends-<pid> (libobjc's own tracing)
+    if (getenv("PASSDUMP_MSGSENDS")) instrumentObjcMessageSends(YES);
     char exe[256] = {0}; snprintf(exe, sizeof exe, "start %s", getprogname()); logLine(exe);
 }
