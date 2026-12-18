@@ -26,6 +26,13 @@ as a Mac's GPU does (measured black-box, tools/gpu-precision/FINDINGS.md):
     Compiled code reads the tables at fixed addresses, so llvmpipe's disk cache keys on whether they are loaded (and
     on `JUICEBOX_PERTURB`): a shader compiled with them is never read back by a process without them.
 
+  - on aarch64, a conversion to half that rounds to nearest even (no rounding given, or rtne) is the CPU's own
+    (`fptrunc`: FCVT under the default FPCR), its NaNs made the canonical `0x7E00` with their sign as NIR's lowering
+    made them, where llvmpipe had NIR lower every one (`nir_lower_fp16_casts`) to an if/else of integer operations.
+    The same bits (Visor's 16 Icon Composer images byte for byte either way), but shaders holding thousands of
+    conversions (metal2vulkan's like-a-mac lowering keeps every narrowing to half) went from 596,000 LLVM instructions
+    and 13.7 s to compile to 163,000 and 0.27 s; a cold desktop login with like-a-mac from 52.5 s to 8.4 s (6.9 s without).
+
   Every case above now matches a Mac in all of the measured values (tools/gpu-precision: exact.swift, sample8.swift,
   half1d/half2d/r16f2d.swift); before the patch, for example, 32,668–41,107 of 65,536 blended RGBA16Float values did.
 
