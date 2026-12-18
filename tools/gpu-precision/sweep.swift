@@ -25,6 +25,11 @@ let library = try! device.makeLibrary(source: source, options: nil)
 
 /// The inputs of a range: every float of a binade [2^e, 2^(e+1)) ("b<e>"), or a span split evenly ("s<lo>_<hi>").
 func inputs(_ range: String) -> [Float] {
+    if range.hasPrefix("n") {
+        let e = Int(range.dropFirst())!
+        let base = 0x8000_0000 | (UInt32(e + 127) << 23)
+        return (0..<(1 << 23)).map { Float(bitPattern: base | UInt32($0)) }
+    }
     if range.hasPrefix("b") {
         let e = Int(range.dropFirst())!
         let base = UInt32(e + 127) << 23
@@ -53,12 +58,19 @@ func run(_ name: String, _ xs: [Float]) -> Data {
 
 // which ranges each function is swept on: a binade's every mantissa (and its neighbours, to see whether only the mantissa
 // matters), or spans
-let plan: [(String, [String])] = [
+var plan: [(String, [String])] = [
     ("rcp", ["b0", "b1", "b-3", "b20"]), ("rsqrt", ["b0", "b1", "b2", "b-7"]), ("sqrt", ["b0", "b1", "b2"]),
     ("log2", ["b0", "b1", "b-1", "b10"]), ("exp2", ["s0_1", "s-1_0", "s3_4", "s-20_20"]),
     ("log", ["b0", "b1"]), ("exp", ["s-4_4"]), ("sin", ["s-4_4"]), ("cos", ["s-4_4"]), ("div3", ["b0", "b1"]),
     ("powhalf", ["b0", "b-1"]),
 ]
+// or the plan named on the command line: <function>:<range>,<range> ...
+if CommandLine.arguments.count > 2 {
+    plan = CommandLine.arguments.dropFirst(2).map { a in
+        let p = a.split(separator: ":", maxSplits: 1)
+        return (String(p[0]), p[1].split(separator: ",").map(String.init))
+    }
+}
 for (name, ranges) in plan {
     for r in ranges {
         try! run(name, inputs(r)).write(to: URL(fileURLWithPath: "\(out)/\(name).\(r).bin"))

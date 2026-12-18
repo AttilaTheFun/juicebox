@@ -14,6 +14,9 @@ N_SPAN = 1 << 22
 
 
 def inputs(r):
+    if r.startswith("n"):
+        e = int(r[1:])
+        return (np.uint32(0x80000000) | (np.uint32(e + 127) << np.uint32(23)) | np.arange(1 << 23, dtype=np.uint32)).view(np.float32)
     if r.startswith("b"):
         e = int(r[1:])
         return ((np.uint32(e + 127) << np.uint32(23)) | np.arange(1 << 23, dtype=np.uint32)).view(np.float32)
