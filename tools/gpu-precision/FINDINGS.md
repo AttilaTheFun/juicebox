@@ -150,3 +150,8 @@ from a half and from a float fragment output; 65,536 pixels each), fitted offlin
 So a Mac blends in the precision of the fragment output, not of the attachment, and a channel it blends alone (R8's red, RGBA's alpha) as a lerp. lavapipe (mesa/lavapipe-like-metal.patch)
 now blends R8Unorm and RG8Unorm in float like the four-channel formats, in half only for an output metal2vulkan marks
 `RelaxedPrecision` (a Metal `half` output, with like-a-mac), and as the lerp above for one channel.
+
+Visor's icon against the Mac's (rules_applecross's icon_flattened.py under juicebox, like-a-mac, no rcp/rsqrt tables),
+differing pixels before → after: 120 px 54 → 42, 152 px 77 → 57, 1024 px any 2,846 → 2,123, dark 3,563 → 2,812,
+tintable 326 → 316, Mac 1024 px 2,599 → 2,124; all 16 images 13,176 → 10,602. What remains starts in RenderBox's
+distance filter (juicebox#137).
