@@ -52,3 +52,15 @@ With both patches: float arithmetic 262,144 of 262,144 values a Mac's (211,110 b
 
 Still open: half arithmetic (fusing rules not settled), a half texture's filtered value read as float, blending into
 BGRA8Unorm, sRGB encoding.
+
+## A wider survey (ops2: 24 operations, float and half), after both patches
+
+Matching a Mac exactly: `smoothstep`, `saturate`, `fract`, `clamp`, `a + b*c`, `a*b + c*a`, `(a+b)*c + a` (float); half
+`sqrt`, `rsqrt`, `log2`, `log`, `sin`, division. Differing (share of 65,536 results the same, largest difference):
+float `dot` 46% (dot's own order), `length` 68% (2 ulp), `normalize` 70% (3), `rsqrt` 65% (1), `sqrt` 69% (2), `exp2` 40% (3),
+`log2` 45% (4), `pow` 29% (45), `sin` 55% (2), `cos` 55% (3), `a/(b+2)` 72% (2), `1/(a+1)` 90% (1), `exp` 39% (4), `log` 54%
+(6): a Mac's GPU's own approximations against lavapipe's. Contraction forms not yet fused here: `a*b - c`, `c - a*b`,
+some `c + a*b`. Half: `length`, `normalize`, `dot`, and fused forms (`a + b*c` and the like).
+
+Bit-exact results would need each approximation fitted black-box, function by function: open-ended (Manager asked,
+2026-12-18).
