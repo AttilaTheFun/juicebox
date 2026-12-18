@@ -47,7 +47,139 @@
                               struct lp_type i32_type,
 --- a/src/gallium/auxiliary/gallivm/lp_bld_sample_soa.c
 +++ b/src/gallium/auxiliary/gallivm/lp_bld_sample_soa.c
-@@ -1247,6 +1247,21 @@
+@@ -1124,6 +1124,131 @@
+  * If linear_mask is present, only pixels having their mask set
+  * will receive linear filtering, the rest will use nearest.
+  */
++
++/*
++ * juicebox: x (f64) rounded to the nearest f32, ties away from zero (magnitude bits: add half of the
++ * dropped part, then clear it), as Metal on a Mac rounds a float texture's filtered value (measured
++ * black-box: juicebox's tools/gpu-precision).
++ */
++static LLVMValueRef
++juicebox_f64_to_f32_ties_away(struct gallivm_state *gallivm, unsigned length, LLVMValueRef x)
++{
++   LLVMBuilderRef b = gallivm->builder;
++   LLVMContextRef ctx = gallivm->context;
++   LLVMTypeRef i64 = LLVMInt64TypeInContext(ctx);
++   LLVMTypeRef vi64 = length == 1 ? i64 : LLVMVectorType(i64, length);
++   LLVMTypeRef f32 = LLVMFloatTypeInContext(ctx);
++   LLVMTypeRef vf32 = length == 1 ? f32 : LLVMVectorType(f32, length);
++   LLVMTypeRef vf64 = LLVMTypeOf(x);
++   LLVMValueRef bits = LLVMBuildBitCast(b, x, vi64, "");
++   LLVMValueRef add = lp_build_const_int_vec(gallivm, lp_type_int_vec(64, 64 * length), 1ull << 28);
++   LLVMValueRef mask = lp_build_const_int_vec(gallivm, lp_type_int_vec(64, 64 * length), ~((1ull << 29) - 1));
++   if (length == 1) {
++      add = LLVMConstInt(i64, 1ull << 28, 0);
++      mask = LLVMConstInt(i64, ~((1ull << 29) - 1), 0);
++   }
++   bits = LLVMBuildAnd(b, LLVMBuildAdd(b, bits, add, ""), mask, "");
++   return LLVMBuildFPTrunc(b, LLVMBuildBitCast(b, bits, vf64, ""), vf32, "");
++}
++
++/* juicebox: v (f32) rounded to the nearest half, ties away from zero, kept in f32 */
++static LLVMValueRef
++juicebox_f32_to_half_ties_away(struct lp_build_context *f32_bld, LLVMValueRef v)
++{
++   struct gallivm_state *gallivm = f32_bld->gallivm;
++   LLVMBuilderRef b = gallivm->builder;
++   struct lp_type itype = lp_int_type(f32_bld->type);
++   LLVMTypeRef ivec = lp_build_vec_type(gallivm, itype);
++   /* normal halves: 13 bits dropped from an f32's mantissa */
++   LLVMValueRef bits = LLVMBuildBitCast(b, v, ivec, "");
++   bits = LLVMBuildAnd(b, LLVMBuildAdd(b, bits, lp_build_const_int_vec(gallivm, itype, 1 << 12), ""),
++                       lp_build_const_int_vec(gallivm, itype, ~((1 << 13) - 1)), "");
++   LLVMValueRef normal = LLVMBuildBitCast(b, bits, f32_bld->vec_type, "");
++   /* subnormal halves: steps of 2^-24 */
++   LLVMValueRef scaled = lp_build_mul(f32_bld, lp_build_abs(f32_bld, v), lp_build_const_vec(gallivm, f32_bld->type, 16777216.0));
++   LLVMValueRef sub = lp_build_floor(f32_bld, lp_build_add(f32_bld, scaled, lp_build_const_vec(gallivm, f32_bld->type, 0.5)));
++   sub = lp_build_mul(f32_bld, sub, lp_build_const_vec(gallivm, f32_bld->type, 1.0 / 16777216.0));
++   sub = lp_build_mul(f32_bld, sub, lp_build_sgn(f32_bld, v));
++   LLVMValueRef tiny = lp_build_cmp(f32_bld, PIPE_FUNC_LESS, lp_build_abs(f32_bld, v),
++                                    lp_build_const_vec(gallivm, f32_bld->type, 1.0 / 16384.0));
++   return lp_build_select(f32_bld, tiny, sub, normal);
++}
++
++/*
++ * juicebox: a float texture's bilinear value as Metal on a Mac computes it (measured black-box): the
++ * exact sum of the four texels by their weights (the 1/256 weights' products), rounded once to
++ * nearest, ties away from zero: to f32, or for a 16-bit float texture to half.
++ */
++static void
++juicebox_bilinear_like_metal(struct lp_build_context *bld, bool to_half, bool unorm8, LLVMValueRef s, LLVMValueRef t,
++                             LLVMValueRef *v00, LLVMValueRef *v01, LLVMValueRef *v10, LLVMValueRef *v11,
++                             LLVMValueRef *out)
++{
++   struct gallivm_state *gallivm = bld->gallivm;
++   LLVMBuilderRef b = gallivm->builder;
++   unsigned length = bld->type.length;
++   LLVMTypeRef f64 = LLVMDoubleTypeInContext(gallivm->context);
++   LLVMTypeRef vf64 = length == 1 ? f64 : LLVMVectorType(f64, length);
++   LLVMValueRef one = LLVMBuildFPExt(b, bld->one, vf64, "");
++   LLVMValueRef sx = LLVMBuildFPExt(b, s, vf64, ""), ty = LLVMBuildFPExt(b, t, vf64, "");
++   LLVMValueRef sx0 = LLVMBuildFSub(b, one, sx, ""), ty0 = LLVMBuildFSub(b, one, ty, "");
++   LLVMValueRef w00 = LLVMBuildFMul(b, sx0, ty0, ""), w01 = LLVMBuildFMul(b, sx, ty0, "");
++   LLVMValueRef w10 = LLVMBuildFMul(b, sx0, ty, ""), w11 = LLVMBuildFMul(b, sx, ty, "");
++   if (unorm8) {
++      /*
++       * an 8-bit unorm texture (measured black-box: R8Unorm, RGBA8Unorm, BGRA8Unorm): the exact sum in
++       * steps of the texture (its bytes by the weights), rounded half up to 1/16 of a step, then that
++       * value (k / 4080) rounded to f32
++       */
++      LLVMValueRef c255 = LLVMConstReal(f64, 255.0), c16 = LLVMConstReal(f64, 16.0), chalf = LLVMConstReal(f64, 0.5);
++      LLVMValueRef c4080 = LLVMConstReal(f64, 4080.0);
++      if (length > 1) {
++         c255 = lp_build_broadcast(gallivm, vf64, c255);
++         c16 = lp_build_broadcast(gallivm, vf64, c16);
++         chalf = lp_build_broadcast(gallivm, vf64, chalf);
++         c4080 = lp_build_broadcast(gallivm, vf64, c4080);
++      }
++      LLVMValueRef *vs[4] = { v00, v01, v10, v11 };
++      LLVMValueRef ws[4] = { w00, w01, w10, w11 };
++      for (unsigned c = 0; c < 4; c++) {
++         LLVMValueRef acc = NULL;
++         for (unsigned k = 0; k < 4; k++) {
++            /* the texel's byte: its value (byte / 255, from the fetch) times 255, to the nearest integer */
++            LLVMValueRef byte = lp_build_round(bld, lp_build_mul(bld, vs[k][c], lp_build_const_vec(gallivm, bld->type, 255.0)));
++            LLVMValueRef term = LLVMBuildFMul(b, LLVMBuildFPExt(b, byte, vf64, ""), ws[k], "");
++            acc = acc ? LLVMBuildFAdd(b, acc, term, "") : term;
++         }
++         acc = LLVMBuildFAdd(b, LLVMBuildFMul(b, acc, c16, ""), chalf, "");
++         char fname[64];
++         lp_format_intrinsic(fname, sizeof fname, "llvm.floor", vf64);
++         acc = lp_build_intrinsic_unary(b, fname, vf64, acc);
++         out[c] = LLVMBuildFPTrunc(b, LLVMBuildFDiv(b, acc, c4080, ""), bld->vec_type, "");
++      }
++      return;
++   }
++   for (unsigned c = 0; c < 4; c++) {
++      LLVMValueRef acc = LLVMBuildFMul(b, LLVMBuildFPExt(b, v00[c], vf64, ""), w00, "");
++      acc = LLVMBuildFAdd(b, acc, LLVMBuildFMul(b, LLVMBuildFPExt(b, v01[c], vf64, ""), w01, ""), "");
++      acc = LLVMBuildFAdd(b, acc, LLVMBuildFMul(b, LLVMBuildFPExt(b, v10[c], vf64, ""), w10, ""), "");
++      acc = LLVMBuildFAdd(b, acc, LLVMBuildFMul(b, LLVMBuildFPExt(b, v11[c], vf64, ""), w11, ""), "");
++      out[c] = juicebox_f64_to_f32_ties_away(gallivm, length, acc);
++      if (to_half && getenv("JUICEBOX_H16_FILTER_RTE")) {
++         LLVMTypeRef hs = LLVMHalfTypeInContext(gallivm->context);
++         LLVMTypeRef ht = length == 1 ? hs : LLVMVectorType(hs, length);
++         out[c] = LLVMBuildFPExt(b, LLVMBuildFPTrunc(b, LLVMBuildFPTrunc(b, acc, bld->vec_type, ""), ht, ""), bld->vec_type, "");
++      } else if (to_half)
++         out[c] = juicebox_f32_to_half_ties_away(bld, out[c]);
++      else if (getenv("JUICEBOX_F32_SAMPLE_RTZ16")) {
++         /* experiment: a float texture's value as a half read sees it, rounded toward zero (keep 10 mantissa bits) */
++         struct lp_type itype = lp_int_type(bld->type);
++         LLVMValueRef bits = LLVMBuildBitCast(b, out[c], lp_build_vec_type(gallivm, itype), "");
++         bits = LLVMBuildAnd(b, bits, lp_build_const_int_vec(gallivm, itype, ~((1 << 13) - 1)), "");
++         out[c] = LLVMBuildBitCast(b, bits, bld->vec_type, "");
++      }
++   }
++}
++
++
+ static void
+ lp_build_sample_image_linear(struct lp_build_sample_context *bld,
+                              bool is_gather,
+@@ -1247,6 +1372,23 @@
           lp_build_name(z00, "tex.z0.layer");
           lp_build_name(z1, "tex.z1.layer");
        }
@@ -55,7 +187,9 @@
 +       * juicebox: a float texture's linear weights rounded to 1/256, as Metal on a Mac filters one
 +       * (measured black-box: RGBA16Float and RGBA32Float, juicebox's tools/gpu-precision/FINDINGS.md).
 +       */
-+      if (util_format_is_float(bld->static_texture_state->format)) {
++      if (util_format_is_float(bld->static_texture_state->format) ||
++          (util_format_fits_8unorm(bld->format_desc) && util_format_is_unorm(bld->static_texture_state->format) &&
++           bld->format_desc->colorspace == UTIL_FORMAT_COLORSPACE_RGB)) {
 +         LLVMValueRef scale = lp_build_const_vec(bld->gallivm, coord_bld->type, 256.0);
 +         LLVMValueRef unscale = lp_build_const_vec(bld->gallivm, coord_bld->type, 1.0 / 256.0);
 +         LLVMValueRef halfv = lp_build_const_vec(bld->gallivm, coord_bld->type, 0.5);
@@ -69,7 +203,25 @@
     } else {
        struct lp_build_if_state edge_if;
        LLVMValueRef new_faces[4], new_xcoords[4][2], new_ycoords[4][2];
-@@ -1877,6 +1892,18 @@
+@@ -1733,6 +1875,17 @@
+                                                       chan_swiz);
+          } else {
+             /* Bilinear interpolate the four samples from the 2D image / 3D slice */
++            if ((util_format_is_float(bld->static_texture_state->format) ||
++                 (util_format_fits_8unorm(bld->format_desc) && util_format_is_unorm(bld->static_texture_state->format) &&
++                  bld->format_desc->colorspace == UTIL_FORMAT_COLORSPACE_RGB)) &&
++                bld->static_sampler_state->reduction_mode == PIPE_TEX_REDUCTION_WEIGHTED_AVERAGE &&
++                texel_bld->type.floating && texel_bld->type.width == 32)
++               juicebox_bilinear_like_metal(texel_bld,
++                  util_format_is_float(bld->static_texture_state->format) &&
++                  util_format_get_component_bits(bld->static_texture_state->format, UTIL_FORMAT_COLORSPACE_RGB, 0) == 16,
++                  !util_format_is_float(bld->static_texture_state->format),
++                  s_fpart, t_fpart, neighbors[0][0], neighbors[0][1], neighbors[1][0], neighbors[1][1], colors0);
++            else
+             lp_build_reduce_filter_2d(texel_bld,
+                                       bld->static_sampler_state->reduction_mode,
+                                       0,
+@@ -1877,6 +2030,18 @@
           }
        }
     }
@@ -88,18 +240,56 @@
  }
  
  
+@@ -3672,6 +3837,8 @@
+       if (gallivm_perf & GALLIVM_PERF_NO_AOS_SAMPLING) {
+          use_aos = 0;
+       }
++      /* juicebox: 8-bit unorm textures filter in float, as Metal on a Mac filters them (juicebox_bilinear_like_metal) */
++      use_aos = 0;
+ 
+       if (dims > 1) {
+          use_aos &= lp_is_simple_wrap_mode(derived_sampler_state.wrap_t);
 --- a/src/gallium/auxiliary/gallivm/lp_bld_nir_soa.c
 +++ b/src/gallium/auxiliary/gallivm/lp_bld_nir_soa.c
-@@ -24,6 +24,7 @@
+@@ -23,7 +23,10 @@
+  *
   **************************************************************************/
  
++#include <stdlib.h>
++#include <string.h>
  #include "lp_bld_nir.h"
 +#include "lp_bld_apple_math.h"
  #include "lp_bld_init.h"
  #include "lp_bld_conv.h"
  #include "lp_bld_debug.h"
-@@ -3340,7 +3341,7 @@
-       result = lp_build_cos(float_bld, src[0]);
+@@ -326,6 +329,21 @@
+ /*
+  * Combine the global mask if there is one with the current execution mask.
+  */
++/* juicebox, a probe: $JUICEBOX_PERTURB names an operation (exp2, log2, sin, cos, pow) whose float32 results are moved
++ * by one ulp, to see whether a workload uses it */
++static LLVMValueRef
++juicebox_perturb(struct lp_build_context *bld, const char *op, LLVMValueRef v)
++{
++   const char *p = getenv("JUICEBOX_PERTURB");
++   if (!p || strcmp(p, op) != 0 || bld->type.width != 32 || !bld->type.floating)
++      return v;
++   struct lp_build_context ibld;
++   lp_build_context_init(&ibld, bld->gallivm, lp_int_type(bld->type));
++   LLVMValueRef bits = LLVMBuildBitCast(bld->gallivm->builder, v, ibld.vec_type, "");
++   bits = lp_build_add(&ibld, bits, ibld.one);
++   return LLVMBuildBitCast(bld->gallivm->builder, bits, bld->vec_type, "");
++}
++
+ static LLVMValueRef
+ mask_vec(struct lp_build_nir_soa_context *bld)
+ {
+@@ -3337,10 +3355,10 @@
+       result = lp_build_ceil(float_bld, src[0]);
+       break;
+    case nir_op_fcos:
+-      result = lp_build_cos(float_bld, src[0]);
++      result = juicebox_perturb(float_bld, "cos", lp_build_cos(float_bld, src[0]));
        break;
     case nir_op_fdiv:
 -      result = lp_build_div(float_bld, src[0], src[1]);
@@ -107,8 +297,30 @@
        break;
     case nir_op_feq:
        result = LLVMBuildFCmp(builder, LLVMRealOEQ, src[0], src[1], "");
-@@ -3428,13 +3429,13 @@
-       result = lp_build_pow(float_bld, src[0], src[1]);
+@@ -3355,7 +3373,7 @@
+       result = LLVMBuildFCmp(builder, LLVMRealUNE, src[0], src[1], "");
+       break;
+    case nir_op_fexp2:
+-      result = lp_build_exp2(float_bld, src[0]);
++      result = juicebox_perturb(float_bld, "exp2", lp_build_exp2(float_bld, src[0]));
+       break;
+    case nir_op_ffloor:
+       result = lp_build_floor(float_bld, src[0]);
+@@ -3379,7 +3397,7 @@
+    case nir_op_fisfinite32:
+       UNREACHABLE("Should have been lowered in nir_opt_algebraic_late.");
+    case nir_op_flog2:
+-      result = lp_build_log2_safe(float_bld, src[0]);
++      result = juicebox_perturb(float_bld, "log2", lp_build_log2_safe(float_bld, src[0]));
+       break;
+    case nir_op_fmax:
+    case nir_op_fmin: {
+@@ -3425,16 +3443,16 @@
+       result = lp_build_negate(float_bld, src[0]);
+       break;
+    case nir_op_fpow:
+-      result = lp_build_pow(float_bld, src[0], src[1]);
++      result = juicebox_perturb(float_bld, "pow", lp_build_pow(float_bld, src[0], src[1]));
        break;
     case nir_op_frcp:
 -      result = lp_build_rcp(float_bld, src[0]);
@@ -123,8 +335,12 @@
        break;
     case nir_op_fsat:
        result = lp_build_clamp_zero_one_nanzero(float_bld, src[0]);
-@@ -3446,7 +3447,7 @@
-       result = lp_build_sin(float_bld, src[0]);
+@@ -3443,10 +3461,10 @@
+       result = lp_build_sgn(float_bld, src[0]);
+       break;
+    case nir_op_fsin:
+-      result = lp_build_sin(float_bld, src[0]);
++      result = juicebox_perturb(float_bld, "sin", lp_build_sin(float_bld, src[0]));
        break;
     case nir_op_fsqrt:
 -      result = lp_build_sqrt(float_bld, src[0]);
@@ -169,7 +385,7 @@
  LLVMValueRef
  lp_build_blend(struct lp_build_context *bld,
                 enum pipe_blend_func func,
-@@ -202,6 +220,15 @@
+@@ -202,6 +220,17 @@
  {
     LLVMValueRef result, src_term, dst_term;
  
@@ -178,8 +394,10 @@
 +      if (optimise_only)
 +         return NULL;
 +      src_term = lp_build_round_to_half(bld, lp_build_mul(bld, src, lp_build_round_to_half(bld, src_factor)));
-+      dst_term = lp_build_mul(bld, dst, lp_build_round_to_half(bld, dst_factor));
-+      return lp_build_blend_func(bld, func, src_term, dst_term);
++      /* the destination is a half already, or (an 8-bit unorm one, read in float) rounded to one */
++      dst_term = lp_build_mul(bld, lp_build_round_to_half(bld, dst), lp_build_round_to_half(bld, dst_factor));
++      /* the sum rounded to half (to nearest even): for a half attachment its store does it again, unchanged */
++      return lp_build_round_to_half(bld, lp_build_blend_func(bld, func, src_term, dst_term));
 +   }
 +
     /* If we are not alpha dependent we can mess with the src/dst factors */
@@ -198,17 +416,108 @@
                 enum pipe_blend_func func,
 --- a/src/gallium/drivers/llvmpipe/lp_state_fs.c
 +++ b/src/gallium/drivers/llvmpipe/lp_state_fs.c
-@@ -3092,6 +3092,9 @@
+@@ -149,6 +149,29 @@
+  * to floats for blending, and furthermore has "natural" packed AoS ->
+  * unpacked SoA conversion.
+  */
++/*
++ * juicebox: set while llvmpipe builds a blend into an 8-bit unorm RGBA attachment, which then blends in
++ * float (the sRGB formats' path, linear) as Metal on a Mac does (measured: tools/gpu-precision): the
++ * destination read as the half nearest its value, the blend in half (lp_bld_blend.c), the result
++ * written as the code nearest it.
++ */
++static _Thread_local bool lp_unorm8_float_blend = false;
++
++static inline bool
++is_plain_unorm8_rgba(const struct util_format_description *format_desc)
++{
++   if (format_desc->layout != UTIL_FORMAT_LAYOUT_PLAIN ||
++       format_desc->colorspace != UTIL_FORMAT_COLORSPACE_RGB ||
++       format_desc->nr_channels != 4 || format_desc->block.bits != 32)
++      return false;
++   for (unsigned i = 0; i < 4; ++i) {
++      if (format_desc->channel[i].type != UTIL_FORMAT_TYPE_UNSIGNED ||
++          !format_desc->channel[i].normalized || format_desc->channel[i].size != 8)
++         return false;
++   }
++   return true;
++}
++
+ static inline bool
+ format_expands_to_float_soa(const struct util_format_description *format_desc)
+ {
+@@ -156,9 +179,41 @@
+        format_desc->colorspace == UTIL_FORMAT_COLORSPACE_SRGB) {
+       return true;
+    }
++   if (lp_unorm8_float_blend && is_plain_unorm8_rgba(format_desc))
++      return true;
+    return false;
+ }
+ 
++/* juicebox: SoA floats packed into an 8-bit unorm RGBA format, each clamped and rounded to the nearest code */
++static LLVMValueRef
++lp_build_float_to_unorm8_packed(struct gallivm_state *gallivm,
++                                const struct util_format_description *dst_fmt,
++                                struct lp_type src_type,
++                                LLVMValueRef *src)
++{
++   LLVMBuilderRef builder = gallivm->builder;
++   struct lp_build_context f32_bld;
++   struct lp_type int32_type = lp_int_type(src_type);
++   LLVMValueRef code[4], dst;
++
++   lp_build_context_init(&f32_bld, gallivm, src_type);
++   for (unsigned chan = 0; chan < 4; chan++) {
++      LLVMValueRef v = lp_build_clamp_zero_one_nanzero(&f32_bld, src[chan]);
++      v = lp_build_mul(&f32_bld, v, lp_build_const_vec(gallivm, src_type, 255.0f));
++      code[chan] = lp_build_iround(&f32_bld, v);
++   }
++   dst = lp_build_zero(gallivm, int32_type);
++   for (unsigned chan = 0; chan < dst_fmt->nr_channels; chan++) {
++      if (dst_fmt->swizzle[chan] <= PIPE_SWIZZLE_W) {
++         unsigned ls = dst_fmt->channel[dst_fmt->swizzle[chan]].shift;
++         LLVMValueRef shifted = LLVMBuildShl(builder, code[chan],
++                                             lp_build_const_int_vec(gallivm, int32_type, ls), "");
++         dst = LLVMBuildOr(builder, dst, shifted, "");
++      }
++   }
++   return dst;
++}
++
+ 
+ /**
+  * Retrieves the type representing the memory layout for a format
+@@ -2226,6 +2281,8 @@
+ 
+          if (src_fmt->format == PIPE_FORMAT_R11G11B10_FLOAT) {
+             tmpdst = lp_build_float_to_r11g11b10(gallivm, tmpsoa);
++         } else if (src_fmt->colorspace != UTIL_FORMAT_COLORSPACE_SRGB) {
++            tmpdst = lp_build_float_to_unorm8_packed(gallivm, src_fmt, src_type, tmpsoa);
+          } else {
+             tmpdst = lp_build_float_to_srgb_packed(gallivm, src_fmt,
+                                                    src_type, tmpsoa);
+@@ -2477,7 +2534,7 @@
+  * Also generates the read & write from colour buffer
+  */
+ static void
+-generate_unswizzled_blend(struct gallivm_state *gallivm,
++generate_unswizzled_blend_impl(struct gallivm_state *gallivm,
+                           unsigned rt,
+                           struct lp_fragment_shader_variant *variant,
+                           enum pipe_format out_format,
+@@ -3092,6 +3149,10 @@
      * used for SRGB here and I think OpenGL expects this to work as expected
      * (that is incoming values converted to srgb then logic op applied).
      */
 +   /* juicebox: a 16-bit float attachment blends as Metal on a Mac does (lp_bld_blend.c) */
-+   lp_blend_half_like_metal = util_format_is_float(out_format) &&
-+      util_format_get_component_bits(out_format, UTIL_FORMAT_COLORSPACE_RGB, 0) == 16;
++   lp_blend_half_like_metal = (util_format_is_float(out_format) &&
++      util_format_get_component_bits(out_format, UTIL_FORMAT_COLORSPACE_RGB, 0) == 16) ||
++      lp_unorm8_float_blend;
     for (unsigned i = 0; i < src_count; ++i) {
        dst[i] = lp_build_blend_aos(gallivm,
                                    &variant->key.blend,
-@@ -3110,8 +3113,11 @@
+@@ -3110,8 +3171,11 @@
                                    pad_inline ? 4 : dst_channels);
     }
  
@@ -220,6 +529,40 @@
  
     /* Split the blend rows back to memory rows */
     if (dst_count > src_count) {
+@@ -3157,6 +3221,33 @@
+ }
+ 
+ 
++static void
++generate_unswizzled_blend(struct gallivm_state *gallivm,
++                          unsigned rt,
++                          struct lp_fragment_shader_variant *variant,
++                          enum pipe_format out_format,
++                          unsigned int num_fs,
++                          struct lp_type fs_type,
++                          LLVMValueRef* fs_mask,
++                          LLVMValueRef fs_out_color[PIPE_MAX_COLOR_BUFS][TGSI_NUM_CHANNELS][4],
++                          LLVMTypeRef context_type,
++                          LLVMValueRef context_ptr,
++                          LLVMTypeRef color_type,
++                          LLVMValueRef color_ptr,
++                          LLVMValueRef stride,
++                          unsigned partial_mask,
++                          bool do_branch)
++{
++   /* juicebox: a blended 8-bit unorm RGBA attachment blends in float, as on a Mac */
++   lp_unorm8_float_blend = variant->key.blend.rt[rt].blend_enable &&
++      !variant->key.blend.logicop_enable &&
++      is_plain_unorm8_rgba(util_format_description(out_format));
++   generate_unswizzled_blend_impl(gallivm, rt, variant, out_format, num_fs, fs_type, fs_mask, fs_out_color,
++                                  context_type, context_ptr, color_type, color_ptr, stride, partial_mask, do_branch);
++   lp_unorm8_float_blend = false;
++}
++
++
+ /**
+  * Generate the runtime callable function for the whole fragment pipeline.
+  * Note that the function which we generate operates on a block of 16
 --- /dev/null
 +++ b/src/gallium/auxiliary/gallivm/lp_bld_apple_math.c
 @@ -0,0 +1,154 @@

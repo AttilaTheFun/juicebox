@@ -1,0 +1,67 @@
+// gpu-precision half1d: linear filtering of an RGBA16Float texture in one dimension, every 8-bit weight between each
+// pair of texels, so that a Mac's half filter can be modelled exactly.
+//
+//   swiftc -O half1d.swift -o half1d && ./half1d <directory>
+//
+// The texture is W x 1, W = 2K: pair j is texels 2j and 2j+1. Sample (j, k) is at x = (2j + 0.5 + k/256) / W (exact),
+// y = 0.5. Writes <directory>/half1d.{float,half}.bin (float4 or half4 per sample, j-major, 256 per pair) and
+// half1d.texels.bin (the texture's halves). Only Metal's public API, on inputs we choose.
+import Foundation
+import Metal
+
+let device = MTLCreateSystemDefaultDevice()!
+let queue = device.makeCommandQueue()!
+let out = CommandLine.arguments[1]
+let K = 4096, W = 2 * K, S = K * 256
+
+let source = """
+#include <metal_stdlib>
+using namespace metal;
+kernel void f(texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], device const float *x [[buffer(0)]],
+              device float4 *o [[buffer(1)]], uint i [[thread_position_in_grid]]) { o[i] = t.sample(s, float2(x[i], 0.5f)); }
+kernel void h(texture2d<half> t [[texture(0)]], sampler s [[sampler(0)]], device const float *x [[buffer(0)]],
+              device half4 *o [[buffer(1)]], uint i [[thread_position_in_grid]]) { o[i] = t.sample(s, float2(x[i], 0.5f)); }
+"""
+let library = try! device.makeLibrary(source: source, options: nil)
+
+func unit(_ i: Int, _ k: Int) -> Float {
+    let x = UInt32(truncatingIfNeeded: (i &* 2654435761) ^ (k &* 40503) ^ (i >> 3)) % 65521
+    return Float(x) / 65520
+}
+// texels: channels r, g in [0, 1]; b in [0, 1/16) (small values); a in [-2, 2]
+let texels: [UInt16] = (0..<W * 4).map { i in
+    let u = unit(i, 7)
+    switch i % 4 {
+    case 2: return Float16(u / 16).bitPattern
+    case 3: return Float16(u * 4 - 2).bitPattern
+    default: return Float16(u).bitPattern
+    }
+}
+let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: W, height: 1, mipmapped: false)
+td.usage = [.shaderRead]
+td.storageMode = .shared
+let tex = device.makeTexture(descriptor: td)!
+texels.withUnsafeBytes { tex.replace(region: MTLRegionMake2D(0, 0, W, 1), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: W * 8) }
+let xs: [Float] = (0..<S).map { i in (Float(2 * (i / 256)) + 0.5 + Float(i % 256) / 256) / Float(W) }
+let xb = device.makeBuffer(bytes: xs, length: S * 4, options: .storageModeShared)!
+let sd = MTLSamplerDescriptor()
+sd.minFilter = .linear
+sd.magFilter = .linear
+sd.sAddressMode = .clampToEdge
+sd.tAddressMode = .clampToEdge
+let sampler = device.makeSamplerState(descriptor: sd)!
+for (name, size) in [("f", 16), ("h", 8)] {
+    let o = device.makeBuffer(length: S * size, options: .storageModeShared)!
+    let p = try! device.makeComputePipelineState(function: library.makeFunction(name: name)!)
+    let cb = queue.makeCommandBuffer()!, e = cb.makeComputeCommandEncoder()!
+    e.setComputePipelineState(p)
+    e.setTexture(tex, index: 0)
+    e.setSamplerState(sampler, index: 0)
+    e.setBuffer(xb, offset: 0, index: 0)
+    e.setBuffer(o, offset: 0, index: 1)
+    e.dispatchThreads(MTLSize(width: S, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
+    e.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+    try! Data(bytes: o.contents(), count: S * size).write(to: URL(fileURLWithPath: "\(out)/half1d.\(name == "f" ? "float" : "half").bin"))
+}
+try! texels.withUnsafeBytes { Data($0) }.write(to: URL(fileURLWithPath: "\(out)/half1d.texels.bin"))
+print("device \(device.name): done")
