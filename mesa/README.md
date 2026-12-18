@@ -10,6 +10,12 @@ a Mac's GPU does (measured black-box, tools/gpu-precision/FINDINGS.md):
     destination term not (llvmpipe's lerp for complementary factors otherwise);
   - a float texture's linear weights rounded to 1/256, and a 16-bit float texture's filtered value rounded to half.
 
+  - float32 reciprocal, reciprocal square root, division and square root from tables of a Mac's own outputs for every
+    mantissa (`lp_bld_apple_math.c`; tables from tools/gpu-precision's sweep.swift on a Mac: `rcp.b0.bin`,
+    `rsqrt.b0.bin`, `rsqrt.b1.bin`, 32 MB each, in `$JUICEBOX_APPLE_MATH_DIR`): measured a function of the mantissa (and
+    the exponent's parity), `a / b = a · rcp(b)`, `sqrt(x) = x · rsqrt(x)`; 100% of 8M inputs per binade a Mac's. The
+    tables are a Mac GPU's outputs: keep them private like Apple's other files (not in this repository).
+
   Blending into RGBA16Float (add, straight and premultiplied source-over, multiply): 32,668–41,107 → 65,536 of 65,536
   values a Mac's; stores unchanged (65,536). Linear sampling of RGBA32Float: 20 → 55,111 exact, all 65,536 within 1e-6;
   of RGBA16Float, into a half or a float: 7 and 35,654 → 65,223.
