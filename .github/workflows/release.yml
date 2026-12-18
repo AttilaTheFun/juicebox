@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: The release's version (its tag is runtime-v<version>)
+        description: The release's version (its tag is v<version>)
         type: string
         required: true
       rules_applejuice:
@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 120
     env:
       JOBS: "8"
-      TAG: runtime-v${{ inputs.version }}
+      TAG: v${{ inputs.version }}
       ASSET: applejuice-runtime-${{ inputs.version }}-linux-aarch64.tar.zst
       MESA: mesa-26.2.4
       MESA_SHA256: bce5f7fbebb934373b86c999a064d52fb5065878dc57f287f95346648ec832e9
