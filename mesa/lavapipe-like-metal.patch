@@ -69,6 +69,25 @@
     } else {
        struct lp_build_if_state edge_if;
        LLVMValueRef new_faces[4], new_xcoords[4][2], new_ycoords[4][2];
+@@ -1877,6 +1892,18 @@
+          }
+       }
+    }
++   /*
++    * juicebox: a 16-bit float texture's filtered value rounded to half, as Metal on a Mac returns one
++    * (measured black-box: juicebox's tools/gpu-precision).
++    */
++   if (util_format_is_float(bld->static_texture_state->format) &&
++       util_format_get_component_bits(bld->static_texture_state->format, UTIL_FORMAT_COLORSPACE_RGB, 0) == 16) {
++      LLVMTypeRef half = LLVMHalfTypeInContext(bld->gallivm->context);
++      LLVMTypeRef hty = texel_bld->type.length == 1 ? half : LLVMVectorType(half, texel_bld->type.length);
++      for (unsigned chan = 0; chan < 4; chan++)
++         colors_out[chan] = LLVMBuildFPExt(builder, LLVMBuildFPTrunc(builder, colors_out[chan], hty, ""),
++                                           texel_bld->vec_type, "");
++   }
+ }
+ 
+ 
 --- a/src/gallium/drivers/llvmpipe/lp_bld_blend.c
 +++ b/src/gallium/drivers/llvmpipe/lp_bld_blend.c
 @@ -188,6 +188,24 @@

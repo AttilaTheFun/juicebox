@@ -8,11 +8,11 @@ a Mac's GPU does (measured black-box, tools/gpu-precision/FINDINGS.md):
     "XXX: For GL, would prefer rounding towards nearest(-even)"); a plain store keeps rounding toward zero, as a Mac's;
   - a blend into a 16-bit float attachment takes a Mac's form: each factor and the source term rounded to half, the
     destination term not (llvmpipe's lerp for complementary factors otherwise);
-  - a float texture's linear weights rounded to 1/256.
+  - a float texture's linear weights rounded to 1/256, and a 16-bit float texture's filtered value rounded to half.
 
   Blending into RGBA16Float (add, straight and premultiplied source-over, multiply): 32,668–41,107 → 65,536 of 65,536
   values a Mac's; stores unchanged (65,536). Linear sampling of RGBA32Float: 20 → 55,111 exact, all 65,536 within 1e-6;
-  of RGBA16Float into a half: 35,654 → 65,223.
+  of RGBA16Float, into a half or a float: 7 and 35,654 → 65,223.
 
 Built on arm64 Ubuntu 26.04, against LLVM 22 (Ubuntu's own lavapipe's) and with the X11 and Wayland platforms (without
 them mtlvk took a path that wrote garbage):
@@ -28,6 +28,6 @@ and used with `VK_ICD_FILENAMES=/opt/juicebox-mesa/share/vulkan/icd.d/lvp_icd.aa
 Clear mtlvk's pipeline cache (`~/.cache/metal2vulkan-rt`) when changing drivers: both report the same device, so its
 cached pipelines would be reused.
 
-Still different from a Mac (FINDINGS.md): blending into BGRA8Unorm, sRGB encoding, shader arithmetic (fma, mix, exp,
-contraction), and a half texture's filtered value read as a float. Visor's icon: 1024 px renders 77,486 → 45,650 of
+Shader arithmetic is metal2vulkan's (AttilaTheFun/metal2vulkan branch like-a-mac: mix, half fma, float contraction).
+Still different from a Mac (FINDINGS.md): half arithmetic's fusing, blending into BGRA8Unorm, sRGB encoding. Visor's icon: 1024 px renders 77,486 → 45,650 of
 1,048,576 pixels differing; the 120 px icon 924 → 571.
