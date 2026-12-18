@@ -1,0 +1,102 @@
+# juicebox's runtime release (Logan, 2026-12-18: a workflow, dispatched by hand, main only): the runtime bundle
+# (docs/runtime-bundle.md) built from this commit on Nimbus' `ci` runner, checked by building rules_applejuice's
+# examples/ios_app from it as a Mac would (HelloJuice_is_the_macs: the IPA byte for byte the Mac's), and a draft
+# release made with the asset and its sha256, which Logan publishes. The asset holds open-source code only, with
+# its licenses inside (licenses/NOTICE.md); never a file of Apple's, never the Mac GPU's rcp/rsqrt tables. Apple's
+# xip and restore image are fetched only for the check, from Nimbus' private file server, and leave nothing behind.
+name: release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The release's version (its tag is runtime-v<version>)
+        type: string
+        required: true
+      rules_applejuice:
+        description: The rules_applejuice commit or branch whose example checks the asset
+        type: string
+        default: main
+permissions:
+  contents: write
+concurrency:
+  group: juicebox-ci
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, ci]
+    timeout-minutes: 120
+    env:
+      JOBS: "8"
+      TAG: runtime-v${{ inputs.version }}
+      ASSET: applejuice-runtime-${{ inputs.version }}-linux-aarch64.tar.zst
+      MESA: mesa-26.2.4
+      MESA_SHA256: bce5f7fbebb934373b86c999a064d52fb5065878dc57f287f95346648ec832e9
+      IPSW_URL: https://github.com/blacktop/ipsw/releases/download/v3.1.752/ipsw_3.1.752_linux_arm64.tar.gz
+      IPSW_SHA256: 306c20b31d7478b7154cd27209603fbd4fb0bab28025226fa946f66ac1a3376d
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Darling under the bundle's placeholder prefix, applehost into it
+        run: |
+          echo "P=/opt/applejuice-runtime-placeholder-$(printf 'x%.0s' $(seq 1 160))" >> "$GITHUB_ENV"
+          P=/opt/applejuice-runtime-placeholder-$(printf 'x%.0s' $(seq 1 160))
+          DARLING_PREFIX=$P bash build-darling.sh "$RUNNER_TEMP/darling" > "$RUNNER_TEMP/darling.log" 2>&1 || { tail -40 "$RUNNER_TEMP/darling.log"; exit 1; }
+          bash build-applehost.sh "$RUNNER_TEMP/darling" "$P/libexec/darling/usr/libexec/darling/applehost"
+      - name: Mesa with mesa/lavapipe-like-metal.patch (mesa/README.md)
+        run: |
+          apt-get update -q > /dev/null
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q meson python3-mako python3-yaml python3-ply glslang-tools libdrm-dev libelf-dev byacc flex bison llvm-22-dev libclang-cpp22-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-dri3-dev libxcb-present-dev libxcb-randr0-dev libxcb-shm0-dev libxcb-xfixes0-dev libxshmfence-dev libxrandr-dev libxext-dev libxxf86vm-dev libwayland-dev wayland-protocols libwayland-egl-backend-dev zlib1g-dev libzstd-dev libexpat1-dev pkg-config > /dev/null
+          cd "$RUNNER_TEMP" && curl -fsSLO "https://archive.mesa3d.org/$MESA.tar.xz" && echo "$MESA_SHA256  $MESA.tar.xz" | sha256sum -c
+          tar xf "$MESA.tar.xz" && cd "$MESA" && patch -p1 < "$GITHUB_WORKSPACE/mesa/lavapipe-like-metal.patch"
+          printf "[binaries]\nllvm-config = '/usr/lib/llvm-22/bin/llvm-config'\n" > native.ini
+          meson setup build --native-file native.ini -Dprefix=/opt/juicebox-mesa -Dbuildtype=release -Dgallium-drivers= -Dvulkan-drivers=swrast -Dplatforms=x11,wayland -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dllvm=enabled -Dshared-llvm=enabled -Dvideo-codecs= -Dvulkan-layers= -Dtools= -Dbuild-tests=false > "$RUNNER_TEMP/meson.log"
+          ninja -C build -j "$JOBS" > "$RUNNER_TEMP/mesa.log" && ninja -C build install > /dev/null
+      - name: The runtime's programs, mtlvk and ipsw; the bundle and its asset
+        run: |
+          (cd runtime && swift build -j "$JOBS" -c release --static-swift-stdlib)
+          B=$(cd runtime && swift build -c release --static-swift-stdlib --show-bin-path)
+          (cd mtlvk && ~/.cargo/bin/cargo build --release --locked -j "$JOBS" -q)
+          mkdir -p "$RUNNER_TEMP/ipsw" && cd "$RUNNER_TEMP/ipsw" && curl -fsSL -o ipsw.tgz "$IPSW_URL" && echo "$IPSW_SHA256  ipsw.tgz" | sha256sum -c && tar xzf ipsw.tgz
+          git clone -q https://github.com/AttilaTheFun/metal2vulkan "$RUNNER_TEMP/metal2vulkan"
+          cd "$GITHUB_WORKSPACE"
+          unset JUICEBOX_APPLE_MATH_DIR
+          "$B/applejuice" bundle "$P" --mtlvk mtlvk/target/release/mtlvk --mesa /opt/juicebox-mesa \
+            --mesa-source "$RUNNER_TEMP/$MESA" --mldr-glibc /opt/darling-glibc --mtlvk-manifest mtlvk/Cargo.toml \
+            --license juicebox.LICENSE=LICENSE --license darling.LICENSE="$RUNNER_TEMP/darling/LICENSE" \
+            --license metal2vulkan.LICENSE="$RUNNER_TEMP/metal2vulkan/LICENSE" --license ipsw.LICENSE="$RUNNER_TEMP/ipsw/LICENSE" \
+            "$B/applejuice" "$B/unxip" "$B/ajrun" "$B/dscbake" "$RUNNER_TEMP/ipsw/ipsw" \
+            runtime/launcher/ajd.c runtime/launcher/ajd_request.h tools/harness/disabled-jobs.json
+          (cd "$P" && tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - .) | zstd -19 -T"$JOBS" -q > "$RUNNER_TEMP/$ASSET"
+          # (never the Mac's tables, whatever the machine had)
+          ! zstd -dc "$RUNNER_TEMP/$ASSET" | tar -tf - | grep -E '(rcp|rsqrt)\.b[01]\.bin$'
+          zstd -dc "$RUNNER_TEMP/$ASSET" | tar -tf - | grep -q '^./licenses/NOTICE.md$'
+          (cd "$RUNNER_TEMP" && sha256sum "$ASSET" > "$ASSET.sha256" && cat "$ASSET.sha256")
+      - name: The check, from the asset alone (the machine's own Darling, mldr glibc and Mesa moved away)
+        env:
+          RULES_APPLEJUICE: ${{ inputs.rules_applejuice }}
+        run: |
+          for d in /usr/local/bin/darling /usr/local/bin/darlingserver /usr/local/libexec/darling /opt/juicebox-mesa; do [ ! -e "$d" ] || mv "$d" "$d.away"; done
+          # Apple's xip and restore image, from Nimbus' private file server (as a lease's ~/.bazelrc and ~/.netrc reach it)
+          HOST=$(sed -n 's|^build --remote_cache=http://\([^:]*\):.*|\1|p' ~/.bazelrc | head -1)
+          mkdir -p /srv/apple && cd /srv/apple
+          curl -fsS --netrc -o macos.ipsw "http://$HOST:7490/files/sha256/2f016638293c3e641b8b25391a76fbc16563b3711915a5551cf8aa0f5598a5c1"
+          curl -fsS --netrc -o Xcode_27.2.xip "http://$HOST:7490/files/sha256/c28b05526225394fa4017d7f9919c1c898822713edca68872cb4701599f01978"
+          git clone -q --no-single-branch https://github.com/AttilaTheFun/rules_applejuice "$RUNNER_TEMP/rules_applejuice"
+          cd "$RUNNER_TEMP/rules_applejuice" && git checkout -q "$RULES_APPLEJUICE" && cd examples/ios_app
+          S=$(cut -d' ' -f1 "$RUNNER_TEMP/$ASSET.sha256")
+          sed -i "s|^applejuice.runtime(.*|applejuice.runtime(urls = [\"file://$RUNNER_TEMP/$ASSET\"], sha256 = \"$S\")|" MODULE.bazel
+          sed -i "s|https://updates.cdn-apple.com/[^\"]*|file:///srv/apple/macos.ipsw|" MODULE.bazel
+          bazel run --remote_cache= @applejuice//:up
+          bazel test --remote_cache= --test_output=errors //:HelloJuice_is_the_macs
+      - if: always()
+        name: Down; Apple's files gone
+        run: |
+          (cd "$RUNNER_TEMP/rules_applejuice/examples/ios_app" 2>/dev/null && bazel run --remote_cache= @applejuice//:down; bazel clean --expunge) || true
+          rm -rf /srv/apple
+      - name: The draft release (Logan publishes it)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "juicebox runtime $TAG" \
+            --notes "juicebox's runtime bundle for rules_applejuice (docs/runtime-bundle.md), built from $GITHUB_SHA by run $GITHUB_RUN_ID and checked by rules_applejuice's examples/ios_app (HelloJuice byte for byte a Mac's). Open-source code only; its licenses and sources are in licenses/NOTICE.md inside it. sha256: $(cut -d' ' -f1 "$RUNNER_TEMP/$ASSET.sha256")" \
+            "$RUNNER_TEMP/$ASSET" "$RUNNER_TEMP/$ASSET.sha256"
