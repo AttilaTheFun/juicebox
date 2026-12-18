@@ -1,0 +1,149 @@
+--- a/src/gallium/auxiliary/gallivm/lp_bld_format_float.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_format_float.c
+@@ -66,6 +66,13 @@
+  * ref http://fgiesen.wordpress.com/2012/03/28/half-to-float-done-quic/
+  * ref https://gist.github.com/rygorous/2156668
+  */
++/*
++ * juicebox: while set, a float converted to half rounds to nearest even rather than toward zero
++ * (llvmpipe sets it while it converts a blended color: measured, Metal on a Mac rounds a blend's
++ * result into RGBA16Float to nearest even and a plain store toward zero).
++ */
++_Thread_local bool lp_half_nearest_even = false;
++
+ LLVMValueRef
+ lp_build_float_to_smallfloat(struct gallivm_state *gallivm,
+                              struct lp_type i32_type,
+@@ -113,6 +120,19 @@
+    i32_roundmask = lp_build_const_int_vec(gallivm, i32_type,
+                                           ~((1 << (23 - mantissa_bits)) - 1) &
+                                           0x7fffffff);
++   if (mantissa_bits == 10 && exponent_bits == 5 && lp_half_nearest_even) {
++      /*
++       * juicebox: a half rounded to nearest even, as Metal on a Mac rounds one (measured: a blend into
++       * RGBA16Float), not toward zero: half an ulp less one, plus the lowest bit kept, added before the
++       * excess bits are dropped. (NaNs and infinities take their own path below.)
++       */
++      LLVMValueRef lsb = lp_build_and(&i32_bld,
++                                      lp_build_shr_imm(&i32_bld, rescale_src, 23 - mantissa_bits),
++                                      lp_build_const_int_vec(gallivm, i32_type, 1));
++      LLVMValueRef bias = lp_build_add(&i32_bld, lsb,
++                                       lp_build_const_int_vec(gallivm, i32_type, (1 << (22 - mantissa_bits)) - 1));
++      rescale_src = lp_build_add(&i32_bld, rescale_src, bias);
++   }
+    rescale_src = lp_build_and(&i32_bld, rescale_src, i32_roundmask);
+ 
+    /* largest non-infinity number */
+--- a/src/gallium/auxiliary/gallivm/lp_bld_format.h
++++ b/src/gallium/auxiliary/gallivm/lp_bld_format.h
+@@ -210,6 +210,8 @@
+  * special float formats
+  */
+ 
++extern _Thread_local bool lp_half_nearest_even;
++
+ LLVMValueRef
+ lp_build_float_to_smallfloat(struct gallivm_state *gallivm,
+                              struct lp_type i32_type,
+--- a/src/gallium/auxiliary/gallivm/lp_bld_sample_soa.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_sample_soa.c
+@@ -1247,6 +1247,21 @@
+          lp_build_name(z00, "tex.z0.layer");
+          lp_build_name(z1, "tex.z1.layer");
+       }
++      /*
++       * juicebox: a float texture's linear weights rounded to 1/256, as Metal on a Mac filters one
++       * (measured black-box: RGBA16Float and RGBA32Float, juicebox's tools/gpu-precision/FINDINGS.md).
++       */
++      if (util_format_is_float(bld->static_texture_state->format)) {
++         LLVMValueRef scale = lp_build_const_vec(bld->gallivm, coord_bld->type, 256.0);
++         LLVMValueRef unscale = lp_build_const_vec(bld->gallivm, coord_bld->type, 1.0 / 256.0);
++         LLVMValueRef halfv = lp_build_const_vec(bld->gallivm, coord_bld->type, 0.5);
++         LLVMValueRef *parts[3] = { &s_fpart, &t_fpart, &r_fpart };
++         for (unsigned k = 0; k < 3; k++) {
++            if (*parts[k])
++               *parts[k] = lp_build_mul(coord_bld, lp_build_floor(coord_bld,
++                  lp_build_add(coord_bld, lp_build_mul(coord_bld, *parts[k], scale), halfv)), unscale);
++         }
++      }
+    } else {
+       struct lp_build_if_state edge_if;
+       LLVMValueRef new_faces[4], new_xcoords[4][2], new_ycoords[4][2];
+--- a/src/gallium/drivers/llvmpipe/lp_bld_blend.c
++++ b/src/gallium/drivers/llvmpipe/lp_bld_blend.c
+@@ -188,6 +188,24 @@
+  * due to unorm values not going above 1.0 meaning factorisation can change results.
+  * e.g. (0.9 * 0.9) + (0.9 * 0.9) != 0.9 * (0.9 + 0.9) as result of + is always <= 1.
+  */
++/*
++ * juicebox: set by llvmpipe while it builds a blend into a 16-bit float attachment, which then blends
++ * as Metal on a Mac does (measured: tools/gpu-precision/FINDINGS.md in juicebox): each factor and the
++ * source term rounded to half, the destination term not, their sum rounded to half by the conversion
++ * (to nearest even: lp_half_nearest_even).
++ */
++_Thread_local bool lp_blend_half_like_metal = false;
++
++/* x (f32) rounded to the nearest half (even), kept in f32 */
++static LLVMValueRef
++lp_build_round_to_half(struct lp_build_context *bld, LLVMValueRef x)
++{
++   LLVMBuilderRef builder = bld->gallivm->builder;
++   LLVMTypeRef half = LLVMHalfTypeInContext(bld->gallivm->context);
++   LLVMTypeRef ty = bld->type.length == 1 ? half : LLVMVectorType(half, bld->type.length);
++   return LLVMBuildFPExt(builder, LLVMBuildFPTrunc(builder, x, ty, ""), bld->vec_type, "");
++}
++
+ LLVMValueRef
+ lp_build_blend(struct lp_build_context *bld,
+                enum pipe_blend_func func,
+@@ -202,6 +220,15 @@
+ {
+    LLVMValueRef result, src_term, dst_term;
+ 
++   if (lp_blend_half_like_metal && bld->type.floating && bld->type.width == 32 &&
++       (func == PIPE_BLEND_ADD || func == PIPE_BLEND_SUBTRACT || func == PIPE_BLEND_REVERSE_SUBTRACT)) {
++      if (optimise_only)
++         return NULL;
++      src_term = lp_build_round_to_half(bld, lp_build_mul(bld, src, lp_build_round_to_half(bld, src_factor)));
++      dst_term = lp_build_mul(bld, dst, lp_build_round_to_half(bld, dst_factor));
++      return lp_build_blend_func(bld, func, src_term, dst_term);
++   }
++
+    /* If we are not alpha dependent we can mess with the src/dst factors */
+    if (not_alpha_dependent) {
+       if (lp_build_blend_factor_complementary(factor_src, factor_dst)) {
+--- a/src/gallium/drivers/llvmpipe/lp_bld_blend.h
++++ b/src/gallium/drivers/llvmpipe/lp_bld_blend.h
+@@ -41,6 +41,8 @@
+ struct lp_build_mask_context;
+ 
+ 
++extern _Thread_local bool lp_blend_half_like_metal;
++
+ LLVMValueRef
+ lp_build_blend(struct lp_build_context *bld,
+                enum pipe_blend_func func,
+--- a/src/gallium/drivers/llvmpipe/lp_state_fs.c
++++ b/src/gallium/drivers/llvmpipe/lp_state_fs.c
+@@ -3092,6 +3092,9 @@
+     * used for SRGB here and I think OpenGL expects this to work as expected
+     * (that is incoming values converted to srgb then logic op applied).
+     */
++   /* juicebox: a 16-bit float attachment blends as Metal on a Mac does (lp_bld_blend.c) */
++   lp_blend_half_like_metal = util_format_is_float(out_format) &&
++      util_format_get_component_bits(out_format, UTIL_FORMAT_COLORSPACE_RGB, 0) == 16;
+    for (unsigned i = 0; i < src_count; ++i) {
+       dst[i] = lp_build_blend_aos(gallivm,
+                                   &variant->key.blend,
+@@ -3110,8 +3113,11 @@
+                                   pad_inline ? 4 : dst_channels);
+    }
+ 
++   lp_blend_half_like_metal = false;
++   lp_half_nearest_even = variant->key.blend.rt[rt].blend_enable;
+    convert_from_blend_type(gallivm, block_size, out_format_desc,
+                            row_type, dst_type, dst, src_count);
++   lp_half_nearest_even = false;
+ 
+    /* Split the blend rows back to memory rows */
+    if (dst_count > src_count) {
