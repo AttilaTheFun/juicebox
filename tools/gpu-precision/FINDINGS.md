@@ -87,6 +87,29 @@ differs in 42,716 of its 1,048,576 pixels, by one half-precision step of the val
 over the background, the glass rim, and lines inside the glyph's shapes. The CPU step itself is Apple's code running
 unchanged, so these come from the GPU passes.
 
+## 2026-12-18 (later): pass by pass
+
+(An earlier note here said actool's helper takes another RenderBox path under juicebox. That was wrong: my Mac-side
+wrapper ran through /bin/zsh, which SIP protects, so the DYLD_FRAMEWORK_PATH ibtoold gives the helper, the iOS
+AssetRuntime frameworks in Xcode, never reached it. With wrapexec.c in its place both sides render the same 118
+passes, same textures, same formats; passcapture.m captures every colour attachment after its pass on both.)
+
+| Operation | Mac (VM), measured |
+|---|---|
+| Linear sampling of a 16-bit float texture (RGBA16Float, RG16Float, R16Float), read as float or half | weights 8-bit (half up, after the coordinate is clamped to the edge texels' centres); each texel's product with its weight truncated toward zero to a multiple of 2^(E - 17), E the largest over the terms of exponent(texel) + exponent(weight); the sum rounded to half, ties away from zero (half1d, half2d, r16f2d, samplers: 1.0) |
+| Constant samplers (pixel and normalized coordinates, clamp to edge and to zero) | the same as the API's samplers |
+| Nearest sampling across texel boundaries | floor of the coordinate (nearest.swift: identical) |
+| half `a*b + c`, `dot` (2 lanes), `length`, `rsqrt`, `/`, ratios, Sobel-like sums, written to RGBA16F and RG16F targets from a fragment shader | as in compute: fused, per-step half `dot`, correctly rounded (fraghalf*.swift) |
+| A vertex output interpolated across a quad (varying.swift) | differs from lavapipe almost everywhere, by more than ulps: the Mac snaps vertices to 1/256 pixel; its arithmetic is not fitted yet. Fragment positions identical. |
+
+Under juicebox two of those were wrong in a way the compute tests never showed: lavapipe (NIR) folds an inexact
+`f2f32(f2f16(x))`, so a half carried in float reached a render target unrounded (and that store rounds toward zero);
+every narrowing to half is now `NoContraction`. And a half `dot` of shuffled lanes was taken for a float one.
+
+Pass by pass (`/root/fit/pass2.py`), the final 1024 RGBA16F went from 38,931 differing pixels to 5,047. The first
+pass still differing is RenderBox's distance filter (RG16Float, 433 pixels on the shapes' edges, then growing through
+the jump-flood passes); every operation in it, measured alone, matches.
+
 ## 2026-12-18 (later): the icon is rendered by a different code path under juicebox
 
 The GPU arithmetic above is not what keeps Visor's icon from being identical. Captured on both sides with the tools
