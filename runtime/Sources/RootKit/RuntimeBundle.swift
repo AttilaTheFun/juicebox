@@ -146,7 +146,7 @@ public enum RuntimeBundle {
         programs = programs.filter { isDynamicELF($0) }
         var copied: [String: String] = [:]  // bundle path -> where it came from
         for program in programs + [p + "/lib/libvulkan_lvp.so"] {
-            for (name, source) in try libraries(of: program) where copied[p + "/lib/" + name] == nil {
+            for (name, source) in try libraries(of: program, prefix: p) where copied[p + "/lib/" + name] == nil {
                 try FileOps.copyFile(source, to: p + "/lib/" + name)
                 copied[p + "/lib/" + name] = source
             }
@@ -155,7 +155,7 @@ public enum RuntimeBundle {
         if copied[p + "/lib/libvulkan.so.1"] == nil, let loader = try systemLibrary("libvulkan.so.1") {
             try FileOps.copyFile(loader, to: p + "/lib/libvulkan.so.1")
             copied[p + "/lib/libvulkan.so.1"] = loader
-            for (name, source) in try libraries(of: loader) where copied[p + "/lib/" + name] == nil {
+            for (name, source) in try libraries(of: loader, prefix: p) where copied[p + "/lib/" + name] == nil {
                 try FileOps.copyFile(source, to: p + "/lib/" + name)
                 copied[p + "/lib/" + name] = source
             }
@@ -174,7 +174,7 @@ public enum RuntimeBundle {
         }
         var native: [String: String] = [:]
         for library in try elfFiles(below: p + "/libexec/darling") where library != mldr {
-            for (name, source) in try libraries(of: library) where !glibcNames.contains(name) && native[name] == nil {
+            for (name, source) in try libraries(of: library, prefix: p) where !glibcNames.contains(name) && native[name] == nil {
                 try FileOps.copyFile(source, to: p + "/lib/mldr/" + name)
                 native[name] = source
             }
@@ -229,7 +229,7 @@ public enum RuntimeBundle {
     }
 
     /// ldd's closure of a program or library: name -> the file (links followed)
-    static func libraries(of path: String) throws -> [(String, String)] {
+    static func libraries(of path: String, prefix: String) throws -> [(String, String)] {
         let output = try capture("/usr/bin/ldd", [path])
         var found: [(String, String)] = []
         for line in output.split(separator: "\n") {
@@ -240,10 +240,19 @@ public enum RuntimeBundle {
             if fields.count >= 3, fields[1] == "=>", fields[2].hasPrefix("/") { source = String(fields[2]) }
             else if fields.count >= 1, fields[0].hasPrefix("/") { source = String(fields[0]) }
             if line.contains("not found") { throw RootError.missing("\(path): \(line.trimmingCharacters(in: .whitespaces))") }
-            guard let source, let real = realpath(source, nil) else { continue }
+            guard var source else { continue }
+            let name = (source as NSString).lastPathComponent
+            // (a bundle made again over its prefix: what an earlier run copied there is found there; take the system's)
+            if source.hasPrefix(prefix + "/") {
+                guard let system = name == "ld-linux-aarch64.so.1" ? "/lib/ld-linux-aarch64.so.1" : try systemLibrary(name) else {
+                    throw RootError.missing("\(name): only in the bundle, not on this machine")
+                }
+                source = system
+            }
+            guard let real = realpath(source, nil) else { continue }
             let file = String(cString: real)
             free(real)
-            found.append(((source as NSString).lastPathComponent, file))
+            found.append((name, file))
         }
         return found
     }
