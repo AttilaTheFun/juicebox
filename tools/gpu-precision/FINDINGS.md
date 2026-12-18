@@ -1,0 +1,134 @@
+# A Mac's GPU against mtlvk (lavapipe), measured black-box
+
+Measured 2026-12-17 with `exact.swift` (one operation at a time, bit-exact inputs from the CPU, results read from formats
+that hold them exactly), the same binary run on a Nimbus macOS VM (xcode_27_2, "Apple Paravirtual device") and in
+juicebox's macOS through mtlvk on lavapipe. Models are fitted on the CPU (numpy) to each side's outputs, bit for bit.
+Nothing here comes from Apple's shaders or binaries: only public Metal API on inputs we chose, and their outputs.
+
+Why: actool renders an Icon Composer icon on the GPU (RGBA16Float targets with blending, sampled RGBA16Float
+textures); Visor's icon on juicebox differed from the Mac's by up to 2 in ~7% of the 1024 px image's channels, ±1 in
+~6% of the 120 px icon's pixels after downscaling.
+
+| Operation | Mac (VM) | mtlvk on lavapipe |
+|---|---|---|
+| Store, no blending: half or float into RGBA16Float, half into BGRA8Unorm | identical | identical |
+| Store float into BGRA8Unorm | 4 of 65,536 bytes differ by 1 | |
+| Store into RGBA8Unorm_sRGB (encode) | differs in ~5% of bytes, by 1 | (model not fitted yet) |
+| Nearest sampling | identical | identical |
+| Store float into RGBA16Float (no blending) | rounded toward zero (65,536/65,536) | rounded toward zero |
+| Blend into RGBA16Float, `one + one` | sum rounded to nearest even (65,536/65,536) | sum rounded toward zero (65,536/65,536) |
+| Blend into RGBA16Float, source over, straight and premultiplied | `RTE16( d·RTE16(1−αs) + RTE16(s·Fs) )`, the destination product unrounded (65,536/65,536 each) | computed in fp32, rounded toward zero (65,536/65,536) |
+| Linear sampling of RGBA16Float | weights rounded to 8 fractional bits, result rounded to half (65,224/65,536) | full-precision weights, fp32 result |
+| Linear sampling of RGBA32Float | weights rounded to 8 fractional bits (65,404 exact, all within 1e-6) | full-precision weights |
+| float `a*b+c` (one statement) | fused: one rounding (65,536/65,536) | multiply, then add |
+| float `fma(a,b,c)` | fused | fused |
+| float and half `mix(a,b,t)` | `fma(t, b, fma(−t, a, a))` (65,536/65,536 each) | `a·(1−t) + b·t`, unfused |
+| float and half `a*(1-t) + b*t` written out | `fma(b−a, t, a)` (65,536/65,536 each) | float: `a + (b−a)·t` unfused; half: neither |
+| half `a*b+c` (one statement) | not fused | not fused |
+| half `fma(a,b,c)` | fused (65,536/65,536) | rounded twice |
+| half `exp` | identical | identical |
+
+The arithmetic differences are about when a multiply and an add fuse: Apple's compiler front end is the same in both
+(juicebox compiles the Metal source with macOS's own), so the AIR mtlvk receives is the Mac's; what differs is the GPU
+compiler's fusing after it. Next: read the AIR of these kernels (our own source) to tell which AIR operations fuse.
+
+Next: in-shader blending for half-float attachments with the Mac's rounding (metal2vulkan already blends in the
+shader for some formats: `extended_blend`, `rotated_blend`), filtering with 8-bit weights for half textures, then the
+arithmetic and sRGB models, and actool's icon again.
+
+## Fixed so far (mesa/lavapipe-like-metal.patch)
+
+Blending into RGBA16Float (all four blends 65,536/65,536), float textures' linear weights (RGBA32Float within 1e-6
+everywhere). Visor's icon: the 1024 px renders 77,486 → 45,650 pixels differing of 1,048,576; the 120 px icon 924 → 571.
+
+## Fixed in metal2vulkan (AttilaTheFun/metal2vulkan branch like-a-mac)
+
+- `mix` as `fma(t, y, fma(−t, x, x))`; a `half` `fma` by the `float` route, rounded once.
+- `spirv::contract`: a `float` multiply fused into the addition it feeds (both contractable, the multiply read once).
+
+With both patches: float arithmetic 262,144 of 262,144 values a Mac's (211,110 before); half 375,058 of 393,216
+(341,995). Visor's icon: the 1024 px renders 45,650 → 34,528 pixels differing (2-level differences 1,133 → 139); the
+120 px icon 571 → 449.
+
+Still open: half arithmetic (fusing rules not settled), a half texture's filtered value read as float, blending into
+BGRA8Unorm, sRGB encoding.
+
+## A wider survey (ops2: 24 operations, float and half), after both patches
+
+Matching a Mac exactly: `smoothstep`, `saturate`, `fract`, `clamp`, `a + b*c`, `a*b + c*a`, `(a+b)*c + a` (float); half
+`sqrt`, `rsqrt`, `log2`, `log`, `sin`, division. Differing (share of 65,536 results the same, largest difference):
+float `dot` 46% (dot's own order), `length` 68% (2 ulp), `normalize` 70% (3), `rsqrt` 65% (1), `sqrt` 69% (2), `exp2` 40% (3),
+`log2` 45% (4), `pow` 29% (45), `sin` 55% (2), `cos` 55% (3), `a/(b+2)` 72% (2), `1/(a+1)` 90% (1), `exp` 39% (4), `log` 54%
+(6): a Mac's GPU's own approximations against lavapipe's. Contraction forms not yet fused here: `a*b - c`, `c - a*b`,
+some `c + a*b`. Half: `length`, `normalize`, `dot`, and fused forms (`a + b*c` and the like).
+
+Bit-exact results would need each approximation fitted black-box, function by function: open-ended (Manager asked,
+2026-12-18).
+
+## 2026-12-18: blending into 8-bit unorm, filtering exactly, and where the icon still differs
+
+Measured with `exact.swift` and `sample8.swift` (linear sampling of R8Unorm, RGBA8Unorm, BGRA8Unorm and RG32Float, read
+as float and as half), on the same kind of VM; every model below matches the Mac's outputs bit for bit (65,536/65,536,
+or 16,384/16,384 pixels per channel).
+
+| Operation | Mac (VM) |
+|---|---|
+| Blend into BGRA8Unorm, source over, straight and premultiplied | in half, as into RGBA16Float: the destination byte read as `RTE16(b/255)`, `RTE16( d·RTE16(1−αs) + RTE16(s·Fs) )`, then written as `round(v·255)` (the half's exact product, to nearest) |
+| Linear sampling of a float texture (RGBA32Float, RG32Float) | weights rounded half up to 8 fractional bits; the exact weighted sum of the four texels, rounded once to f32, ties away from zero |
+| Linear sampling of RGBA16Float | the same sum rounded to half, ties away from zero, matches 99.72%: the rest are values just below a tie that the Mac rounds down, so its sum is not exact here (not fitted) |
+| Linear sampling of an 8-bit unorm texture (R8, RGBA8, BGRA8), read as float or half | the same weights; the exact sum in bytes, rounded half up to 1/16 of a byte (12 bits), then `k/4080` rounded to nearest |
+| A float texture's sample read as half (`texture2d<half>` of RG32Float) | the f32 value rounded toward zero |
+| half `dot` | `fma` chain in half: each step rounded to half (65,536/65,536); `length` = `RTE16(sqrt(dot))`, `normalize(v)` = `RTE16(v·RTE16(rsqrt(dot)))` |
+
+actool's last step is on the CPU: Core Graphics draws the 1024 px render, as 16-bit unorm Display P3 premultiplied RGBA
+(bitmap info 0x1003), into each icon size's 8-bit sRGB context with high interpolation. Captured on both sides (a
+`CGContextDrawImage` interposer in actool's `ibtoold`, a re-signed copy in a throwaway VM only), the 1024 px image
+differs in 42,716 of its 1,048,576 pixels, by one half-precision step of the value, never in alpha: a dotted lattice
+over the background, the glass rim, and lines inside the glyph's shapes. The CPU step itself is Apple's code running
+unchanged, so these come from the GPU passes.
+
+## 2026-12-18 (later): pass by pass
+
+(An earlier note here said actool's helper takes another RenderBox path under juicebox. That was wrong: my Mac-side
+wrapper ran through /bin/zsh, which SIP protects, so the DYLD_FRAMEWORK_PATH ibtoold gives the helper, the iOS
+AssetRuntime frameworks in Xcode, never reached it. With wrapexec.c in its place both sides render the same 118
+passes, same textures, same formats; passcapture.m captures every colour attachment after its pass on both.)
+
+| Operation | Mac (VM), measured |
+|---|---|
+| Linear sampling of a 16-bit float texture (RGBA16Float, RG16Float, R16Float), read as float or half | weights 8-bit (half up, after the coordinate is clamped to the edge texels' centres); each texel's product with its weight truncated toward zero to a multiple of 2^(E - 17), E the largest over the terms of exponent(texel) + exponent(weight); the sum rounded to half, ties away from zero (half1d, half2d, r16f2d, samplers: 1.0) |
+| Constant samplers (pixel and normalized coordinates, clamp to edge and to zero) | the same as the API's samplers |
+| Nearest sampling across texel boundaries | floor of the coordinate (nearest.swift: identical) |
+| half `a*b + c`, `dot` (2 lanes), `length`, `rsqrt`, `/`, ratios, Sobel-like sums, written to RGBA16F and RG16F targets from a fragment shader | as in compute: fused, per-step half `dot`, correctly rounded (fraghalf*.swift) |
+| A vertex output interpolated across a quad (varying.swift) | differs from lavapipe almost everywhere, by more than ulps: the Mac snaps vertices to 1/256 pixel; its arithmetic is not fitted yet. Fragment positions identical. |
+
+Under juicebox two of those were wrong in a way the compute tests never showed: lavapipe (NIR) folds an inexact
+`f2f32(f2f16(x))`, so a half carried in float reached a render target unrounded (and that store rounds toward zero);
+every narrowing to half is now `NoContraction`. And a half `dot` of shuffled lanes was taken for a float one.
+
+Pass by pass (`/root/fit/pass2.py`), the final 1024 RGBA16F went from 38,931 differing pixels to 5,047. The first
+pass still differing is RenderBox's distance filter (RG16Float, 433 pixels on the shapes' edges, then growing through
+the jump-flood passes); every operation in it, measured alone, matches.
+
+## 2026-12-18 (later): the icon is rendered by a different code path under juicebox
+
+The GPU arithmetic above is not what keeps Visor's icon from being identical. Captured on both sides with the tools
+here (all interposed into actool's own processes, public API only):
+
+- actool's ibtoold runs Icon Composer's `ictool --export-build-intermediary fully-specialize-for iOS`, then renders in
+  `AssetCatalogAgent-AssetRuntime` (spawnlog.c). Both sides do both; the intermediary is byte-identical.
+- The Metal device answers the same on both sides: every public capability (devcaps.swift) and every argument-less
+  query the helper made (devanswers.m), apart from ports and registry IDs.
+- But the helper takes another path under juicebox. The Mac's RenderBox allocates its layer textures from heaps, at
+  exact sizes (842x974, 496x503, ...), with RG16Float plus memoryless RGBA16Float and Depth32Float_Stencil8; under
+  juicebox it allocates them directly, at sizes rounded up to multiples of 16 or 32 and about 1.25 times larger
+  (1056x1216, 616x624, ...), with RG32Float (passcapture.m's texture log). The Mac's helper also does CoreUI's
+  theme/schema work (AppKit appearance), calls `RBDisplayList addShadowStyleWithRadius:offset:color:mode:` and
+  `RBShaderLibrary setBinaryArchiveURL:`; juicebox's calls none of them (libobjc's `instrumentObjcMessageSends`).
+- Not the host's sysctls: answering as the VM does (6 CPUs, 16 GiB, 16 KiB pages, its brand string; hostlike.c) changes
+  nothing. Host differences found (hostinfo.m): page size 4096 v 16384, 8 v 6 CPUs, memory 16.89 v 17.18 GB,
+  brand string, no hw.memsize_usable.
+
+So the remaining 38,930 differing pixels (of 1,048,576, one half-precision step each) mostly come from rendering a
+different scene: the next step is why the helper doesn't take the Mac's path (its environment: preferences,
+AppKit/WindowServer state, the binary archive), not more rounding fixes.

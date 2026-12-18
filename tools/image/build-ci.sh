@@ -13,7 +13,7 @@
 # `container_lease {image: <nimbus-base digest>, disk_gb: <the labels' largest>, cpus: 8, memory_gb: 16,
 # virtualization: true, rosetta: true}`. Run as root, stage by stage or all:
 #   build-ci.sh nodarwin        nimbus-base's darwin layer (agent-sim's Darling) out: juicebox's goes in its place
-#   build-ci.sh packages        Rosetta's amd64 libraries, isomer's packages, gh, buildah, Pillow, Rust (for mtlvk)
+#   build-ci.sh packages        Rosetta's amd64 libraries, isomer's packages, gh, buildah, Pillow, Rust (for mtlvk), Mesa's build
 #   build-ci.sh juicebox [ref]  this repository at <ref> (default main) in /root/juicebox, built and installed
 #                               (install.sh: Darling at DARLING_PIN, mtlvk, applehost); juicebox-ci on PATH
 #   build-ci.sh apple           Apple's root and the prefix, received as one tar stream on port 9000 from a juicebox
@@ -73,6 +73,20 @@ packages() {
 		libc6:amd64 libstdc++6:amd64 zlib1g:amd64 \
 		pkg-config lld libsdl2-dev libsdl2-ttf-dev libgl-dev libegl-dev libgles-dev libglvnd-dev libgtk-3-dev libwebkit2gtk-4.1-dev \
 		xvfb zip openssl gzip gh python3-pil buildah patchelf
+	# juicebox's release job builds Mesa (lavapipe, with juicebox's patch) for the runtime bundle, and its egress has no
+	# apt mirror (Juicebox, 2026-12-18): Mesa's build dependencies here, and its source in /opt/src (checked by its hash),
+	# so the job installs and downloads nothing. patchelf and zstd were already here; listed so they stay. About 600 MB.
+	say "Mesa's build (juicebox's release job)"
+	apt-get install -y -q --no-install-recommends \
+		meson python3-mako python3-yaml python3-ply glslang-tools libdrm-dev libelf-dev byacc flex bison \
+		llvm-22-dev libclang-cpp22-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-dri3-dev libxcb-present-dev \
+		libxcb-randr0-dev libxcb-shm0-dev libxcb-xfixes0-dev libxshmfence-dev libxrandr-dev libxext-dev libxxf86vm-dev \
+		libwayland-dev wayland-protocols libwayland-egl-backend-dev zlib1g-dev libzstd-dev libexpat1-dev pkg-config \
+		patchelf zstd
+	install -d -m 755 /opt/src
+	curl -fsSL -o /opt/src/mesa-26.2.4.tar.xz.part https://archive.mesa3d.org/mesa-26.2.4.tar.xz
+	echo "bce5f7fbebb934373b86c999a064d52fb5065878dc57f287f95346648ec832e9  /opt/src/mesa-26.2.4.tar.xz.part" | sha256sum -c -
+	mv /opt/src/mesa-26.2.4.tar.xz.part /opt/src/mesa-26.2.4.tar.xz
 	say "Rust (mtlvk is built with it)"
 	command -v cargo > /dev/null || [ -x "$HOME/.cargo/bin/cargo" ] || \
 		curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal
@@ -210,6 +224,10 @@ check() {
 	ls /lib/x86_64-linux-gnu/libc.so.6 /lib/x86_64-linux-gnu/libstdc++.so.6
 	say "gh, buildah, adb, Chrome"
 	gh --version | head -1; buildah --version; command -v adb android-start
+	say "Mesa's build (juicebox's release job): its tools, LLVM 22 and its source"
+	meson --version; llvm-config-22 --version; glslangValidator --version | head -1; command -v byacc flex bison patchelf zstd
+	python3 -c 'import mako, yaml, ply'
+	echo "bce5f7fbebb934373b86c999a064d52fb5065878dc57f287f95346648ec832e9  /opt/src/mesa-26.2.4.tar.xz" | sha256sum -c -
 	say "isomer's job tools install nothing (ISOMER_PLATFORMS=linux android web)"
 	rm -rf /tmp/isomer-check && git clone -q --depth 1 https://github.com/AttilaTheFun/isomer.git /tmp/isomer-check
 	(cd /tmp/isomer-check && ISOMER_PLATFORMS="linux android web" bash tools/ci/job_tools.sh)

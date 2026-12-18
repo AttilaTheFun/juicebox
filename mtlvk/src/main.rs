@@ -229,6 +229,11 @@ fn tune_malloc() {
 }
 
 fn main() {
+    // MTLVK_LIKE_A_MAC=1: translate as a Mac's GPU computes (metal2vulkan's like-a-mac lowering; measured in
+    // tools/gpu-precision), so that what juicebox renders matches a Mac's bit for bit wherever the device allows:
+    // what a build wants (rules_applejuice's `applejuice up` sets it), not a desktop, whose first login on lavapipe
+    // took 45 s with it rather than 1 s (WindowServer's shaders: juicebox CI's boot check)
+    metal2vulkan::set_like_a_mac(std::env::var("MTLVK_LIKE_A_MAC").is_ok_and(|v| v == "1"));
     tune_malloc();
     // x86Sim Speed 7: SIGUSR1 -> per-connection object counts on stderr (next request)
     // SAFETY: the handler only bumps an atomic.
