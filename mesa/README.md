@@ -20,7 +20,11 @@ as a Mac's GPU does (measured black-box, tools/gpu-precision/FINDINGS.md):
     mantissa (`lp_bld_apple_math.c`; tables from tools/gpu-precision's sweep.swift on a Mac: `rcp.b0.bin`,
     `rsqrt.b0.bin`, `rsqrt.b1.bin`, 32 MB each, in `$JUICEBOX_APPLE_MATH_DIR`): measured a function of the mantissa (and
     the exponent's parity), `a / b = a · rcp(b)`, `sqrt(x) = x · rsqrt(x)`; 100% of 8M inputs per binade a Mac's. The
-    tables are a Mac GPU's outputs: keep them private like Apple's other files (not in this repository).
+    tables are a Mac GPU's outputs: keep them private like Apple's other files (not in this repository, juicebox's
+    runtime or any cache). They are optional: without them (the variable unset, or a table missing or not 32 MB)
+    these four are llvmpipe's own, never a failure, and lavapipe says which on stderr once (`juicebox lavapipe: …`).
+    Compiled code reads the tables at fixed addresses, so llvmpipe's disk cache keys on whether they are loaded (and
+    on `JUICEBOX_PERTURB`): a shader compiled with them is never read back by a process without them.
 
   Every case above now matches a Mac in all of the measured values (tools/gpu-precision: exact.swift, sample8.swift,
   half1d/half2d/r16f2d.swift); before the patch, for example, 32,668–41,107 of 65,536 blended RGBA16Float values did.
