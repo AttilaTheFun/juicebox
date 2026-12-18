@@ -63,6 +63,37 @@ kernel void half_ops(device const half4 *a [[buffer(0)]], device const half4 *b 
     o[i * 6 + 4] = exp(a[i]);
     o[i * 6 + 5] = half4(float4(a[i]) * float4(b[i]));
 }
+
+// more operations, one per output slot, float and half alike (ops2)
+#define OPS2(T, T4, ONE) \
+    o[i * 24 + 0] = T4(dot(a[i], b[i])); \
+    o[i * 24 + 1] = T4(length(a[i])); \
+    o[i * 24 + 2] = normalize(a[i] + T4(ONE)); \
+    o[i * 24 + 3] = rsqrt(a[i] + T4(ONE)); \
+    o[i * 24 + 4] = sqrt(a[i]); \
+    o[i * 24 + 5] = exp2(b[i]); \
+    o[i * 24 + 6] = log2(a[i] + T4(ONE)); \
+    o[i * 24 + 7] = pow(a[i], c[i] * T4(3)); \
+    o[i * 24 + 8] = sin(b[i] * T4(3)); \
+    o[i * 24 + 9] = cos(b[i] * T4(3)); \
+    o[i * 24 + 10] = smoothstep(T4(0.2), T4(0.8), a[i]); \
+    o[i * 24 + 11] = saturate(b[i]); \
+    o[i * 24 + 12] = fract(b[i] * T4(7)); \
+    o[i * 24 + 13] = a[i] + b[i] * c[i]; \
+    o[i * 24 + 14] = c[i] + a[i] * b[i]; \
+    o[i * 24 + 15] = a[i] * b[i] - c[i]; \
+    o[i * 24 + 16] = c[i] - a[i] * b[i]; \
+    o[i * 24 + 17] = a[i] * b[i] + c[i] * a[i]; \
+    o[i * 24 + 18] = (a[i] + b[i]) * c[i] + a[i]; \
+    o[i * 24 + 19] = a[i] / (b[i] + T4(2)); \
+    o[i * 24 + 20] = T4(ONE) / (a[i] + T4(ONE)); \
+    o[i * 24 + 21] = exp(b[i]); \
+    o[i * 24 + 22] = log(a[i] + T4(ONE)); \
+    o[i * 24 + 23] = clamp(a[i] * T4(3) - b[i], T4(0), T4(ONE));
+kernel void float_ops2(device const float4 *a [[buffer(0)]], device const float4 *b [[buffer(1)]], device const float4 *c [[buffer(2)]],
+                       device float4 *o [[buffer(3)]], uint i [[thread_position_in_grid]]) { OPS2(float, float4, 1.0f) }
+kernel void half_ops2(device const half4 *a [[buffer(0)]], device const half4 *b [[buffer(1)]], device const half4 *c [[buffer(2)]],
+                      device half4 *o [[buffer(3)]], uint i [[thread_position_in_grid]]) { OPS2(half, half4, 1.0h) }
 """
 
 let library = try! device.makeLibrary(source: source, options: nil)
@@ -210,4 +241,6 @@ let ha = device.makeBuffer(bytes: aHalf, length: N * 8, options: .storageModeSha
 let hb = device.makeBuffer(bytes: (0..<N * 4).map { Float16(unit($0, 2) * 3 - 1).bitPattern }, length: N * 8, options: .storageModeShared)!
 let hc = device.makeBuffer(bytes: (0..<N * 4).map { Float16(unit($0, 3)).bitPattern }, length: N * 8, options: .storageModeShared)!
 save("ops.half", run("half_ops", [ha, hb, hc], outputLength: N * 8 * 6))
+save("ops2.float", run("float_ops2", [fa, fb, fc], outputLength: N * 16 * 24))
+save("ops2.half", run("half_ops2", [ha, hb, hc], outputLength: N * 8 * 24))
 print("device \(device.name): \(try! FileManager.default.contentsOfDirectory(atPath: out).count) tests written")
