@@ -319,7 +319,11 @@ public enum RuntimeBundle {
                 throw RootError.missing("\(file): no Ubuntu package owns it, so its license isn't known")
             }
             guard packages[name] == nil else { continue }
-            let fields = try capture("/usr/bin/dpkg-query", ["-W", "-f", "${Version}\t${source:Package}", name]).split(separator: "\t").map(String.init)
+            // (a line each: a package installed for more than one architecture, libc6 and zlib1g among them, has an
+            // entry for each, all of one version; the first is taken)
+            let entry = try capture("/usr/bin/dpkg-query", ["-W", "-f", "${Version}\t${source:Package}\n", name])
+                .split(separator: "\n").first.map(String.init) ?? ""
+            let fields = entry.split(separator: "\t").map(String.init)
             packages[name] = (fields.first ?? "", fields.count > 1 ? fields[1] : name)
             try FileOps.copyFile("/usr/share/doc/\(name)/copyright", to: "\(l)/packages/\(name).copyright")
         }
