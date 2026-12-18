@@ -15,6 +15,12 @@ import RootKit
 //       the same from the restore image's three DMGs, already out of it and decrypted
 //   applejuice forwarders <Xcode's Contents/Developer> <out> <ajrun>
 //       an Xcode-shaped directory of forwarders: each executable a link to ajrun, which runs Xcode's own in macOS
+//   applejuice relocate <bundle>
+//       juicebox's runtime bundle made to work where it was unpacked: its placeholder prefix rewritten (run by the
+//       bundle's own loader: lib/ld-linux-aarch64.so.1 --library-path lib bin/applejuice relocate .)
+//   applejuice bundle <Darling's placeholder prefix> --mtlvk <path> --mesa <prefix> --mesa-source <dir> --mldr-glibc <dir>
+//       --mtlvk-manifest <Cargo.toml> [--license <name>=<file>]... <tool>...
+//       the runtime bundle made there (RuntimeBundle.swift): what a juicebox release's runtime asset holds
 //   applejuice tree-digest <directory>
 //       the tree's digest (paths, types, modes, contents, link targets; not times or owners) and its entry count
 //   applejuice disabled-jobs <prefix> <disabled-jobs.json> [--remove]
@@ -31,6 +37,8 @@ func usage() -> Never {
                applejuice xcode-first-launch|accept-xcode-license <root> [--xcode <path>]
                applejuice make-root --dmgs <fs.dmg> <sys.dmg> <app.dmg> <work directory>
                applejuice forwarders <Xcode's Contents/Developer> <out> <ajrun>
+               applejuice relocate <bundle>
+               applejuice bundle <prefix> --mtlvk <path> --mesa <prefix> --mesa-source <dir> --mldr-glibc <dir> --mtlvk-manifest <Cargo.toml> [--license <name>=<file>]... <tool>...
                applejuice tree-digest <directory>
                applejuice disabled-jobs <prefix> <disabled-jobs.json> [--remove]
                applejuice up|down <root> --launcher <darling> --state <dir> [--mode root|rootless|nonroot] [--prefix <dir>] [--jobs <json>] [--mtlvk <path>] [--init <program>] [--at-boot <script>] [--ajd <ajd.c>] [--wait S]
@@ -105,6 +113,25 @@ do {
         guard arguments.count == 3 else { usage() }
         let made = try Forwarders.make(developer: arguments[0], into: arguments[1], ajrun: arguments[2])
         print("\(made) forwarders in \(arguments[1])/Contents/Developer")
+    case "relocate":
+        // relocate <bundle>: the runtime bundle made to work where it was unpacked (RuntimeBundle)
+        guard arguments.count == 1 else { usage() }
+        try RuntimeBundle.relocate(arguments[0])
+    case "bundle":
+        // bundle <prefix> --mtlvk <path> --mesa <prefix> --mesa-source <dir> --mldr-glibc <dir> --mtlvk-manifest <Cargo.toml>
+        //   [--license <name>=<file>]... <tool>...: the runtime bundle made in Darling's placeholder prefix
+        let mtlvk = option("--mtlvk", default: ""), mesa = option("--mesa", default: ""), mesaSource = option("--mesa-source", default: "")
+        let mldrGlibc = option("--mldr-glibc", default: ""), manifest = option("--mtlvk-manifest", default: "")
+        var licenses: [String: String] = [:]
+        while let i = arguments.firstIndex(of: "--license"), i + 1 < arguments.count {
+            let pair = arguments[i + 1].split(separator: "=", maxSplits: 1).map(String.init)
+            guard pair.count == 2 else { usage() }
+            licenses[pair[0]] = pair[1]
+            arguments.removeSubrange(i...i + 1)
+        }
+        guard arguments.count >= 2, ![mtlvk, mesa, mesaSource, mldrGlibc, manifest].contains("") else { usage() }
+        try RuntimeBundle.make(.init(prefix: arguments[0], tools: Array(arguments.dropFirst()), mtlvk: mtlvk, mesa: mesa,
+                                     mesaSource: mesaSource, mldrGlibc: mldrGlibc, licenses: licenses, mtlvkManifest: manifest))
     case "tree-digest":
         guard arguments.count == 1 else { usage() }
         let (digest, entries) = try TreeDigest.of(arguments[0])

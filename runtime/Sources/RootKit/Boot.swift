@@ -83,7 +83,17 @@ public struct Boot {
         let mtlvkSocket = "/tmp/macos-mtlvk.sock"
         if let mtlvk, FileManager.default.isExecutableFile(atPath: mtlvk) {
             unlink(mtlvkSocket)
-            let pid = try spawn(mtlvk, [mtlvk, mtlvkSocket], environment: ProcessInfo.processInfo.environment, output: state + "/mtlvk.log")
+            var environment = ProcessInfo.processInfo.environment
+            // (what rules_applejuice builds must be a Mac's: mtlvk's like-a-mac lowering, which a desktop boot leaves off)
+            environment["MTLVK_LIKE_A_MAC"] = "1"
+            // a runtime bundle's own lavapipe (share/vulkan/icd.d beside its bin/), and none of the host's layers
+            let bundled = ((mtlvk as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent + "/share/vulkan/icd.d/lvp_icd.json"
+            if FileManager.default.fileExists(atPath: bundled) {
+                environment["VK_DRIVER_FILES"] = bundled
+                environment["VK_ICD_FILENAMES"] = bundled
+                environment["VK_LOADER_LAYERS_DISABLE"] = "~all~"
+            }
+            let pid = try spawn(mtlvk, [mtlvk, mtlvkSocket], environment: environment, output: state + "/mtlvk.log")
             try FileOps.writeText("\(pid)\n", to: state + "/mtlvk.pid", mode: 0o644)
             for _ in 0..<50 where !FileManager.default.fileExists(atPath: mtlvkSocket) { usleep(100_000) }
         }
@@ -176,6 +186,24 @@ public struct Boot {
             }
         }
         if let disabledJobs { try DisabledJobs(json: disabledJobs).apply(to: prefix, over: prefix == root ? nil : root) }
+
+        // juicebox's jobs with Darling's tree where it is (the launcher's ../libexec/darling): make-root wrote them for
+        // /usr/local, which a runtime bundle unpacked elsewhere (rules_applejuice's) isn't
+        // (a relocated runtime bundle: exactly the prefix Darling has compiled in, which dyld must be given; else the
+        // launcher's own ../libexec/darling)
+        let launcherDirectory = (launcher as NSString).deletingLastPathComponent
+        var darling: String?
+        if let relocated = try? String(contentsOfFile: launcherDirectory + "/../relocated-prefix", encoding: .utf8) {
+            darling = relocated.trimmingCharacters(in: .whitespacesAndNewlines) + "/libexec/darling"
+        } else if let real = realpath(launcherDirectory + "/../libexec/darling", nil) {
+            darling = String(cString: real)
+            free(real)
+        }
+        if let darling {
+            for (path, contents) in RootJobs.all(darling: darling) where path.hasSuffix("iokitd.plist") {
+                try FileOps.writeText(contents, to: prefix + "/" + path, mode: 0o644)
+            }
+        }
 
         // the Mac's UUID is made from a machine ID: the system's, or the root's own when it has none (an unprivileged
         // user can't make /etc/machine-id; darlingserver reads <prefix>/.darling-machine-id after the system's)
