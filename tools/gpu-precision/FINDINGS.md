@@ -203,3 +203,11 @@ order it is written, to check a predicted order against the GPU. On a Nimbus Mac
   loads and the bounds' source (float compares, or the flags directly) change the order. The toolchain's
   `reassociate,instcombine` predicts none of these six (sumorder/interp.swift): the back end ranks the terms
   otherwise than LLVM's Reassociate. Next: fit that ranking on these probes.
+- Three-term sums `(t0 + t1) + t2` over two kinds of term, each in both definition orders (sumorder/set7.metal, 42
+  kernels): the pair the Mac adds first is the two terms defined earliest when the terms are of one kind (loads,
+  doubled loads, or loads selected on the same kind of condition); a term selected on a condition (a flag, `all()`,
+  `&&`, a float compare) is added after plain and doubled loads whatever the order. That is LLVM's rule (rank by
+  definition, operations ranked above what they read, the two lowest-ranked terms first), with the conditions'
+  computation counted; a model of it with the AIR's own instructions matches 33 of the 42 but not the rest, nor
+  set 6, so the back end ranks over its own lowered form of the function (its casts, bool vectors and intrinsic
+  calls are not the AIR's). Still open.
