@@ -220,3 +220,18 @@ order it is written, to check a predicted order against the GPU. On a Nimbus Mac
   in load order. And sums of selected terms are not one sum to the Mac when their conditions differ (set 3: each
   term on its own condition is added as written); terms on one condition are summed together first. Where the
   conditions come from (flags, float compares, a fragment's position) changes that, and is the next probe.
+
+### The rule (sets 9 and 10)
+
+- Selected terms whose conditions differ from thread to thread (sumorder/set9.metal: the thread's index; set10.metal:
+  RenderBox's layout with a position from the thread's index) are added in this order, exactly (0 of 4,000 items
+  wrong in every kernel of set 10, both sums):
+  1. LLVM's Reassociate ranks: values that read memory (loads, sample calls) ranked by position; Metal's pure
+     intrinsics (`air.all`, `air.convert`, ...) and every other operation one above what they read; a negation not
+     counted. The sum's terms are sorted by rank and added as a chain, the two lowest first.
+  2. Then InstCombine's `(X - Y) - Z -> X - (Y + Z)`, which regroups consecutive subtractions.
+  For RenderBox's distance seed (samples left, right, up, down, then the corners) this gives the two orders the Mac
+  uses, gx = (((R2 - (L2 + TL)) + TR) - BL) + BR and gy = ((D2 - ((U2 + TL) + TR)) + BL) + BR.
+- Uniform conditions (from a constant buffer) work otherwise: three terms selected on one uniform condition are
+  added as plain terms are, but on three different uniform conditions as written (set 9), and the flag-based
+  kernels of sets 5 to 8 differ from the rule above. Not fitted yet.
