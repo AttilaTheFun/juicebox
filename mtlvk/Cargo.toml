@@ -6,9 +6,9 @@ description = "x86Sim: native Linux side of the iOS-simulator Metal stand-in (VK
 license = "GPL-2.0-or-later OR LGPL-3.0-or-later"
 
 [dependencies]
-# AttilaTheFun/metal2vulkan, branch juicebox-steelbrain (with the Mac-matching lowering, metal2vulkan#1): steelbrain/metal2vulkan's master (forget_idle_contents is upstream since #45)
-metal2vulkan-runtime = { git = "https://github.com/AttilaTheFun/metal2vulkan", rev = "7c8793356cbacf2af48981f223d237f089bd5759" }
-metal2vulkan = { git = "https://github.com/AttilaTheFun/metal2vulkan", rev = "7c8793356cbacf2af48981f223d237f089bd5759" }
+# AttilaTheFun/metal2vulkan, branch juicebox-steelbrain (with the Mac-matching lowering, metal2vulkan#1, and half color outputs marked for lavapipe's blending, juicebox#136): steelbrain/metal2vulkan's master (forget_idle_contents is upstream since #45)
+metal2vulkan-runtime = { git = "https://github.com/AttilaTheFun/metal2vulkan", rev = "13a6e0ad20f7ca349e241e5841a725c45a0d8c5d" }
+metal2vulkan = { git = "https://github.com/AttilaTheFun/metal2vulkan", rev = "13a6e0ad20f7ca349e241e5841a725c45a0d8c5d" }
 libc = "0.2"
 ash = { version = "0.38", default-features = false, features = ["std", "loaded"] }
 

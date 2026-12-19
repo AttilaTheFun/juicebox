@@ -1,4 +1,4 @@
-// gpu-precision r8blend: blending into an R8Unorm (and RG8Unorm) target: source x one + destination x
+// gpu-precision r8blend: blending into an R8Unorm (and RG8Unorm, RGBA8Unorm, BGRA8Unorm) target: source x one + destination x
 // (one - source colour), and source over, from half and float fragment outputs.
 //
 //   swiftc -O r8blend.swift -o r8blend && ./r8blend <directory>
@@ -35,8 +35,8 @@ let ah = (0..<N * 4).map { Float16(unit($0, 1)).bitPattern }
 let af = (0..<N * 4).map { unit($0, 1) }
 let hb = device.makeBuffer(bytes: ah, length: N * 8, options: .storageModeShared)!
 let fb = device.makeBuffer(bytes: af, length: N * 16, options: .storageModeShared)!
-let dst = (0..<N * 2).map { UInt8(truncatingIfNeeded: Int(unit($0, 2) * 255)) }
-for (fmt, bpp, fname) in [(MTLPixelFormat.r8Unorm, 1, "r8"), (.rg8Unorm, 2, "rg8")] {
+let dst = (0..<N * 4).map { UInt8(truncatingIfNeeded: Int(unit($0, 2) * 255)) }
+for (fmt, bpp, fname) in [(MTLPixelFormat.r8Unorm, 1, "r8"), (.rg8Unorm, 2, "rg8"), (.rgba8Unorm, 4, "rgba8"), (.bgra8Unorm, 4, "bgra8")] {
     for (frag, sname) in [("src_half", "h"), ("src_float", "f")] {
         for (s, d, bname) in [(MTLBlendFactor.one, MTLBlendFactor.oneMinusSourceColor, "screen"), (.sourceAlpha, .oneMinusSourceAlpha, "over"), (.one, .one, "add")] {
             let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: fmt, width: W, height: H, mipmapped: false)

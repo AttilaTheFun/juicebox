@@ -132,3 +132,26 @@ here (all interposed into actool's own processes, public API only):
 So the remaining 38,930 differing pixels (of 1,048,576, one half-precision step each) mostly come from rendering a
 different scene: the next step is why the helper doesn't take the Mac's path (its environment: preferences,
 AppKit/WindowServer state, the binary archive), not more rounding fixes.
+
+## 2026-12-18 (evening): blending into R8Unorm and RG8Unorm (juicebox#136)
+
+Measured with `r8blend.swift` (R8Unorm, RG8Unorm, RGBA8Unorm, BGRA8Unorm; one/one, source over, one/one-minus-source-colour;
+from a half and from a float fragment output; 65,536 pixels each), fitted offline against its inputs. Every model below matches the Mac bit for bit:
+
+| Operation | Mac (VM) |
+|---|---|
+| Any blend into R8Unorm or RG8Unorm from a **float** output | in f32, the destination term fused: `fma(d, Fd, s·Fs)`, `d = b/255` correctly rounded, written as `round(v·255)` |
+| Into RG8Unorm from a **half** output | as BGRA8Unorm: in half, `RTE16( d·RTE16(Fd) + RTE16(s·Fs) )`, `d = RTE16(b/255)` |
+| Into R8Unorm from a **half** output, complementary factors (source over) | a lerp in half, rounded once: `RTE16( d + Fs·RTE16(s − d) )` |
+| Into R8Unorm from a **half** output, other factors (one/one, one/one-minus-source-colour) | as RG8Unorm |
+| Into RGBA8Unorm and BGRA8Unorm, from a float output | as R8Unorm's from a float output, in f32: `fma(d, Fd, s·Fs)`, `d = b/255` |
+| Into RGBA8Unorm and BGRA8Unorm, from a half output | RGB as RG8Unorm; alpha, blended alone, with complementary factors as R8Unorm's lerp |
+
+So a Mac blends in the precision of the fragment output, not of the attachment, and a channel it blends alone (R8's red, RGBA's alpha) as a lerp. lavapipe (mesa/lavapipe-like-metal.patch)
+now blends R8Unorm and RG8Unorm in float like the four-channel formats, in half only for an output metal2vulkan marks
+`RelaxedPrecision` (a Metal `half` output, with like-a-mac), and as the lerp above for one channel.
+
+Visor's icon against the Mac's (rules_applecross's icon_flattened.py under juicebox, like-a-mac, no rcp/rsqrt tables),
+differing pixels before → after: 120 px 54 → 42, 152 px 77 → 57, 1024 px any 2,846 → 2,123, dark 3,563 → 2,812,
+tintable 326 → 316, Mac 1024 px 2,599 → 2,124; all 16 images 13,176 → 10,602. What remains starts in RenderBox's
+distance filter (juicebox#137).
