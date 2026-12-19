@@ -16,15 +16,19 @@ as a Mac's GPU does (measured black-box, tools/gpu-precision/FINDINGS.md):
     products each truncated to a multiple of 2^(E - 17) (E the largest of the terms' texel-plus-weight exponents),
     their sum rounded to half, ties away; an 8-bit unorm texture's sum in bytes rounded half up to 1/16 of a byte
     (llvmpipe's 8-bit AoS sampling is off for these);
-  - float32 reciprocal, reciprocal square root, division and square root from tables of a Mac's own outputs for every
-    mantissa (`lp_bld_apple_math.c`; tables from tools/gpu-precision's sweep.swift on a Mac: `rcp.b0.bin`,
-    `rsqrt.b0.bin`, `rsqrt.b1.bin`, 32 MB each, in `$JUICEBOX_APPLE_MATH_DIR`): measured a function of the mantissa (and
-    the exponent's parity), `a / b = a · rcp(b)`, `sqrt(x) = x · rsqrt(x)`; 100% of 8M inputs per binade a Mac's. The
-    tables are a Mac GPU's outputs: keep them private like Apple's other files (not in this repository, juicebox's
-    runtime or any cache). They are optional: without them (the variable unset, or a table missing or not 32 MB)
-    these four are llvmpipe's own, never a failure, and lavapipe says which on stderr once (`juicebox lavapipe: …`).
-    Compiled code reads the tables at fixed addresses, so llvmpipe's disk cache keys on whether they are loaded (and
-    on `JUICEBOX_PERTURB`): a shader compiled with them is never read back by a process without them.
+  - float32 reciprocal, reciprocal square root, division and square root as a Mac's: measured a function of the
+    mantissa (and, for rsqrt, the exponent's parity), `a / b = a · rcp(b)`, `sqrt(x) = x · rsqrt(x)`
+    (`lp_bld_apple_math.c`). Their values come from a table per function and binade, one float per mantissa, made when
+    lavapipe starts (in under 0.1 s) from a model fitted black-box to a Mac's outputs: `lp_bld_apple_math_model.h`,
+    2,304 coefficients written by tools/gpu-precision's mathfit.swift, which reproduce a Mac's value for 99.71% (rcp)
+    and 99.83–99.84% (rsqrt) of the floats, where the correctly rounded value is it for 89.7% and 95.6–95.8%. Its
+    provenance (the Mac, the inputs, the fit) is in tools/gpu-precision/FINDINGS.md, "float32 rcp and rsqrt".
+    `JUICEBOX_APPLE_MATH=off` leaves the four llvmpipe's own. For measuring only, `$JUICEBOX_APPLE_MATH_DIR` names a
+    directory of measured tables to read in the model's place (sweep.swift's outputs on a Mac: `rcp.b0.bin`,
+    `rsqrt.b0.bin`, `rsqrt.b1.bin`, 32 MB each). Those are a Mac GPU's outputs: keep them private like Apple's other
+    files (never in this repository, juicebox's runtime or any cache). lavapipe says once on stderr which it uses
+    (`juicebox lavapipe: …`). Compiled code reads the tables at fixed addresses, so llvmpipe's disk cache keys on
+    their source (off, the model's coefficients, or the directory) and on `JUICEBOX_PERTURB`.
 
   - on aarch64, a conversion to half that rounds to nearest even (no rounding given, or rtne) is the CPU's own
     (`fptrunc`: FCVT under the default FPCR), its NaNs made the canonical `0x7E00` with their sign as NIR's lowering

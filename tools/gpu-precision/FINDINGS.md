@@ -250,3 +250,58 @@ one with a term selected on a uniform condition (not fitted). Measured against t
 
 The rest of the icon's difference is upstream of the distance filter (its input texture already differs) and in the
 gaps still open: BGRA8 blending, sRGB encoding, and rcp/rsqrt.
+
+## 2026-12-19: float32 rcp and rsqrt (a model fitted black-box)
+
+Pass by pass after the sums (Visor's icon through actool, the Mac VM's passes against juicebox's, passcapture.m): of
+122 render passes 64 are identical. The first to differ inside RenderBox's distance filter are its later stages
+(specializations of `filter_distance_fragment` whose names here are `fpba2ea…` and `fpba2ja…`). Replayed alone with the
+Mac's own inputs (drawcapture.m, replay.swift), three of their draws still differ: 4, 567 and 750 pixels. Each
+normalizes a float2 by `fast_rsqrt(dot(v, v))`. With a Mac's measured rcp and rsqrt in lavapipe instead of llvmpipe's
+own, all three are exact.
+
+### What was measured
+
+- **The machine:** a Nimbus macOS VM, macOS 27.0.1 (26A434), Xcode 27.2. Its Metal device is "Apple Paravirtual
+  device" (an Apple M5 Ultra host). Measured on 2026-12-19.
+- **The program:** sweep.swift: `1.0f / x` and `rsqrt(x)` in a compute kernel, compiled from source with
+  `makeLibrary(source:)` (Metal's default fast math), on inputs we chose. Only public API was used.
+- **The inputs:** every float of [1, 2) and of [2, 4) for rsqrt, and of [1, 2) for rcp (2^23 each). Further binades
+  checked that only the mantissa matters, and for rsqrt the exponent's parity: rsqrt on [4, 8), [2^-7, 2^-6) and
+  [2^-14, 2^-13), and rcp on [2, 4), are the first binades' outputs scaled exactly.
+
+### What it showed
+
+| | correctly rounded | largest error | the model reproduces |
+|---|---|---|---|
+| rcp, [1, 2) | 89.651% | 0.72 ulp | 99.709% |
+| rsqrt, [1, 2) | 95.591% | 0.82 ulp | 99.827% |
+| rsqrt, [2, 4) | 95.756% | 0.75 ulp | 99.843% |
+
+### The model, and how it was fitted
+
+mathfit.swift fits the model from sweep.swift's outputs and writes mesa's `lp_bld_apple_math_model.h`:
+
+- **The error:** the GPU's output against the correctly rounded value, in units in the last place of that value.
+- **The fit:** a quadratic in the position within each of 256 equal segments of the mantissa, by least squares, per
+  function and binade.
+- **The model's value:** `RN(f(x) + e(x) · ulp(RN(f(x))))`, with f in double.
+- **Its size:** 2,304 coefficients. No measured output is in the repository, and the measured outputs stay private.
+
+What the model misses (0.16–0.29% of the floats) lies within a few thousandths of an ulp of a rounding midpoint, and
+doesn't depend on the input's low bits. It is the hardware's own fixed-point rounding, which no smooth function
+reproduces: no polynomial of degree 2 or 3 per segment matches every float, but one with about 2^-5 ulp of slack
+does. That part isn't fitted.
+
+### In lavapipe
+
+lavapipe makes its rcp and rsqrt tables from the model when it starts (mesa/README.md). Division is `a · rcp(b)` and
+sqrt is `x · rsqrt(x)`, as measured before. Against the Mac:
+
+| | llvmpipe's own | the model | measured tables (private) |
+|---|---|---|---|
+| distance-filter draws replayed with the Mac's inputs (pixels differing) | 4 + 567 + 750 | 0 + 0 + 0 | 0 + 0 + 0 |
+| Visor's icon (pixels differing, 16 images) | 10,591 | 10,582 | 10,580 |
+
+So rcp and rsqrt account for few of the icon's remaining pixels. (The earlier note that the distance filter's input
+texture differs was about another capture: here every pass before these draws is identical.)
