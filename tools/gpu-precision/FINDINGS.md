@@ -211,3 +211,12 @@ order it is written, to check a predicted order against the GPU. On a Nimbus Mac
   computation counted; a model of it with the AIR's own instructions matches 33 of the 42 but not the rest, nor
   set 6, so the back end ranks over its own lowered form of the function (its casts, bool vectors and intrinsic
   calls are not the AIR's). Still open.
+- One selected term against plain loads (sumorder/set8.metal, 48 kernels: the condition from the flags through 0 to 5
+  integer steps, compared as an integer or as a float, before or after the loads): LLVM's ranking, exactly, in 46 of
+  the 48. Loads (and the float conversion's call) ranked by position, every other operation one above what it reads,
+  a select one above both its condition and its value.
+- What LLVM's ranking alone does not give: after the toolchain's Reassociate, InstCombine's `(X - Y) - Z ->
+  X - (Y + Z)` changes the rounding, and with it RenderBox's order follows from a chain of its sides, then its corners
+  in load order. And sums of selected terms are not one sum to the Mac when their conditions differ (set 3: each
+  term on its own condition is added as written); terms on one condition are summed together first. Where the
+  conditions come from (flags, float compares, a fragment's position) changes that, and is the next probe.
