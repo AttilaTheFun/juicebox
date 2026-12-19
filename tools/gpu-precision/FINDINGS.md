@@ -174,3 +174,23 @@ library is AIR built ahead of time, whose order the Mac's back end changes again
 Reassociate (stock LLVM 17 to 22 and the Metal toolchain's own `air-opt` give another, and are wrong for 160 of the
 201 pixels). Next: learn it black-box from AIR written by hand in chosen orders (`air-as` in the Metal toolchain,
 measured on a Mac), then apply it in metal2vulkan's like-a-mac lowering.
+
+### The back end's order, measured (tools/gpu-precision/sumorder)
+
+sumorder/build.sh makes AIR whose sums are exactly as written (the probe source at -O0, without -O0's `optnone`, then
+`mem2reg` only, assembled with the Metal toolchain's `air-as`); sumorder/run.swift runs it on a GPU over 16,384 chosen
+inputs, sumorder/fit.py finds the evaluation order of each sum, and sumorder/interp.py runs any AIR on the CPU in the
+order it is written, to check a predicted order against the GPU. On a Nimbus Mac VM (Xcode 27.2's Metal toolchain):
+
+- The back end reorders the sums of any AIR it optimizes (an `optnone` function it leaves as written). AIR that the
+  toolchain's `air-opt -O2` has already ordered it keeps as is.
+- Sums of plain terms (loads, products): the Mac's order is exactly what `air-opt -passes=reassociate,instcombine`
+  gives, for every shape tried (chains either way, pairs, sums minus sums, Sobel-like six-term sums, doubled terms;
+  0 of 16,384 items differ in each).
+- Terms behind `select(0, x, c)`: the order depends on the conditions. Each term on its own condition: kept as
+  written. All on one condition: as plain terms. Terms on two conditions: each condition's terms summed together (as
+  plain terms), the two sums combined as written. With conditions combined by `&&` the grouping is neither, and not
+  yet fitted.
+- RenderBox's distance seed (whose terms are samples behind `&&`-combined bounds): its AIR put through
+  `air-opt -passes=reassociate,instcombine` and replayed under juicebox (lavapipe adds in the AIR's order) differs
+  from the Mac in 149 + 24 pixels, down from 201 + 45. The rest is the select grouping above, still open.

@@ -84,6 +84,11 @@ func describedConstants(base: String, specialized: String) -> MTLFunctionConstan
 }
 func function(_ head: String) -> MTLFunction {
     let l = line(head)!  // "vs src-1 plane__vertex"
+    // ($REPLAY_FS_LIBRARY: the fragment function by its name from another metallib, e.g. its AIR transformed)
+    if head == "fs", let other = ProcessInfo.processInfo.environment["REPLAY_FS_LIBRARY"] {
+        guard let f = try! device.makeLibrary(URL: URL(fileURLWithPath: other)).makeFunction(name: l[2]) else { fail("no \(l[2]) in \(other)") }
+        return f
+    }
     let lib = library(l[1])
     if let spec = funcs.first(where: { $0.hasPrefix("\(l[1]) \(l[2]) from ") }) {
         let w = spec.split(separator: " ").map(String.init)  // src-n name from base options o [constants ...]: w[1] name, w[3] base
