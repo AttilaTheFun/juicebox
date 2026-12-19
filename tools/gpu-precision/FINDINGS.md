@@ -235,3 +235,18 @@ order it is written, to check a predicted order against the GPU. On a Nimbus Mac
 - Uniform conditions (from a constant buffer) work otherwise: three terms selected on one uniform condition are
   added as plain terms are, but on three different uniform conditions as written (set 9), and the flag-based
   kernels of sets 5 to 8 differ from the rule above. Not fitted yet.
+
+### In mtlvk (metal2vulkan#3)
+
+metal2vulkan's like-a-mac lowering now reorders fast-math sums by the rule above (`spirv::reassoc`). It leaves two
+kinds of sum as they are: one already shaped as a chain (an optimized library's sums are in the back end's order
+already, and reordering them by ranks taken on the SPIR-V instead made Visor's icon far worse, 63,393 pixels), and
+one with a term selected on a uniform condition (not fitted). Measured against the Mac VM:
+
+| | before | after |
+|---|---|---|
+| RenderBox's distance filter, replayed with the Mac's inputs (pixels differing, two draws) | 201 + 45 | 0 + 0 |
+| Visor's icon (pixels differing) | 10,602 | 10,591 |
+
+The rest of the icon's difference is upstream of the distance filter (its input texture already differs) and in the
+gaps still open: BGRA8 blending, sRGB encoding, and rcp/rsqrt.
