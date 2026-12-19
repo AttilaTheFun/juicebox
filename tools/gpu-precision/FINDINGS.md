@@ -155,3 +155,22 @@ Visor's icon against the Mac's (rules_applecross's icon_flattened.py under juice
 differing pixels before → after: 120 px 54 → 42, 152 px 77 → 57, 1024 px any 2,846 → 2,123, dark 3,563 → 2,812,
 tintable 326 → 316, Mac 1024 px 2,599 → 2,124; all 16 images 13,176 → 10,602. What remains starts in RenderBox's
 distance filter (juicebox#137).
+## 2026-12-19: the distance filter (juicebox#137): which order a Mac adds a fast-math half sum in
+
+drawcapture.m records one of actool's draws (the pipeline, its library and function constants, the bytes, buffers
+and textures it binds, its outputs) and replay.swift draws it again, alone, from that record. Replaying the first
+pass that differs with the Mac's own inputs on both sides: under juicebox it reproduces juicebox's capture, on the
+Mac the Mac's, and they still differ (201 and 45 pixels in its two draws). Modelled pixel by pixel, every difference
+comes from one thing: the order in which the two fast-math half sums of the shader are added. lavapipe adds them in
+the order of the function's AIR; a Mac's compiler reorders them, and with its order the model matches the Mac on every
+pixel of both draws. The rest of the pass (half dot, rsqrt, division, the R16Float lookup's filtering, the
+comparisons) already matches.
+
+Where the order comes from (reassoc.swift, fit/reassoc.py: sums of known shapes over 16,384 inputs; Metal source
+compiled at run time): for a function compiled from source, Metal's front end puts the sum in its order in the AIR,
+and the Mac's back end keeps it, so lavapipe already adds it as a Mac does (juicebox and the Mac agree on every probe:
+`a + (b + (c + d))` and `(a + b) + (c + d)` become left chains in source order; `a - (b + c)` stays). RenderBox's
+library is AIR built ahead of time, whose order the Mac's back end changes again. That order is not LLVM's
+Reassociate (stock LLVM 17 to 22 and the Metal toolchain's own `air-opt` give another, and are wrong for 160 of the
+201 pixels). Next: learn it black-box from AIR written by hand in chosen orders (`air-as` in the Metal toolchain,
+measured on a Mac), then apply it in metal2vulkan's like-a-mac lowering.
