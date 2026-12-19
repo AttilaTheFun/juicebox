@@ -218,7 +218,31 @@ for t in all("ftexture") {  // ftexture i file format f WxH ...
     bytes.withUnsafeBytes { x.replace(region: MTLRegionMake2D(0, 0, wh[0], wh[1]), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: rb) }
     e.setFragmentTexture(x, index: i)
 }
-if !all("fsampler").isEmpty { fail("bound sampler states: not replayed yet") }
+// fsampler i min<f> mag<f> mip<f> s<a> t<a> r<a> norm<0|1> aniso<n> compare<f> lod<min>,<max> border<c>
+// (drawcapture.m's descriptor of a bound sampler state; a constant or unknown one isn't replayed)
+for t in all("fsampler") {
+    guard t.count >= 13 else { fail("sampler state not recorded: \(t.joined(separator: " "))") }
+    func field(_ k: Int, _ prefix: String) -> String {
+        guard t[k].hasPrefix(prefix) else { fail("sampler field \(t[k]), not \(prefix)") }
+        return String(t[k].dropFirst(prefix.count))
+    }
+    let d = MTLSamplerDescriptor()
+    d.minFilter = MTLSamplerMinMagFilter(rawValue: UInt(field(2, "min"))!)!
+    d.magFilter = MTLSamplerMinMagFilter(rawValue: UInt(field(3, "mag"))!)!
+    d.mipFilter = MTLSamplerMipFilter(rawValue: UInt(field(4, "mip"))!)!
+    d.sAddressMode = MTLSamplerAddressMode(rawValue: UInt(field(5, "s"))!)!
+    d.tAddressMode = MTLSamplerAddressMode(rawValue: UInt(field(6, "t"))!)!
+    d.rAddressMode = MTLSamplerAddressMode(rawValue: UInt(field(7, "r"))!)!
+    d.normalizedCoordinates = field(8, "norm") == "1"
+    d.maxAnisotropy = Int(field(9, "aniso"))!
+    d.compareFunction = MTLCompareFunction(rawValue: UInt(field(10, "compare"))!)!
+    let lod = field(11, "lod").split(separator: ",").map { Float(String($0))! }
+    d.lodMinClamp = lod[0]
+    d.lodMaxClamp = lod[1]
+    d.borderColor = MTLSamplerBorderColor(rawValue: UInt(field(12, "border"))!)!
+    guard let state = device.makeSamplerState(descriptor: d) else { fail("sampler state \(t.joined(separator: " "))") }
+    e.setFragmentSamplerState(state, index: Int(t[1])!)
+}
 let call = lines[0]
 if call[0] == "drawIndexed" {  // drawIndexed primitive p count n indexType t instances i ...
     let idx = data("draw-\(k)-index.bin")
