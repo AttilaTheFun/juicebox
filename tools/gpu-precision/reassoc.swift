@@ -1,6 +1,6 @@
 // gpu-precision reassoc: in which order a GPU adds fast-math half sums. Each kernel computes one sum of a known shape
 // over N inputs we choose (halves of many magnitudes, so that each order rounds differently) and writes it as half;
-// fit/reassoc.py then finds the evaluation trees that give exactly those results.
+// sumorder/fit.swift (with reassoc.spec, prefix "reassoc.") then finds the evaluation orders that give exactly those results.
 //
 //   swiftc -O reassoc.swift -o reassoc && ./reassoc <directory> [metallib]
 //

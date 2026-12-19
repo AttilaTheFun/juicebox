@@ -166,7 +166,7 @@ the order of the function's AIR; a Mac's compiler reorders them, and with its or
 pixel of both draws. The rest of the pass (half dot, rsqrt, division, the R16Float lookup's filtering, the
 comparisons) already matches.
 
-Where the order comes from (reassoc.swift, fit/reassoc.py: sums of known shapes over 16,384 inputs; Metal source
+Where the order comes from (reassoc.swift, sumorder/fit.swift with reassoc.spec: sums of known shapes over 16,384 inputs; Metal source
 compiled at run time): for a function compiled from source, Metal's front end puts the sum in its order in the AIR,
 and the Mac's back end keeps it, so lavapipe already adds it as a Mac does (juicebox and the Mac agree on every probe:
 `a + (b + (c + d))` and `(a + b) + (c + d)` become left chains in source order; `a - (b + c)` stays). RenderBox's
@@ -177,9 +177,9 @@ measured on a Mac), then apply it in metal2vulkan's like-a-mac lowering.
 
 ### The back end's order, measured (tools/gpu-precision/sumorder)
 
-sumorder/build.sh makes AIR whose sums are exactly as written (the probe source at -O0, without -O0's `optnone`, then
+sumorder/build.swift makes AIR whose sums are exactly as written (the probe source at -O0, without -O0's `optnone`, then
 `mem2reg` only, assembled with the Metal toolchain's `air-as`); sumorder/run.swift runs it on a GPU over 16,384 chosen
-inputs, sumorder/fit.py finds the evaluation order of each sum, and sumorder/interp.py runs any AIR on the CPU in the
+inputs, sumorder/fit.swift finds the evaluation order of each sum, and sumorder/interp.swift runs any AIR on the CPU in the
 order it is written, to check a predicted order against the GPU. On a Nimbus Mac VM (Xcode 27.2's Metal toolchain):
 
 - The back end reorders the sums of any AIR it optimizes (an `optnone` function it leaves as written). AIR that the
