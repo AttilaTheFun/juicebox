@@ -22,7 +22,7 @@ def insert(t, k):
 def ev(t, v): return v[t] if isinstance(t, int) else h(ev(t[0], v) + ev(t[1], v))
 def show(t, n): return n[t] if isinstance(t, int) else '(%s + %s)' % (show(t[0], n), show(t[1], n))
 def term(s):
-    neg = s.startswith('-'); s = s.lstrip('-'); two = s.startswith('2*'); k = int(s.lstrip('2*v'))
+    neg = s.startswith('-'); s = s[1:] if neg else s; two = s.startswith('2*'); s = s[2:] if two else s; k = int(s[1:])
     return lambda v: (-1 if neg else 1) * (h(2 * v[k]) if two else v[k])
 for line in open(spec):
     line = line.split('#')[0].strip()

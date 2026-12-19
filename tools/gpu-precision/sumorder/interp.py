@@ -8,8 +8,8 @@ import math, re, struct, sys
 
 d, path = sys.argv[1], sys.argv[2]
 want = set(sys.argv[3:])
-N = 16384
-IN = struct.unpack('<%de' % (N * 9), open(f'{d}/in.bin', 'rb').read())
+import os; N = int(os.environ.get("INTERP_N", "16384"))  # (INTERP_N: fewer items, for a quick search)
+IN = struct.unpack_from('<%de' % (N * 9), open(f'{d}/in.bin', 'rb').read())
 
 def h(x):
     try: return struct.unpack('e', struct.pack('e', x))[0]
