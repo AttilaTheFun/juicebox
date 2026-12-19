@@ -1,0 +1,12 @@
+base 0: 2*v4 v2 v3 -2*v5 -v0 -v1
+base 1: 2*v6 v1 v3 -2*v7 -v0 -v2
+loads_idx 0: 2*v4 v2 v3 -2*v5 -v0 -v1
+loads_idx 1: 2*v6 v1 v3 -2*v7 -v0 -v2
+sides_first 0: 2*v4 v2 v3 -2*v5 -v0 -v1
+sides_first 1: 2*v6 v1 v3 -2*v7 -v0 -v2
+conds_and 0: 2*v4 v2 v3 -2*v5 -v0 -v1
+conds_and 1: 2*v6 v1 v3 -2*v7 -v0 -v2
+conds_flags 0: 2*v4 v2 v3 -2*v5 -v0 -v1
+conds_flags 1: 2*v6 v1 v3 -2*v7 -v0 -v2
+loads_late 0: 2*v4 v2 v3 -2*v5 -v0 -v1
+loads_late 1: 2*v6 v1 v3 -2*v7 -v0 -v2

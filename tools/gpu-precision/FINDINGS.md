@@ -194,3 +194,12 @@ order it is written, to check a predicted order against the GPU. On a Nimbus Mac
 - RenderBox's distance seed (whose terms are samples behind `&&`-combined bounds): its AIR put through
   `air-opt -passes=reassociate,instcombine` and replayed under juicebox (lavapipe adds in the AIR's order) differs
   from the Mac in 149 + 24 pixels, down from 201 + 45. The rest is the select grouping above, still open.
+- With RenderBox's layout (sumorder/set5.metal, built with `SUMORDER_PRE=mem2reg,simplifycfg`: its neighbours loaded
+  in its order, bounds from float compares of a position, corners in bounds by `all()` and `&&` of the sides' lanes)
+  the Mac adds the two sums exactly as it adds the distance seed's: gx = (((R2 - (L2 + TL)) + TR) - BL) + BR,
+  gy = ((D2 - ((U2 + TL) + TR)) + BL) + BR. That also settles the second sum's order, which the pixels left open.
+- Changing one thing at a time (sumorder/set6.metal): the order the selects are made in, the corners' conditions
+  written as `all()`, `&&` or `&`, and the loads placed before or after the bounds change nothing; the order of the
+  loads and the bounds' source (float compares, or the flags directly) change the order. The toolchain's
+  `reassociate,instcombine` predicts none of these six (sumorder/interp.swift): the back end ranks the terms
+  otherwise than LLVM's Reassociate. Next: fit that ranking on these probes.
