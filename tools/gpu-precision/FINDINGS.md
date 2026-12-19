@@ -305,3 +305,32 @@ sqrt is `x · rsqrt(x)`, as measured before. Against the Mac:
 
 So rcp and rsqrt account for few of the icon's remaining pixels. (The earlier note that the distance filter's input
 texture differs was about another capture: here every pass before these draws is identical.)
+
+## 2026-12-19: a `half` output from a float, stored into an 8-bit unorm attachment
+
+Pass by pass, RenderBox's blur into a BGRA8Unorm texture (Visor's icon, the first pass of the third command buffer: 659
+pixels) differs with the Mac's own inputs too (replay.swift: 316 + 329 + 14 pixels over three draws, ±1 code). Its
+fragment function samples, sums in float and returns `half4`. An emulation of the draw from its captured inputs with
+the measured rules (8-bit sampling, a float sum) reproduces juicebox's output exactly, and the Mac's in every pixel
+(0 of 39,336 differ) only if the sum is stored without first being rounded to half.
+
+store8.swift measures it on our own shader, on the Mac VM above. A 256 x 256 quad writes one value per pixel: every
+half, and floats spread around the midpoints between codes. Four outputs are measured:
+
+- `half`: a half output of halves;
+- `float`: a float output;
+- `narrow`: `return half4(f)` with `f` a float;
+- `narrow` again, blended by one and zero, and by source over.
+
+Each goes into R8Unorm, RGBA8Unorm, BGRA8Unorm and RGBA16Float.
+
+| | Mac | juicebox (lavapipe) |
+|---|---|---|
+| `narrow` into an 8-bit unorm format, not blended or blended by one and zero | `round(f · 255)`: the float, never rounded to half (all 26,821 inputs where the two differ) | `round(half(f) · 255)`: differs in those 26,821 |
+| `narrow` into an 8-bit unorm format, source over | in half: the half blend above, from `half(f)` (100%) | the same |
+| `narrow` into RGBA16Float | `half(f)`, rounded to nearest | the same |
+| `float` into an 8-bit unorm format | the exact product rounded to nearest | 127 of 65,536 differ: lavapipe rounds the `f32` product, so `x.4999…` goes up |
+| `half` into RGBA16Float | a NaN's own bits | 2,044 differ: lavapipe canonicalizes a NaN to `0x7e00` |
+
+So where an 8-bit unorm attachment stores the source as it is, the Mac's compiler drops a narrowing to half that only
+feeds the output. To match it, metal2vulkan's like-a-mac lowering has to store the float there.
