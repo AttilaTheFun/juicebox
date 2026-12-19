@@ -334,3 +334,8 @@ Each goes into R8Unorm, RGBA8Unorm, BGRA8Unorm and RGBA16Float.
 
 So where an 8-bit unorm attachment stores the source as it is, the Mac's compiler drops a narrowing to half that only
 feeds the output. To match it, metal2vulkan's like-a-mac lowering has to store the float there.
+
+In mtlvk (metal2vulkan#4): under like-a-mac, a `half` output narrowed from a `float` is stored as the `float` into
+such an attachment. store8's narrowed cases then match its `float` ones (127 values each, the `f32` product's ties),
+RenderBox's blur draws replayed with the Mac's inputs go from 316 + 329 + 14 pixels to 0, and Visor's icon (16
+images) from 10,582 pixels differing to 10,000.
