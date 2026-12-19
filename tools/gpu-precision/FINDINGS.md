@@ -305,6 +305,7 @@ sqrt is `x · rsqrt(x)`, as measured before. Against the Mac:
 
 So rcp and rsqrt account for few of the icon's remaining pixels. (The earlier note that the distance filter's input
 texture differs was about another capture: here every pass before these draws is identical.)
+
 ## 2026-12-19: a `half` output from a float, stored into an 8-bit unorm attachment
 
 Pass by pass, RenderBox's blur into a BGRA8Unorm texture (Visor's icon, the first pass of the third command buffer: 659
