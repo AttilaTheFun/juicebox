@@ -1,6 +1,8 @@
 // gpu-precision varying: interpolated vertex outputs (a float2 texture coordinate, perspective and not) and the
-// fragment position, written by a fragment shader to RG32Float / RGBA32Float targets, for a quad drawn as a
-// 4-vertex triangle strip with coordinates that are not powers of two, so a Mac's rasterizer can be compared.
+// fragment position, written by a fragment shader to RGBA32Float targets, so a Mac's rasterizer can be compared:
+// quads drawn as 4-vertex triangle strips (axis-aligned, coordinates that are not powers of two) and single
+// triangles that are not axis-aligned. The first quad writes varying.out_uv.bin and varying.out_pos.bin; every case
+// writes varying.<case>.out_uv.bin (the cases below, varyfit.swift's too).
 //
 //   swiftc -O varying.swift -o varying && ./varying <directory>
 //
@@ -24,34 +26,56 @@ vertex V the_quad(uint i [[vertex_id]], constant float4 *q [[buffer(0)]]) {
     v.flat_uv = v.uv;
     return v;
 }
+// a triangle of three vertices, each (x, y) in clip space and (u, v)
+vertex V the_triangle(uint i [[vertex_id]], constant float4 *t [[buffer(0)]]) {
+    V v;
+    v.position = float4(t[i].xy, 0, 1);
+    v.uv = t[i].zw;
+    v.flat_uv = v.uv;
+    return v;
+}
 fragment float4 out_uv(V v [[stage_in]]) { return float4(v.uv, v.flat_uv); }
 fragment float4 out_pos(V v [[stage_in]]) { return v.position; }
 """
 let library = try! device.makeLibrary(source: source, options: nil)
-// the quad's corners in clip space and its texture coordinates (texels of a W x H texture, offset)
-let q: [Float] = [-0.98765, -0.97531, 0.96543, 0.95321, 12.3456, 7.891, 1043.21, 1200.87]
-let qb = device.makeBuffer(bytes: q, length: q.count * 4, options: .storageModeShared)!
-for (fn, fmt, bpp) in [("out_uv", MTLPixelFormat.rgba32Float, 16), ("out_pos", .rgba32Float, 16)] {
-    let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: fmt, width: W, height: H, mipmapped: false)
-    d.usage = [.renderTarget]
-    d.storageMode = .shared
-    let t = device.makeTexture(descriptor: d)!
-    let p = MTLRenderPipelineDescriptor()
-    p.vertexFunction = library.makeFunction(name: "the_quad")
-    p.fragmentFunction = library.makeFunction(name: fn)
-    p.colorAttachments[0].pixelFormat = fmt
-    let state = try! device.makeRenderPipelineState(descriptor: p)
-    let rp = MTLRenderPassDescriptor()
-    rp.colorAttachments[0].texture = t
-    rp.colorAttachments[0].loadAction = .clear
-    rp.colorAttachments[0].storeAction = .store
-    let cb = queue.makeCommandBuffer()!, e = cb.makeRenderCommandEncoder(descriptor: rp)!
-    e.setRenderPipelineState(state)
-    e.setVertexBuffer(qb, offset: 0, index: 0)
-    e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-    e.endEncoding(); cb.commit(); cb.waitUntilCompleted()
-    var data = Data(count: W * H * bpp)
-    data.withUnsafeMutableBytes { t.getBytes($0.baseAddress!, bytesPerRow: W * bpp, from: MTLRegionMake2D(0, 0, W, H), mipmapLevel: 0) }
-    try! data.write(to: URL(fileURLWithPath: "\(out)/varying.\(fn).bin"))
+// each case: a quad's corners in clip space and its texture coordinates (`quad`), or a triangle's three vertices
+// (x, y, u, v) (`triangle`)
+let cases: [(String, String, [Float])] = [
+    ("quad", "quad", [-0.98765, -0.97531, 0.96543, 0.95321, 12.3456, 7.891, 1043.21, 1200.87]),
+    ("unit", "quad", [-0.98765, -0.97531, 0.96543, 0.95321, 0.0, 0.0, 1.0, 1.0]),
+    ("reversed", "quad", [-0.98765, -0.97531, 0.96543, 0.95321, 1043.21, 1200.87, 12.3456, 7.891]),
+    ("offset", "quad", [-0.98765, -0.97531, 0.96543, 0.95321, 5012.3456, 4007.891, 6043.21, 5200.87]),
+    ("small", "quad", [-0.31234, -0.20987, 0.27654, 0.33321, 3.25, 1.5, 515.75, 401.125]),
+    ("tri_a", "triangle", [-0.9123, -0.8456, 10.5, 20.25, 0.8765, -0.6123, 900.75, 50.5, -0.1234, 0.9345, 300.125, 1100.0]),
+    ("tri_b", "triangle", [0.95, 0.9, 0.0, 0.0, -0.95, 0.31, 1.0, 0.25, 0.12, -0.97, 0.5, 1.0]),
+]
+for (name, kind, q) in cases {
+    let qb = device.makeBuffer(bytes: q, length: q.count * 4, options: .storageModeShared)!
+    let outputs: [(String, String)] = name == "quad"
+        ? [("out_uv", "varying.out_uv.bin"), ("out_pos", "varying.out_pos.bin"), ("out_uv", "varying.quad.out_uv.bin")]
+        : [("out_uv", "varying.\(name).out_uv.bin")]
+    for (fn, file) in outputs {
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: W, height: H, mipmapped: false)
+        d.usage = [.renderTarget]
+        d.storageMode = .shared
+        let t = device.makeTexture(descriptor: d)!
+        let p = MTLRenderPipelineDescriptor()
+        p.vertexFunction = library.makeFunction(name: kind == "quad" ? "the_quad" : "the_triangle")
+        p.fragmentFunction = library.makeFunction(name: fn)
+        p.colorAttachments[0].pixelFormat = .rgba32Float
+        let state = try! device.makeRenderPipelineState(descriptor: p)
+        let rp = MTLRenderPassDescriptor()
+        rp.colorAttachments[0].texture = t
+        rp.colorAttachments[0].loadAction = .clear
+        rp.colorAttachments[0].storeAction = .store
+        let cb = queue.makeCommandBuffer()!, e = cb.makeRenderCommandEncoder(descriptor: rp)!
+        e.setRenderPipelineState(state)
+        e.setVertexBuffer(qb, offset: 0, index: 0)
+        e.drawPrimitives(type: kind == "quad" ? .triangleStrip : .triangle, vertexStart: 0, vertexCount: kind == "quad" ? 4 : 3)
+        e.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+        var data = Data(count: W * H * 16)
+        data.withUnsafeMutableBytes { t.getBytes($0.baseAddress!, bytesPerRow: W * 16, from: MTLRegionMake2D(0, 0, W, H), mipmapLevel: 0) }
+        try! data.write(to: URL(fileURLWithPath: "\(out)/\(file)"))
+    }
 }
 print("device \(device.name): done")
