@@ -15,7 +15,10 @@
 //   plane32     a plane per triangle, value = A·x + B·y + C with A, B, C rounded to float, fused from the origin;
 //   plane32v0   the same relative to the triangle's first vertex: a0 + A·(x − x0) + B·(y − y0), fused;
 //   tile32      FINDINGS' model: the plane from the third vertex with float deltas; per 32 × 32 tile, its corner's value
-//               rounded to nearest, then C + A·(x − tx) + B·(y − ty) (A, B as float) rounded toward zero.
+//               rounded to nearest, then C + A·(x − tx) + B·(y − ty) (A, B as float) rounded toward zero;
+//   tile25      tile32 with the setup FINDINGS found later: positions in 1/256 px, the doubled area D rounded to 25
+//               bits, R = 1/D rounded to 25 bits, gradients N·R from the exact numerators N; the tile's corner value
+//               RN32(a0 + RN27(A·(tx − x0) + B·(ty − y0))); the steps RN32(A), RN32(B).
 // Only our own shader's outputs are read.
 import Foundation
 
@@ -117,6 +120,24 @@ func interpolate(_ t: [Vertex], _ px: Double, _ py: Double, _ c: Int, _ model: S
         let v = Double(C) + Double(Float(A)) * (px - tx) + Double(Float(B)) * (py - ty)
         let f = Float(v)
         return abs(Double(f)) > abs(v) ? (v > 0 ? f.nextDown : f.nextUp) : f
+    case "tile25":
+        let (p0, p1, p2) = (t[2], t[0], t[1])
+        func rb(_ x: Double, _ bits: Int) -> Double {
+            if x == 0 { return 0 }
+            let e = Double(Int(floor(log2(abs(x))))), s = pow(2.0, Double(bits - 1) - e)
+            return (x * s).rounded() / s
+        }
+        // positions in 1/256 px (snapped by the caller): edge products exact
+        let X = [p0.x, p1.x, p2.x].map { ($0 * 256).rounded() }, Y = [p0.y, p1.y, p2.y].map { ($0 * 256).rounded() }
+        let dx1 = X[1] - X[0], dy1 = Y[1] - Y[0], dx2 = X[2] - X[0], dy2 = Y[2] - Y[0]
+        let R = rb(1 / rb(dx1 * dy2 - dx2 * dy1, 25), 25)
+        let d1 = Double(p1.a[c] - p0.a[c]), d2 = Double(p2.a[c] - p0.a[c])
+        let A = (d1 * dy2 - d2 * dy1) * R * 256, B = (d2 * dx1 - d1 * dx2) * R * 256   // per pixel
+        let tx = (px / 32).rounded(.down) * 32, ty = (py / 32).rounded(.down) * 32
+        let C = Float(Double(p0.a[c]) + rb(A * (tx - p0.x) + B * (ty - p0.y), 27))
+        let v = Double(C) + Double(Float(A)) * (px - tx) + Double(Float(B)) * (py - ty)
+        let f = Float(v)
+        return abs(Double(f)) > abs(v) ? (v > 0 ? f.nextDown : f.nextUp) : f
     case "plane32", "plane32v0":
         // the plane through the three vertices: a = A·x + B·y + C
         let A = ((Double(a1) - Double(a0)) * (y2 - y0) - (Double(a2) - Double(a0)) * (y1 - y0)) / den
@@ -131,7 +152,7 @@ func interpolate(_ t: [Vertex], _ px: Double, _ py: Double, _ c: Int, _ model: S
     }
 }
 
-let models = args.count > 2 ? Array(args.dropFirst(2)) : ["lerp64", "bary32", "base32", "persp32", "fixed", "plane32", "plane32v0", "tile32"]
+let models = args.count > 2 ? Array(args.dropFirst(2)) : ["lerp64", "bary32", "base32", "persp32", "fixed", "plane32", "plane32v0", "tile32", "tile25"]
 let snaps: [Int?] = [nil, 8]
 for (name, kind, q) in cases {
     guard let measured = measured(name) else { continue }
