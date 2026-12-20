@@ -6,8 +6,11 @@ as a Mac's GPU does (measured black-box, tools/gpu-precision/FINDINGS.md):
 - `lavapipe-like-metal.patch` (Mesa 26.2.4), measured on tools/gpu-precision's exact.swift against a Mac VM:
   - a blended color converted to half rounds to nearest even, where llvmpipe rounded toward zero (its own comment:
     "XXX: For GL, would prefer rounding towards nearest(-even)"); a plain store keeps rounding toward zero, as a Mac's;
-  - a blend into a 16-bit float attachment takes a Mac's form: each factor and the source term rounded to half, the
-    destination term not; the sum rounded to half;
+  - a blend into a 16-bit float attachment takes a Mac's form. From a half output, each factor and the source term are
+    rounded to half, the destination term isn't, and the sum is rounded to half. From a float output, it's computed in
+    float32 with the destination term fused, `fma(d, Fd, s·Fs)`, and stored rounded toward zero (blend16f.swift:
+    262,144 of 262,144 values for premultiplied and straight source-over and for addition, where the half form matched
+    about half);
   - a blend into an 8-bit unorm RGBA or BGRA attachment does the same in half precision, through llvmpipe's float
     blend path (the sRGB formats'), the destination read as the half nearest its code and the result written as the
     code nearest it (one- and two-channel 8-bit formats not yet: juicebox#136);

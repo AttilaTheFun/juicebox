@@ -413,3 +413,33 @@ For lavapipe this means:
 - only for w = 1, since perspective wasn't measured.
 
 The measured outputs (Mac VM, our shaders) are kept with the session that measured them, as for the earlier probes.
+
+## 2026-12-20 (evening): the icon's first pass, and blending from float outputs (replaypass.swift, blend16f.swift, blend32.swift)
+
+On the same kind of Mac VM (macOS 27.0.1, Apple Paravirtual device), black-box, through the public Metal API only.
+Captures of actool's own draws in the Mac VM came from drawcapture.m interposed into a copy of the agent re-signed ad
+hoc (library validation otherwise refuses the interposer); the original was restored.
+
+- **Pass by pass after the interpolation model (#162):** 73 of the icon's 122 render passes are identical. Every draw
+  replayed alone with a Mac's inputs gives an exact colour attachment 0: the distance filter's draws and the first
+  pass's path draws (their other attachments weren't compared). The
+  remaining differences are inherited, starting in the first pass (616×624 RGBA16Float, 14 px at ±1).
+- **Whole-pass replay:** drawcapture.m's `DRAWCAP_PASS=<W>x<H>` records every draw of a pass, including those without
+  a fragment function (the path edges, drawn as lines into the stencil), and its depth and stencil attachment.
+  replaypass.swift replays them in order with their stencil tests. On the Mac its output is the captured pass output
+  byte for byte.
+- **Under juicebox:** colour attachment 0 is exact through draw 9 and differs from draw 10, the second accumulator
+  draw, which reads attachment 1. Attachment 1 (RG32Float, the paths' coverage, green) is exact through the stencil and
+  interior draws and differs from draw 6, the first exterior draw. That draw computes antialiased coverage at the path
+  edges, and the coverage is off by tens to hundreds of ulps there. Not yet explained: derivatives and the edge-distance
+  arithmetic are the next suspects.
+
+| Finding | Evidence |
+|---|---|
+| A float output blended into RGBA16Float is computed in float32 with the destination term fused, `fma(d, Fd, RN32(s·Fs))`, and stored rounded toward zero | blend16f.swift: 262,144 of 262,144 values for premultiplied source-over, straight source-over and addition. The half-output form (exact.swift) matches about half |
+| Addition (one, one) into RG32Float, RGBA32Float and R32Float is float32 addition rounded to nearest | blend32.swift: 65,536 of 65,536 each |
+| Straight source-over into RG32Float and RGBA32Float is `fma(d, 1−α, RN32(s·α))` | blend32.swift: 65,522 of 65,536 (R32Float differs: best `d + (s − d)·α`, 54,581) |
+
+lavapipe now blends a float output into a 16-bit float attachment in that form (mesa/README.md). Under juicebox
+blend16f.swift then matches the Mac in all 262,144 values of each blend, up from about half. Visor's icon is unchanged at
+9,137 differing pixels: none of its blends of that kind fell differently.

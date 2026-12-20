@@ -3,6 +3,9 @@
 //   - every library compiled from source at run time: $DRAWCAP_DIR/src-<n>.metal, its options in src-<n>.opts;
 //   - every function made from those libraries, with its constant values (funcs.txt);
 //   - every sampler state's descriptor and every render pipeline's descriptor (samplers.txt, pipelines.txt);
+//   - with $DRAWCAP_PASS=<W>x<H>, every draw (up to $DRAWCAP_MAX) of the first render pass whose colour attachment 0 is
+//     that size, those without a fragment function too, each with the pass's depth and stencil attachment
+//     (`dsattachment`), for replaypass.swift; otherwise
 //   - the first $DRAWCAP_MAX (default 2) draws whose fragment function's name contains $DRAWCAP_FS: the encoder's
 //     state at the draw (draw-<k>.txt), the bytes and buffer contents it binds (draw-<k>-*.bin), its textures and its
 //     colour attachments after the pass (draw-<k>-tex*.raw, draw-<k>-out*.raw), and the attachments before the pass when
@@ -23,6 +26,7 @@ static void swizzle(Class c, SEL s, IMP n, IMP *o) {
 }
 static char kName, kText, kConst, kState, kPending, kHooked;
 static int libraries, draws;
+static id passEncoder;   /* the encoder $DRAWCAP_PASS chose */
 
 // ---- libraries, functions, constants
 static NSString *optionsText(MTLCompileOptions *o) {
@@ -326,7 +330,9 @@ static void drawn(id e, NSString *call) {
     NSString *fs = p ? objc_getAssociatedObject(p, &kName) : nil;
     const char *want = getenv("DRAWCAP_FS");
     int max = getenv("DRAWCAP_MAX") ? atoi(getenv("DRAWCAP_MAX")) : 2;
-    if (!fs || !want || ![fs containsString:[NSString stringWithUTF8String:want]] || draws >= max) return;
+    if (getenv("DRAWCAP_PASS")) {
+        if (!p || e != passEncoder || draws >= max) return;
+    } else if (!fs || !want || ![fs containsString:[NSString stringWithUTF8String:want]] || draws >= max) return;
     int k = draws++;
     NSString *pre = [NSString stringWithFormat:@"draw-%d", k];
     NSMutableString *t = [NSMutableString stringWithFormat:@"%@\npipeline %p\n%@", call, p, objc_getAssociatedObject(p, &kText)];
@@ -372,6 +378,11 @@ static void drawn(id e, NSString *call) {
             (unsigned long)pd.colorAttachments[a].level, (unsigned long)pd.colorAttachments[a].slice];
         queueTexture(e, [NSString stringWithFormat:@"%@-out%d.raw", pre, a], x);
     }
+    id<MTLTexture> ds = pd.depthAttachment.texture ?: pd.stencilAttachment.texture;
+    if (ds)
+        [t appendFormat:@"dsattachment format %lu %lux%lu depthLoad %lu clearDepth %a stencilLoad %lu clearStencil %u\n", (unsigned long)ds.pixelFormat,
+            (unsigned long)ds.width, (unsigned long)ds.height, (unsigned long)pd.depthAttachment.loadAction, pd.depthAttachment.clearDepth,
+            (unsigned long)pd.stencilAttachment.loadAction, pd.stencilAttachment.clearStencil];
     [t writeToFile:[dir() stringByAppendingPathComponent:[pre stringByAppendingString:@".txt"]] atomically:NO encoding:NSUTF8StringEncoding error:nil];
 }
 static void d3(id e, SEL c, MTLPrimitiveType t, NSUInteger s, NSUInteger n) {
@@ -408,6 +419,7 @@ static void i8(id e, SEL c, MTLPrimitiveType t, NSUInteger n, MTLIndexType it, i
 // after the pass: copy what was queued, write it when the command buffer completes
 static void endEnc(id e, SEL c) {
     ((void (*)(id, SEL))oEnd)(e, c);
+    if (passEncoder && e == passEncoder) passEncoder = (id)(uintptr_t)1;   /* done: never another encoder at its address */
     NSArray *p = objc_getAssociatedObject(e, &kPending);
     id<MTLCommandBuffer> cb = objc_getAssociatedObject(e, &kCB);
     if (!p.count || !cb) return;
@@ -473,6 +485,14 @@ static id rced(id cb, SEL c, MTLRenderPassDescriptor *d) {
         hookEncoder(enc);
         objc_setAssociatedObject(enc, &kCB, cb, OBJC_ASSOCIATION_ASSIGN);
         objc_setAssociatedObject(enc, &kText, [[d copy] autorelease], OBJC_ASSOCIATION_RETAIN);
+        // ($DRAWCAP_PASS: the first pass of that size is the one whose draws are all recorded)
+        const char *want = getenv("DRAWCAP_PASS");
+        id<MTLTexture> c0 = d.colorAttachments[0].texture;
+        if (want && !passEncoder && c0 &&
+            [[NSString stringWithFormat:@"%lux%lu", (unsigned long)c0.width, (unsigned long)c0.height] isEqualToString:[NSString stringWithUTF8String:want]]) {
+            passEncoder = enc;
+            appendTo(@"log.txt", [NSString stringWithFormat:@"pass %s: encoder %p", want, enc]);
+        }
     }
     return enc;
 }
