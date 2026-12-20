@@ -37,8 +37,22 @@ as a Mac's GPU does (measured black-box, tools/gpu-precision/FINDINGS.md):
     conversions (metal2vulkan's like-a-mac lowering keeps every narrowing to half) went from 596,000 LLVM instructions
     and 13.7 s to compile to 163,000 and 0.27 s; a cold desktop login with like-a-mac from 52.5 s to 8.4 s (6.9 s without).
 
-  Every case above now matches a Mac in all of the measured values (tools/gpu-precision: exact.swift, sample8.swift,
-  half1d/half2d/r16f2d.swift); before the patch, for example, 32,668–41,107 of 65,536 blended RGBA16Float values did.
+  - vertex outputs interpolated as a Mac's GPU interpolates them (`lp_apple_interp.c`, `lp_bld_interp.c`; the model is
+    tools/gpu-precision's FINDINGS, "how a Mac interpolates a vertex output", varyfit.swift's `tile25`). A triangle's
+    plane is based on its third vertex as drawn, from positions snapped to 1/256 px. Its doubled area and that area's
+    reciprocal are each rounded to 25 bits, and the gradients are computed in double. A pixel takes its 32 × 32 tile's
+    corner value, rounded to nearest, then adds the in-tile steps and truncates the sum. This applies only to
+    triangles whose vertices all have w = 1, single-sampled, at the pixel's centre; anything else keeps llvmpipe's
+    plane. llvmpipe's linear rasterizer (its rectangle and span fast paths) is off while this is on.
+    `JUICEBOX_APPLE_INTERP=off` leaves llvmpipe's interpolation, and llvmpipe's disk cache keys on the setting.
+    Measured under juicebox against a Mac VM:
+    - varying.swift's 16 cases: 89.5% of u and 94.5% of v values bit-exact (13.0% and 23.7% before). The
+      power-of-two cases, g500 and g300o are exact.
+    - Visor's icon: 9,137 differing pixels (10,000 before); rendering took 19 s against 17 s (one run each).
+    It isn't exact because the Mac's reciprocal of the area is one 25-bit unit off for about one triangle in ten.
+
+  Every case above but the interpolation now matches a Mac in all of the measured values (tools/gpu-precision:
+  exact.swift, sample8.swift, half1d/half2d/r16f2d.swift); before the patch, for example, 32,668–41,107 of 65,536 blended RGBA16Float values did.
 
 Built on arm64 Ubuntu 26.04, against LLVM 22 (Ubuntu's own lavapipe's) and with the X11 and Wayland platforms (without
 them mtlvk took a path that wrote garbage):
