@@ -339,3 +339,43 @@ In mtlvk (metal2vulkan#4): under like-a-mac, a `half` output narrowed from a `fl
 such an attachment. store8's narrowed cases then match its `float` ones (127 values each, the `f32` product's ties),
 RenderBox's blur draws replayed with the Mac's inputs go from 316 + 329 + 14 pixels to 0, and Visor's icon (16
 images) from 10,582 pixels differing to 10,000.
+
+## 2026-12-19/20: how a Mac interpolates a vertex output (varying.swift, varyfit.swift)
+
+Most of Visor's icon's remaining difference comes from interpolated vertex outputs. On varying.swift's quad, juicebox's
+`uv` differs from the Mac's in 92–94% of pixels (median 19 ulps); fragment positions are identical. The probes:
+varying.swift draws axis-aligned quads, single triangles, and quads through a 1024 × 1024 viewport, whose window
+positions are exact:
+- power-of-two sizes, with representable or awkward uv;
+- quads shifted by 1/256 px;
+- quads whose attribute starts at 0;
+- widths of 500 and 300 px.
+
+Measured on the Mac VM above (macOS 27.0.1, Apple Paravirtual device, 2026-12-19/20), black-box, on our own shader.
+
+| Finding | Evidence |
+|---|---|
+| Window positions snap to 1/256 px, rounded to nearest | every case; unsnapped models are off by hundreds to thousands of ulps |
+| With exactly representable vertex values and power-of-two geometry, the interpolation is exact | p2, p2_shift, p2_unit: 262,144 of 262,144 pixels, both channels |
+| It works per 32 × 32 pixel tile: a value at the tile's corner (integer pixel position), rounded to nearest, then the gradients times the pixel centre's offset from the corner, added and rounded toward zero | the error repeats every 32 columns with a per-tile offset; with that model p2_frac, p2_d and p2_d2 are exact (100% both channels) |
+| The plane is taken from the triangle's third vertex, with attribute differences rounded to float | p2_frac's v: 50% → 100% |
+
+The tile model on the general cases (quads of other sizes, single triangles): 78.9% of values bit-exact on average. The
+misses are whole tiles whose corner value is about one ulp off. They come from gradients that aren't exactly
+representable: 1/300 works with a float gradient, 1/500 doesn't (best about 90%, as if the gradient had about 25 bits).
+That isn't fitted yet. Ruled out along the way:
+- plane equations anchored at the origin, a vertex, the bounding box, or 8–64 px tiles (other than the 32-px tile at its corner);
+- float barycentrics;
+- fixed-point barycentrics, 2⁻¹⁸ to 2⁻²⁸;
+- the perspective path;
+- truncated multipliers;
+- fixed-point grids;
+- guard-bit and alignment-truncating adders;
+- the Mac's reciprocal (exact for powers of two);
+- barycentric setup through 1/(2·area).
+
+Not yet implemented in lavapipe. llvmpipe sets up a plane at the origin in float from unsnapped positions and
+evaluates `a0 + dadx·x + dady·y`. Matching the Mac means:
+- snapped positions, the third vertex as base and float deltas, in setup (`lp_state_setup.c`);
+- per pixel, the 32-px tile corner's value rounded to nearest, then the in-tile sum rounded toward zero (`lp_bld_interp.c`);
+- only for w = 1, since perspective wasn't measured.
