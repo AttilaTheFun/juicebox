@@ -81,12 +81,13 @@ jobs:
           {
             echo "### Next CI image from juicebox $GITHUB_SHA (verified by run $GITHUB_RUN_ID)"
             echo "1. Lease a container of \`$BASE\`: 8 CPUs, 16 GB, 320 GB disk, virtualization and Rosetta on; nothing else runs on it."
-            echo "2. On it, as root:"
+            echo "2. On it, as root (N: the tag it will be saved as, in step 3):"
             echo '```'
             echo "cd /root/juicebox && git fetch -q origin && git show $GITHUB_SHA:tools/image/build-ci.sh > /root/build-ci.sh && chmod +x /root/build-ci.sh"
             echo "JOBS=8 /root/build-ci.sh juicebox $GITHUB_SHA"
+            echo "/root/build-ci.sh mesa"
             echo "patchelf --set-interpreter /opt/darling-glibc/ld-linux-aarch64.so.1 --set-rpath /opt/darling-glibc /usr/local/libexec/darling/usr/libexec/darling/mldr"
-            echo "/root/build-ci.sh check && /root/build-ci.sh record $base_digest && /root/build-ci.sh clean && rm -f /root/build-ci.sh && cat /etc/ci-image"
+            echo "/root/build-ci.sh check && /root/build-ci.sh record $base_digest local/ci:N && /root/build-ci.sh clean && rm -f /root/build-ci.sh && cat /etc/ci-image"
             echo '```'
             echo "3. Admin: \`container-save <lease> --name local/ci:N\` (Nimbus' private store only)."
             echo "4. Verify on leases of the saved image (warm boots, isomer's proofs, canary); Logan approves before any setting uses it."
