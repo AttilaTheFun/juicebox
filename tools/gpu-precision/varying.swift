@@ -55,6 +55,10 @@ let cases: [(String, String, [Float])] = [
     ("p2_unit", "quad1024", [-0.5, -0.5, 0.5, 0.5, 0.0, 0.0, 1.0, 1.0]),
     ("p2_d", "quad1024", [-0.5, -0.5, 0.5, 0.5, 0.0, 0.0, 512.1, 512.1]),
     ("p2_d2", "quad1024", [-0.5, -0.5, 0.5, 0.5, 0.0, 0.0, 500.3, 300.7]),
+    // exact window positions, widths that aren't powers of two (gradients like 1/500 not representable)
+    ("g500", "quad1024", [-0.5, -0.5, 0.4765625, 0.5, 0.0, 0.0, 1.0, 1.0]),
+    ("g300", "quad1024", [-0.5, -0.25, 0.0859375, 0.5, 0.0, 0.0, 1.0, 1.0]),
+    ("g300o", "quad1024", [-0.5, -0.25, 0.0859375, 0.5, 0.3, 0.7, 1.3, 1.7]),
 ]
 for (name, kind, q) in cases {
     let qb = device.makeBuffer(bytes: q, length: q.count * 4, options: .storageModeShared)!
