@@ -92,6 +92,19 @@ sleep 2
 done
 NETWORK
 fi
+# The container's own names (its /etc/hosts: a Nimbus CI runner's nimbus.internal, the Bazel cache's host) for the
+# Mac's resolver, which reads its own /etc/hosts and otherwise asks the name servers, which don't know them: a build in
+# the Mac then can't reach the cache (and a Visor job once sat 37 minutes with its cache lookups pending after that
+# failure). The Mac's own file is kept as it came (hosts.mac) and the container's IPv4 names, but localhost's, are
+# added after it on every boot.
+if [ -f "$ROOT/private/etc/hosts" ] && [ -r /etc/hosts ]; then
+	[ -f "$ROOT/private/etc/hosts.mac" ] || cp -p "$ROOT/private/etc/hosts" "$ROOT/private/etc/hosts.mac"
+	{ cat "$ROOT/private/etc/hosts.mac"
+	  echo "# the container's names (juicebox boot.sh)"
+	  awk '$1 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $1 !~ /^127\./ && NF >= 2 { print }' /etc/hosts
+	} > "$ROOT/private/etc/hosts.new" && mv "$ROOT/private/etc/hosts.new" "$ROOT/private/etc/hosts" \
+		|| echo "boot.sh: the container's names could not be given to the Mac (/etc/hosts)" >&2
+fi
 # IPv6 that leads nowhere: a Nimbus container has a unique local address (fd..) and a default route its router
 # advertises, with nothing behind it, so a connection to a global IPv6 address waits until it times out where a Mac
 # without IPv6 fails at once. Programs that try a name's IPv6 address first (bazelisk: "dial tcp [2600:...]: i/o
