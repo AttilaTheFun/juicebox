@@ -1521,6 +1521,144 @@
      'gallivm/lp_bld_arit.h',
      'gallivm/lp_bld_arit_overflow.c',
      'gallivm/lp_bld_arit_overflow.h',
+--- /dev/null
++++ b/src/gallium/drivers/llvmpipe/lp_apple_interp.c
+@@ -0,0 +1,82 @@
++/*
++ * juicebox: a Mac's interpolation setup for a triangle (lp_apple_interp.h).
++ */
++#include <math.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "lp_apple_interp.h"
++#include "lp_bld_interp.h"
++#include "lp_state_setup.h"
++
++bool
++lp_apple_interp_enabled(void)
++{
++   static int enabled = -1;
++   if (enabled < 0) {
++      const char *mode = getenv("JUICEBOX_APPLE_INTERP");
++      enabled = !(mode && strcmp(mode, "off") == 0);
++      if (!enabled)
++         fprintf(stderr, "juicebox lavapipe: JUICEBOX_APPLE_INTERP=off: vertex outputs are interpolated as llvmpipe's\n");
++   }
++   return enabled;
++}
++
++/* x rounded to nearest (ties to even) with `bits` significant bits */
++static double
++round_bits(double x, int bits)
++{
++   if (x == 0 || !isfinite(x))
++      return x;
++   int e;
++   frexp(x, &e);   /* |x| in [2^(e-1), 2^e) */
++   double s = ldexp(1.0, bits - e);
++   return nearbyint(x * s) / s;
++}
++
++void
++lp_apple_interp_setup(const struct lp_setup_variant_key *key,
++                      const float (*v0)[4], const float (*v1)[4], const float (*v2)[4],
++                      unsigned base,
++                      float (*a0)[4])
++{
++   if (key->twoside)
++      return;
++   const float (*v[3])[4] = {v0, v1, v2};
++   /* only w = 1 (slot 0's w holds 1/w) */
++   for (unsigned i = 0; i < 3; i++) {
++      if (v[i][0][3] != 1.0f)
++         return;
++   }
++   const float (*pb)[4] = v[base], (*p1)[4] = v[(base + 1) % 3], (*p2)[4] = v[(base + 2) % 3];
++
++   /* positions in 1/256 px, exact as doubles */
++   const double xb = nearbyint((double)pb[0][0] * 256), yb = nearbyint((double)pb[0][1] * 256);
++   const double dx1 = nearbyint((double)p1[0][0] * 256) - xb, dy1 = nearbyint((double)p1[0][1] * 256) - yb;
++   const double dx2 = nearbyint((double)p2[0][0] * 256) - xb, dy2 = nearbyint((double)p2[0][1] * 256) - yb;
++   const double d = dx1 * dy2 - dx2 * dy1;
++   if (d == 0 || !isfinite(d))
++      return;
++   const double r = round_bits(1.0 / round_bits(d, 25), 25);
++
++   uint8_t *block = (uint8_t *)(a0 + key->num_inputs + 1);
++   const double header[2] = {xb / 256, yb / 256};
++   memcpy(block, header, sizeof header);
++   for (unsigned slot = 0; slot < key->num_inputs; slot++) {
++      const enum lp_interp interp = key->inputs[slot].interp;
++      if (interp != LP_INTERP_LINEAR && interp != LP_INTERP_PERSPECTIVE)
++         continue;
++      const unsigned attr = key->inputs[slot].src_index;
++      for (unsigned c = 0; c < 4; c++) {
++         const float ab = pb[attr][c];
++         /* the attribute differences in float */
++         const double d1 = (double)(p1[attr][c] - ab), d2 = (double)(p2[attr][c] - ab);
++         const double ga = (d1 * dy2 - d2 * dy1) * r * 256, gb = (d2 * dx1 - d1 * dx2) * r * 256;
++         const double entry[5] = {ga, gb, (double)(float)ga, (double)(float)gb, (double)ab};
++         memcpy(block + LP_APPLE_INTERP_ENTRY(slot + 1, c), entry, sizeof entry);
++      }
++   }
++   const uint32_t magic = LP_APPLE_INTERP_MAGIC;
++   memcpy(&a0[0][1], &magic, sizeof magic);
++}
+--- /dev/null
++++ b/src/gallium/drivers/llvmpipe/lp_apple_interp.h
+@@ -0,0 +1,50 @@
++/*
++ * juicebox: vertex outputs interpolated as a Mac's GPU interpolates them, measured black-box (juicebox's
++ * tools/gpu-precision/FINDINGS.md, "how a Mac interpolates a vertex output" and "the setup"; varyfit.swift's tile25):
++ *
++ *  - window positions snapped to 1/256 px (to nearest);
++ *  - the plane taken from the triangle's third vertex (as drawn, before llvmpipe turns it for its winding), with the
++ *    attribute differences rounded to float;
++ *  - D, the doubled area in 1/256-px units (exact), rounded to 25 bits; R = 1/D rounded to 25 bits; the gradients
++ *    A, B = N·R from the exact numerators N;
++ *  - per 32 × 32 pixel tile (window coordinates), the value at its corner (tx, ty):
++ *    C = RN32(a_base + RN27(A·(tx − x_base) + B·(ty − y_base)));
++ *  - a pixel's value RZ32(C + RN32(A)·(x + ½ − tx) + RN32(B)·(y + ½ − ty)).
++ *
++ * Only for triangles whose three vertices have w = 1 (perspective was not measured), single-sampled, at the pixel's
++ * centre; anything else keeps llvmpipe's plane. JUICEBOX_APPLE_INTERP=off leaves llvmpipe's everywhere.
++ *
++ * A triangle carries the Mac's coefficients in a block after its a0 array (inputs.stride grows by
++ * LP_APPLE_INTERP_BLOCK_SIZE): x_base, y_base (doubles), then per input slot s ≥ 1 and channel c, at
++ * LP_APPLE_INTERP_ENTRY(s, c): A, B, RN32(A), RN32(B), a_base (doubles). a0[0][1], which no fragment shader reads (a
++ * position's x and y come from the pixel), holds LP_APPLE_INTERP_MAGIC when the block is filled in.
++ */
++#ifndef LP_APPLE_INTERP_H
++#define LP_APPLE_INTERP_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++#define LP_APPLE_INTERP_MAGIC 0x7fbadbadu   /* a signalling NaN no arithmetic makes */
++#define LP_APPLE_INTERP_HEADER 16
++#define LP_APPLE_INTERP_ENTRY_SIZE 40
++#define LP_APPLE_INTERP_ENTRY(slot, chan) (LP_APPLE_INTERP_HEADER + (((slot) - 1) * 4 + (chan)) * LP_APPLE_INTERP_ENTRY_SIZE)
++#define LP_APPLE_INTERP_BLOCK_SIZE(nr_inputs) \
++   (lp_apple_interp_enabled() ? LP_APPLE_INTERP_HEADER + (nr_inputs) * 4 * LP_APPLE_INTERP_ENTRY_SIZE : 0)
++
++struct lp_setup_variant_key;
++
++/* JUICEBOX_APPLE_INTERP is not "off" (read once) */
++bool
++lp_apple_interp_enabled(void);
++
++/* Fill in the block after a0 (already written by the setup function) for a triangle v0, v1, v2 whose Mac base vertex is
++ * v[base] (0, 1 or 2; the other two follow it in the triangle's original order), and mark a0[0][1]. Does nothing (no
++ * mark) for a triangle it doesn't cover. */
++void
++lp_apple_interp_setup(const struct lp_setup_variant_key *key,
++                      const float (*v0)[4], const float (*v1)[4], const float (*v2)[4],
++                      unsigned base,
++                      float (*a0)[4]);
++
++#endif
 --- a/src/gallium/drivers/llvmpipe/lp_bld_blend.c
 +++ b/src/gallium/drivers/llvmpipe/lp_bld_blend.c
 @@ -36,6 +36,7 @@
@@ -1659,9 +1797,153 @@
     }
  
     /* Check if color mask is necessary */
+--- a/src/gallium/drivers/llvmpipe/lp_bld_interp.c
++++ b/src/gallium/drivers/llvmpipe/lp_bld_interp.c
+@@ -48,6 +48,9 @@
+ #include "gallivm/lp_bld_gather.h"
+ #include "gallivm/lp_bld_bitarit.h"
+ #include "lp_bld_interp.h"
++#include "lp_apple_interp.h"
++#include "gallivm/lp_bld_intr.h"
++#include <stdio.h>
+ 
+ 
+ /*
+@@ -282,6 +285,79 @@ indexed_load(LLVMBuilderRef builder, LLVMTypeRef gep_type,
+  * Could be made to work with passed in pixel offsets (i.e. active quad
+  * merging).
+  */
++/* juicebox: a double from the Mac's interpolation block (lp_apple_interp.h), at a byte offset, splat to the vector */
++static LLVMValueRef
++apple_load(struct lp_build_interp_soa_context *bld, unsigned offset, LLVMTypeRef dvec)
++{
++   struct gallivm_state *gallivm = bld->coeff_bld.gallivm;
++   LLVMBuilderRef builder = gallivm->builder;
++   LLVMValueRef idx = lp_build_const_int32(gallivm, offset);
++   LLVMValueRef p = LLVMBuildGEP2(builder, LLVMInt8TypeInContext(gallivm->context), bld->apple_block, &idx, 1, "");
++   LLVMValueRef d = LLVMBuildLoad2(builder, LLVMDoubleTypeInContext(gallivm->context), p, "");
++   LLVMValueRef v = LLVMGetUndef(dvec);
++   v = LLVMBuildInsertElement(builder, v, d, lp_build_const_int32(gallivm, 0), "");
++   return LLVMBuildShuffleVector(builder, v, v, LLVMConstNull(LLVMVectorType(LLVMInt32TypeInContext(gallivm->context),
++                                                                             LLVMGetVectorSize(dvec))), "");
++}
++
++/* juicebox: an input's value at the pixels' centres as a Mac's GPU interpolates it (lp_apple_interp.h): the 32-px
++ * tile's corner value rounded to nearest (its increment from the base vertex first to 27 bits), then the in-tile sum,
++ * in double, truncated to float. pixoffx, pixoffy: the pixels' integer window coordinates, as floats. */
++static LLVMValueRef
++apple_interp(struct lp_build_interp_soa_context *bld, unsigned attrib, unsigned chan,
++             LLVMValueRef pixoffx, LLVMValueRef pixoffy)
++{
++   struct lp_build_context *coeff_bld = &bld->coeff_bld;
++   struct gallivm_state *gallivm = coeff_bld->gallivm;
++   LLVMBuilderRef b = gallivm->builder;
++   LLVMContextRef ctx = gallivm->context;
++   const unsigned n = coeff_bld->type.length;
++   LLVMTypeRef dvec = LLVMVectorType(LLVMDoubleTypeInContext(ctx), n);
++   LLVMTypeRef ivec = LLVMVectorType(LLVMInt32TypeInContext(ctx), n);
++   LLVMTypeRef lvec = LLVMVectorType(LLVMInt64TypeInContext(ctx), n);
++   LLVMValueRef half = lp_build_const_vec(gallivm, lp_type_float_vec(64, 64 * n), 0.5);
++
++   /* the tile's corner and the pixel centre's offset from it */
++   LLVMValueRef xi = LLVMBuildFPToSI(b, pixoffx, ivec, ""), yi = LLVMBuildFPToSI(b, pixoffy, ivec, "");
++   LLVMValueRef tile = lp_build_const_int_vec(gallivm, lp_type_int_vec(32, 32 * n), -32);
++   LLVMValueRef txi = LLVMBuildAnd(b, xi, tile, ""), tyi = LLVMBuildAnd(b, yi, tile, "");
++   LLVMValueRef tx = LLVMBuildSIToFP(b, txi, dvec, ""), ty = LLVMBuildSIToFP(b, tyi, dvec, "");
++   LLVMValueRef dx = LLVMBuildFAdd(b, LLVMBuildSIToFP(b, LLVMBuildSub(b, xi, txi, ""), dvec, ""), half, "");
++   LLVMValueRef dy = LLVMBuildFAdd(b, LLVMBuildSIToFP(b, LLVMBuildSub(b, yi, tyi, ""), dvec, ""), half, "");
++
++   const unsigned e = LP_APPLE_INTERP_ENTRY(attrib, chan);
++   LLVMValueRef ga = apple_load(bld, e, dvec), gb = apple_load(bld, e + 8, dvec);
++   LLVMValueRef sa = apple_load(bld, e + 16, dvec), sb = apple_load(bld, e + 24, dvec);
++   LLVMValueRef ab = apple_load(bld, e + 32, dvec);
++   LLVMValueRef xb = apple_load(bld, 0, dvec), yb = apple_load(bld, 8, dvec);
++
++   /* the corner's increment from the base vertex, rounded to nearest (ties to even) at 27 significant bits */
++   LLVMValueRef inc = LLVMBuildFAdd(b, LLVMBuildFMul(b, ga, LLVMBuildFSub(b, tx, xb, ""), ""),
++                                    LLVMBuildFMul(b, gb, LLVMBuildFSub(b, ty, yb, ""), ""), "");
++   struct lp_type l = lp_type_int_vec(64, 64 * n);
++   LLVMValueRef bits = LLVMBuildBitCast(b, inc, lvec, "");
++   LLVMValueRef lsb = LLVMBuildAnd(b, LLVMBuildLShr(b, bits, lp_build_const_int_vec(gallivm, l, 26), ""),
++                                   lp_build_const_int_vec(gallivm, l, 1), "");
++   bits = LLVMBuildAdd(b, bits, LLVMBuildAdd(b, lsb, lp_build_const_int_vec(gallivm, l, (1ll << 25) - 1), ""), "");
++   bits = LLVMBuildAnd(b, bits, lp_build_const_int_vec(gallivm, l, ~((1ll << 26) - 1)), "");
++   inc = LLVMBuildBitCast(b, bits, dvec, "");
++   LLVMValueRef c = LLVMBuildFPTrunc(b, LLVMBuildFAdd(b, ab, inc, ""), coeff_bld->vec_type, "");
++
++   /* in the tile: the float steps, summed in double, truncated */
++   LLVMValueRef v = LLVMBuildFAdd(b, LLVMBuildFAdd(b, LLVMBuildFPExt(b, c, dvec, ""), LLVMBuildFMul(b, sa, dx, ""), ""),
++                                  LLVMBuildFMul(b, sb, dy, ""), "");
++   LLVMValueRef f = LLVMBuildFPTrunc(b, v, coeff_bld->vec_type, "");
++   char fabs_name[32];
++   snprintf(fabs_name, sizeof fabs_name, "llvm.fabs.v%uf64", n);
++   LLVMValueRef over = LLVMBuildFCmp(b, LLVMRealOGT,
++                                     lp_build_intrinsic_unary(b, fabs_name, dvec, LLVMBuildFPExt(b, f, dvec, "")),
++                                     lp_build_intrinsic_unary(b, fabs_name, dvec, v), "");
++   LLVMValueRef fbits = LLVMBuildBitCast(b, f, ivec, "");
++   fbits = LLVMBuildSub(b, fbits, LLVMBuildZExt(b, over, ivec, ""), "");
++   return LLVMBuildBitCast(b, fbits, coeff_bld->vec_type, "");
++}
++
++
+ static void
+ coeffs_init_simple(struct lp_build_interp_soa_context *bld,
+                    LLVMValueRef a0_ptr,
+@@ -293,6 +369,18 @@ coeffs_init_simple(struct lp_build_interp_soa_context *bld,
+    struct gallivm_state *gallivm = coeff_bld->gallivm;
+    LLVMBuilderRef builder = gallivm->builder;
+ 
++   /* juicebox: a Mac's interpolation, when the triangle's setup marked a0[0][1] (lp_apple_interp.h) */
++   bld->apple_flag = NULL;
++   if (lp_apple_interp_enabled() && bld->coverage_samples <= 1) {
++      LLVMTypeRef i8 = LLVMInt8TypeInContext(gallivm->context), i32 = LLVMInt32TypeInContext(gallivm->context);
++      LLVMValueRef four = lp_build_const_int32(gallivm, 4);
++      LLVMValueRef mark = LLVMBuildLoad2(builder, i32, LLVMBuildGEP2(builder, i8, a0_ptr, &four, 1, ""), "apple_mark");
++      bld->apple_flag = LLVMBuildICmp(builder, LLVMIntEQ, mark,
++                                      LLVMConstInt(i32, LP_APPLE_INTERP_MAGIC, 0), "apple_flag");
++      LLVMValueRef offset = lp_build_const_int32(gallivm, bld->num_attribs * 16);
++      bld->apple_block = LLVMBuildGEP2(builder, i8, a0_ptr, &offset, 1, "apple_block");
++   }
++
+    for (unsigned attrib = 0; attrib < bld->num_attribs; ++attrib) {
+       /*
+        * always fetch all 4 values for performance/simplicity
+@@ -450,6 +538,11 @@ attribs_update_simple(struct lp_build_interp_soa_context *bld,
+                      chan_pixoffy = lp_build_add(coeff_bld, chan_pixoffy, yoffset);
+                   }
+                   a = interp_attrib_linear(bld, attrib, index, chan_pixoffx, chan_pixoffy);
++                  /* juicebox: a Mac's value instead, for a marked triangle's inputs (not the position's z and 1/w; single-sampled
++                   * only: the flag's set then) */
++                  if (bld->apple_flag && attrib > 0)
++                     a = LLVMBuildSelect(builder, bld->apple_flag,
++                                         apple_interp(bld, attrib, chan, pixoffx, pixoffy), a, "");
+                }
+ 
+                if (interp == LP_INTERP_PERSPECTIVE) {
+--- a/src/gallium/drivers/llvmpipe/lp_bld_interp.h
++++ b/src/gallium/drivers/llvmpipe/lp_bld_interp.h
+@@ -102,6 +102,10 @@ struct lp_build_interp_soa_context
+    LLVMValueRef dadx_ptr;
+    LLVMValueRef dady_ptr;
+ 
++   /* juicebox: whether this triangle carries a Mac's interpolation (lp_apple_interp.h), and where */
++   LLVMValueRef apple_flag;
++   LLVMValueRef apple_block;
++
+    LLVMValueRef a0aos[1 + PIPE_MAX_SHADER_INPUTS];
+    LLVMValueRef dadxaos[1 + PIPE_MAX_SHADER_INPUTS];
+    LLVMValueRef dadyaos[1 + PIPE_MAX_SHADER_INPUTS];
 --- a/src/gallium/drivers/llvmpipe/lp_screen.c
 +++ b/src/gallium/drivers/llvmpipe/lp_screen.c
-@@ -57,6 +57,7 @@
+@@ -40,6 +40,7 @@
+ #include "gallivm/lp_bld_nir.h"
+ #include "gallivm/lp_bld_init.h"
+ #include "util/disk_cache.h"
++#include "lp_apple_interp.h"
+ #include "util/hex.h"
+ #include "util/log.h"
+ #include "util/os_misc.h"
+@@ -57,6 +58,7 @@
  #include "lp_rast.h"
  #include "lp_cs_tpool.h"
  #include "lp_flush.h"
@@ -1669,7 +1951,7 @@
  
  #include "frontend/sw_winsys.h"
  
-@@ -902,6 +903,13 @@ lp_disk_cache_create(struct llvmpipe_screen *screen)
+@@ -902,6 +904,16 @@ lp_disk_cache_create(struct llvmpipe_screen *screen)
        return;
  
     _mesa_blake3_update(&ctx, &gallivm_perf, sizeof(gallivm_perf));
@@ -1680,9 +1962,131 @@
 +   const char *perturb = getenv("JUICEBOX_PERTURB");
 +   if (perturb)
 +      _mesa_blake3_update(&ctx, perturb, strlen(perturb));
++   /* and with a Mac's interpolation (lp_apple_interp.h) its fragment shaders read more than llvmpipe's plane */
++   const char *interp = lp_apple_interp_enabled() ? "apple-interp" : "llvmpipe-interp";
++   _mesa_blake3_update(&ctx, interp, strlen(interp));
     update_cache_blake3_cpu(&ctx);
     _mesa_blake3_final(&ctx, blake3);
     mesa_bytes_to_hex(cache_id, blake3, BLAKE3_KEY_LEN);
+--- a/src/gallium/drivers/llvmpipe/lp_setup.c
++++ b/src/gallium/drivers/llvmpipe/lp_setup.c
+@@ -52,6 +52,7 @@
+ #include "lp_query.h"
+ #include "lp_rast.h"
+ #include "lp_setup_context.h"
++#include "lp_apple_interp.h"
+ #include "lp_screen.h"
+ #include "lp_state.h"
+ #include "lp_jit.h"
+@@ -876,8 +877,10 @@ void
+ lp_setup_set_linear_mode(struct lp_setup_context *setup,
+                          bool mode)
+ {
++   /* juicebox: not with a Mac's interpolation, which the linear rasterizer's rectangles and spans don't do */
+    setup->permit_linear_rasterizer = mode &&
+-                                     lp_setup_linear_rasterizer_supported();
++                                     lp_setup_linear_rasterizer_supported() &&
++                                     !lp_apple_interp_enabled();
+ }
+ 
+ 
+--- a/src/gallium/drivers/llvmpipe/lp_setup_context.h
++++ b/src/gallium/drivers/llvmpipe/lp_setup_context.h
+@@ -113,6 +113,7 @@ struct lp_setup_context
+    unsigned bottom_edge_rule:1;
+    unsigned sample_locations_enabled:1;
+    float pixel_offset;
++   unsigned apple_interp_base;   /* juicebox: which of the triangle's vertices is the third as drawn (lp_apple_interp.h) */
+    float line_width;
+    float point_size;
+    int8_t psize_slot;
+--- a/src/gallium/drivers/llvmpipe/lp_setup_rect.c
++++ b/src/gallium/drivers/llvmpipe/lp_setup_rect.c
+@@ -36,6 +36,7 @@
+ #include "lp_rast.h"
+ #include "lp_state_fs.h"
+ #include "lp_state_setup.h"
++#include "lp_apple_interp.h"
+ 
+ 
+ #define NUM_CHANNELS 4
+@@ -61,7 +62,8 @@ subpixel_snap(float a)
+ struct lp_rast_rectangle *
+ lp_setup_alloc_rectangle(struct lp_scene *scene, unsigned nr_inputs)
+ {
+-   unsigned input_array_sz = NUM_CHANNELS * (nr_inputs + 1) * sizeof(float);
++   /* juicebox: room for the Mac's interpolation block, which a fragment shader reads (and ignores here, unmarked) */
++   unsigned input_array_sz = NUM_CHANNELS * (nr_inputs + 1) * sizeof(float) + LP_APPLE_INTERP_BLOCK_SIZE(nr_inputs);
+    struct lp_rast_rectangle *rect;
+    unsigned bytes = sizeof(*rect) + (3 * input_array_sz);
+    rect = lp_scene_alloc_aligned(scene, bytes, 16);
+--- a/src/gallium/drivers/llvmpipe/lp_setup_tri.c
++++ b/src/gallium/drivers/llvmpipe/lp_setup_tri.c
+@@ -47,6 +47,7 @@ altivec.h inclusion in -std=c++98..11 causes bool to be redefined
+ #include "util/u_math.h"
+ #include "util/u_memory.h"
+ #include "util/u_rect.h"
++#include "lp_apple_interp.h"
+ #include "util/u_sse.h"
+ #include "lp_perf.h"
+ #include "lp_setup_context.h"
+@@ -94,8 +95,8 @@ lp_setup_alloc_triangle(struct lp_scene *scene,
+                         unsigned nr_inputs,
+                         unsigned nr_planes)
+ {
+-   // add 1 for XYZW position
+-   unsigned input_array_sz = (nr_inputs + 1) * sizeof(float[4]);
++   // add 1 for XYZW position (and juicebox: room after each array for the Mac's interpolation block, lp_apple_interp.h)
++   unsigned input_array_sz = (nr_inputs + 1) * sizeof(float[4]) + LP_APPLE_INTERP_BLOCK_SIZE(nr_inputs);
+    unsigned plane_sz = nr_planes * sizeof(struct lp_rast_plane);
+ 
+    STATIC_ASSERT(sizeof(struct lp_rast_plane) % 8 == 0);
+@@ -459,6 +460,8 @@ do_triangle_ccw(struct lp_setup_context *setup,
+                                       GET_DADX(&tri->inputs),
+                                       GET_DADY(&tri->inputs),
+                                       &setup->setup.variant->key);
++   if (lp_apple_interp_enabled())
++      lp_apple_interp_setup(&setup->setup.variant->key, v0, v1, v2, setup->apple_interp_base, GET_A0(&tri->inputs));
+ 
+    tri->inputs.frontfacing = frontfacing;
+    tri->inputs.disable = false;
+@@ -1149,10 +1152,12 @@ triangle_cw(struct lp_setup_context *setup,
+    }
+ 
+    int8_t area_sign = calc_fixed_position(setup, &position, v0, v1, v2);
++   setup->apple_interp_base = 2;   /* juicebox: the Mac's plane is based on the third vertex as drawn */
+ 
+    if (area_sign < 0) {
+       if (setup->flatshade_first) {
+          rotate_fixed_position_12(&position);
++         setup->apple_interp_base = 1;   /* juicebox: the third vertex as drawn is now v1 */
+          retry_triangle_ccw(setup, &position, v0, v2, v1,
+                             !setup->ccw_is_frontface);
+       } else {
+@@ -1178,6 +1183,7 @@ triangle_ccw(struct lp_setup_context *setup,
+    }
+ 
+    int8_t area_sign = calc_fixed_position(setup, &position, v0, v1, v2);
++   setup->apple_interp_base = 2;   /* juicebox: the Mac's plane is based on the third vertex as drawn */
+ 
+    if (area_sign > 0)
+       retry_triangle_ccw(setup, &position, v0, v1, v2, setup->ccw_is_frontface);
+@@ -1201,6 +1207,7 @@ triangle_both(struct lp_setup_context *setup,
+    }
+ 
+    int8_t area_sign = calc_fixed_position(setup, &position, v0, v1, v2);
++   setup->apple_interp_base = 2;   /* juicebox: the Mac's plane is based on the third vertex as drawn */
+ 
+    if (0) {
+       assert(!util_is_inf_or_nan(v0[0][0]));
+@@ -1217,6 +1224,7 @@ triangle_both(struct lp_setup_context *setup,
+    } else if (area_sign < 0) {
+       if (setup->flatshade_first) {
+          rotate_fixed_position_12(&position);
++         setup->apple_interp_base = 1;   /* juicebox: the third vertex as drawn is now v1 */
+          retry_triangle_ccw(setup, &position, v0, v2, v1,
+                             !setup->ccw_is_frontface);
+       } else {
 --- a/src/gallium/drivers/llvmpipe/lp_state_fs.c
 +++ b/src/gallium/drivers/llvmpipe/lp_state_fs.c
 @@ -149,6 +149,67 @@ is_arithmetic_format(const struct util_format_description *format_desc)
@@ -2038,3 +2442,14 @@
  /**
   * Generate the runtime callable function for the whole fragment pipeline.
   * Note that the function which we generate operates on a block of 16
+--- a/src/gallium/drivers/llvmpipe/meson.build
++++ b/src/gallium/drivers/llvmpipe/meson.build
+@@ -62,6 +62,8 @@ files_llvmpipe = files(
+   'lp_setup_point.c',
+   'lp_setup_rect.c',
+   'lp_setup_tri.c',
++  'lp_apple_interp.c',
++  'lp_apple_interp.h',
+   'lp_setup_vbuf.c',
+   'lp_state_blend.c',
+   'lp_state_clip.c',
