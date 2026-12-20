@@ -39,7 +39,8 @@ fragment float4 out_pos(V v [[stage_in]]) { return v.position; }
 """
 let library = try! device.makeLibrary(source: source, options: nil)
 // each case: a quad's corners in clip space and its texture coordinates (`quad`), or a triangle's three vertices
-// (x, y, u, v) (`triangle`)
+// (x, y, u, v) (`triangle`); `quad1024` is a quad drawn through a 1024 x 1024 viewport at the origin, whose window
+// positions are exact (clip ±0.5 is pixel 256 and 768), to separate the interpolation from the setup's rounding
 let cases: [(String, String, [Float])] = [
     ("quad", "quad", [-0.98765, -0.97531, 0.96543, 0.95321, 12.3456, 7.891, 1043.21, 1200.87]),
     ("unit", "quad", [-0.98765, -0.97531, 0.96543, 0.95321, 0.0, 0.0, 1.0, 1.0]),
@@ -48,6 +49,10 @@ let cases: [(String, String, [Float])] = [
     ("small", "quad", [-0.31234, -0.20987, 0.27654, 0.33321, 3.25, 1.5, 515.75, 401.125]),
     ("tri_a", "triangle", [-0.9123, -0.8456, 10.5, 20.25, 0.8765, -0.6123, 900.75, 50.5, -0.1234, 0.9345, 300.125, 1100.0]),
     ("tri_b", "triangle", [0.95, 0.9, 0.0, 0.0, -0.95, 0.31, 1.0, 0.25, 0.12, -0.97, 0.5, 1.0]),
+    ("p2", "quad1024", [-0.5, -0.5, 0.5, 0.5, 0.0, 0.0, 512.0, 512.0]),
+    ("p2_frac", "quad1024", [-0.5, -0.5, 0.5, 0.5, 0.1, 0.3, 512.1, 512.3]),
+    ("p2_shift", "quad1024", [-0.5 + 1.0 / 131072, -0.5 + 3.0 / 131072, 0.5 + 1.0 / 131072, 0.5 + 3.0 / 131072, 0.0, 0.0, 512.0, 512.0]),
+    ("p2_unit", "quad1024", [-0.5, -0.5, 0.5, 0.5, 0.0, 0.0, 1.0, 1.0]),
 ]
 for (name, kind, q) in cases {
     let qb = device.makeBuffer(bytes: q, length: q.count * 4, options: .storageModeShared)!
@@ -60,7 +65,7 @@ for (name, kind, q) in cases {
         d.storageMode = .shared
         let t = device.makeTexture(descriptor: d)!
         let p = MTLRenderPipelineDescriptor()
-        p.vertexFunction = library.makeFunction(name: kind == "quad" ? "the_quad" : "the_triangle")
+        p.vertexFunction = library.makeFunction(name: kind == "triangle" ? "the_triangle" : "the_quad")
         p.fragmentFunction = library.makeFunction(name: fn)
         p.colorAttachments[0].pixelFormat = .rgba32Float
         let state = try! device.makeRenderPipelineState(descriptor: p)
@@ -71,7 +76,8 @@ for (name, kind, q) in cases {
         let cb = queue.makeCommandBuffer()!, e = cb.makeRenderCommandEncoder(descriptor: rp)!
         e.setRenderPipelineState(state)
         e.setVertexBuffer(qb, offset: 0, index: 0)
-        e.drawPrimitives(type: kind == "quad" ? .triangleStrip : .triangle, vertexStart: 0, vertexCount: kind == "quad" ? 4 : 3)
+        if kind == "quad1024" { e.setViewport(MTLViewport(originX: 0, originY: 0, width: 1024, height: 1024, znear: 0, zfar: 1)) }
+        e.drawPrimitives(type: kind == "triangle" ? .triangle : .triangleStrip, vertexStart: 0, vertexCount: kind == "triangle" ? 3 : 4)
         e.endEncoding(); cb.commit(); cb.waitUntilCompleted()
         var data = Data(count: W * H * 16)
         data.withUnsafeMutableBytes { t.getBytes($0.baseAddress!, bytesPerRow: W * 16, from: MTLRegionMake2D(0, 0, W, H), mipmapLevel: 0) }
