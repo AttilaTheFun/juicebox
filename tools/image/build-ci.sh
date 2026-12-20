@@ -27,7 +27,9 @@
 #                               recognition locks com.apple.linguisticdata there; an IPSW has none) from a tar at <url>
 #                               (Nimbus' store, storage.get): on an xcode_27_2 VM, `sudo tar -cf ~/assetsv2.tar` of
 #                               AssetsV2's entries but the two SIP keeps (DuetExpertCenterAsset, UAF_FM_Overrides)
-#   build-ci.sh record <nimbus-base digest>   /root/README.txt and /etc/ci-image: what this image is made of
+#   build-ci.sh record <nimbus-base digest> [<tag>]   /root/README.txt and /etc/ci-image: what this image is made of;
+#                               its first line names the image (the tag it will be saved as, e.g. local/ci:10) and
+#                               juicebox's commit, so a job's log can say which image ran it
 #   (by hand, while the nimbus-base pin predates Nimbus' #426: /usr/local/bin/android-start from AttilaTheFun/nimbus's
 #   android-label branch, which no longer hangs when its output is piped; nimbus is private, so it is copied in, not
 #   fetched here. ci:1 has android-label's 1d61fb1f793b, noted in /usr/local/share/android-start.origin)
@@ -203,9 +205,9 @@ assets() {
 }
 
 record() {
-	local base=${1:?record <nimbus-base digest>}
+	local base=${1:?record <nimbus-base digest> [<tag>]} tag=${2:-local/ci (tag not given to record)}
 	local jb; jb=$(git -C /root/juicebox rev-parse HEAD)
-	printf 'nimbus-base %s\njuicebox %s\nbuilt %s\n' "$base" "$jb" "$(date -u +%FT%TZ)" > /etc/ci-image
+	printf '%s juicebox %s\nnimbus-base %s\njuicebox %s\nbuilt %s\n' "$tag" "$jb" "$base" "$jb" "$(date -u +%FT%TZ)" > /etc/ci-image
 	# (the disk it was built on: the largest a CI label may ask for, since its ext4 can't grow much past it)
 	printf 'disk %s\n' "$(df -BG --output=size / | tail -1 | tr -d ' ')" >> /etc/ci-image
 	# (the MobileAssets' tar, when the assets stage ran)
