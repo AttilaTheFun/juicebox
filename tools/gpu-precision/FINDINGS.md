@@ -360,10 +360,9 @@ Measured on the Mac VM above (macOS 27.0.1, Apple Paravirtual device, 2026-12-19
 | It works per 32 × 32 pixel tile: a value at the tile's corner (integer pixel position), rounded to nearest, then the gradients times the pixel centre's offset from the corner, added and rounded toward zero | the error repeats every 32 columns with a per-tile offset; with that model p2_frac, p2_d and p2_d2 are exact (100% both channels) |
 | The plane is taken from the triangle's third vertex, with attribute differences rounded to float | p2_frac's v: 50% → 100% |
 
-The tile model on the general cases (quads of other sizes, single triangles): 78.9% of values bit-exact on average. The
-misses are whole tiles whose corner value is about one ulp off. They come from gradients that aren't exactly
-representable: 1/300 works with a float gradient, 1/500 doesn't (best about 90%, as if the gradient had about 25 bits).
-That isn't fitted yet. Ruled out along the way:
+The tile model on the general cases (quads of other sizes, single triangles): 78.9% of values bit-exact on average
+(varyfit's `tile32`). The misses were whole tiles whose corner value is about one ulp off, from gradients that aren't
+exactly representable. Ruled out along the way:
 - plane equations anchored at the origin, a vertex, the bounding box, or 8–64 px tiles (other than the 32-px tile at its corner);
 - float barycentrics;
 - fixed-point barycentrics, 2⁻¹⁸ to 2⁻²⁸;
@@ -371,11 +370,46 @@ That isn't fitted yet. Ruled out along the way:
 - truncated multipliers;
 - fixed-point grids;
 - guard-bit and alignment-truncating adders;
-- the Mac's reciprocal (exact for powers of two);
-- barycentric setup through 1/(2·area).
+- the Mac's shader reciprocal (its float rcp, the table from "float32 rcp and rsqrt", rounded or not);
+- barycentric setup through 1/(2·area) in float.
 
-Not yet implemented in lavapipe. llvmpipe sets up a plane at the origin in float from unsnapped positions and
-evaluates `a0 + dadx·x + dady·y`. Matching the Mac means:
-- snapped positions, the third vertex as base and float deltas, in setup (`lp_state_setup.c`);
-- per pixel, the 32-px tile corner's value rounded to nearest, then the in-tile sum rounded toward zero (`lp_bld_interp.c`);
+### 2026-12-20: the setup (rprobe.swift, gprobe.swift, planefit.swift; varyfit's `tile25`)
+
+A four-hour spike on the tile's corner value, with two more probes on the same kind of Mac VM (macOS 27.0.1, Apple
+Paravirtual device), black-box, on our own shaders:
+- rprobe.swift draws 96 right triangles whose gradient numerators are exact (widths and heights on the 1/256 grid), so
+  only the reciprocal of the area can round;
+- gprobe.swift draws 64 general triangles with attributes in [0, 1), [0, 1000), [500, 501) and [−1, 1).
+
+| Finding | Evidence |
+|---|---|
+| The doubled area D (in 1/256-px units, exact) is rounded to 25 bits, and its reciprocal R is rounded to 25 bits | rprobe: from each triangle's tiles, the interval of gradients consistent with all its pixels; RN25(1/RN25(D)) is inside for 86 of 96 triangles; the other 10 are about one 25-bit ulp away |
+| Gradients are N·R with the exact numerators N (attribute differences in float times exact edge lengths) | rprobe and gprobe; rounding N to 24–27 bits, or computing it from float products, scores lower |
+| The tile's corner value is RN32(a0 + RN27(A·(tx − x0) + B·(ty − y0))), from the unrounded gradients | g500's last tile row (+2⁻²⁷ although the exact value is representable) and g300o: exact |
+| The in-tile steps are RN32(A) and RN32(B); the pixel's value is RZ(C + a·dx + b·dy) | every tile of tri_a and tri_b fits RZ(C + a·dx + b·dy) for float a, b and some C; g500's step is RN32 of its 25-bit-reciprocal gradient |
+| Window positions come from the viewport transform in float, then snap to 1/256 px | gprobe 84.7% → 87.7% |
+
+Bit-exact with this model (`tile25`; planefit.swift for the two new probes):
+
+| Cases | `tile32` | `tile25` |
+|---|---|---|
+| varying.swift, all 16 cases (32 channels) | 86.8% | 92.8% |
+| varying.swift, the 7 original cases | 78.9% | 84.8% |
+| g500, g300o (and g300's u) | 51–100% | 100% |
+| rprobe (96 right triangles) | | 96.4% of pixels (99.7% within 1 ulp); 167 of 192 channels entirely |
+| gprobe (64 general triangles) | | 87.7% of pixels (97.7% within 1 ulp) |
+
+Not exact: most remaining misses come from R. In rprobe, for all but 6 of the 192 channels some single R makes every
+pixel follow the model, but for about one triangle in ten that R is one 25-bit ulp away from RN25(1/RN25(D)). It looks like an unrounded
+approximation of 1/D landing on the other side of a rounding boundary; its error doesn't follow D's mantissa smoothly
+in the 96 samples. Reproducing it would mean measuring the reciprocal unit itself, and that unit is not reachable from a
+shader. A wrong R costs about 1 ulp, more where the value cancels toward zero (a few ulps on tiles near a zero
+crossing, gprobe). tri_b (43–51%) looks like such a triangle: its steps need R about 0.75 of a 25-bit ulp above the model's.
+
+For lavapipe this means:
+- in setup (`lp_state_setup.c`): the viewport transform in float, positions snapped to 1/256 px, the third vertex as
+  base, float attribute differences, D and R rounded to 25 bits, gradients in double;
+- per pixel (`lp_bld_interp.c`): the 32-px tile corner's value as above, then the in-tile sum rounded toward zero;
 - only for w = 1, since perspective wasn't measured.
+
+The measured outputs (Mac VM, our shaders) are kept with the session that measured them, as for the earlier probes.
