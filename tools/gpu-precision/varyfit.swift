@@ -13,7 +13,9 @@
 //   persp32     the perspective path at w = 1: 1/w and a/w interpolated in float, then divided;
 //   fixed       barycentrics from integer edge functions on the snapped positions (exact), the value in float;
 //   plane32     a plane per triangle, value = A·x + B·y + C with A, B, C rounded to float, fused from the origin;
-//   plane32v0   the same relative to the triangle's first vertex: a0 + A·(x − x0) + B·(y − y0), fused.
+//   plane32v0   the same relative to the triangle's first vertex: a0 + A·(x − x0) + B·(y − y0), fused;
+//   tile32      FINDINGS' model: the plane from the third vertex with float deltas; per 32 × 32 tile, its corner's value
+//               rounded to nearest, then C + A·(x − tx) + B·(y − ty) (A, B as float) rounded toward zero.
 // Only our own shader's outputs are read.
 import Foundation
 
@@ -29,6 +31,15 @@ let cases: [(String, String, [Float])] = [
     ("small", "quad", [-0.31234, -0.20987, 0.27654, 0.33321, 3.25, 1.5, 515.75, 401.125]),
     ("tri_a", "triangle", [-0.9123, -0.8456, 10.5, 20.25, 0.8765, -0.6123, 900.75, 50.5, -0.1234, 0.9345, 300.125, 1100.0]),
     ("tri_b", "triangle", [0.95, 0.9, 0.0, 0.0, -0.95, 0.31, 1.0, 0.25, 0.12, -0.97, 0.5, 1.0]),
+    ("p2", "quad1024", [-0.5, -0.5, 0.5, 0.5, 0.0, 0.0, 512.0, 512.0]),
+    ("p2_frac", "quad1024", [-0.5, -0.5, 0.5, 0.5, 0.1, 0.3, 512.1, 512.3]),
+    ("p2_shift", "quad1024", [-0.5 + 1.0 / 131072, -0.5 + 3.0 / 131072, 0.5 + 1.0 / 131072, 0.5 + 3.0 / 131072, 0.0, 0.0, 512.0, 512.0]),
+    ("p2_unit", "quad1024", [-0.5, -0.5, 0.5, 0.5, 0.0, 0.0, 1.0, 1.0]),
+    ("p2_d", "quad1024", [-0.5, -0.5, 0.5, 0.5, 0.0, 0.0, 512.1, 512.1]),
+    ("p2_d2", "quad1024", [-0.5, -0.5, 0.5, 0.5, 0.0, 0.0, 500.3, 300.7]),
+    ("g500", "quad1024", [-0.5, -0.5, 0.4765625, 0.5, 0.0, 0.0, 1.0, 1.0]),
+    ("g300", "quad1024", [-0.5, -0.25, 0.0859375, 0.5, 0.0, 0.0, 1.0, 1.0]),
+    ("g300o", "quad1024", [-0.5, -0.25, 0.0859375, 0.5, 0.3, 0.7, 1.3, 1.7]),
 ]
 func measured(_ name: String) -> [Float]? {
     guard let d = try? Data(contentsOf: URL(fileURLWithPath: args[1]).appendingPathComponent("varying.\(name).out_uv.bin")) else { return nil }
@@ -38,7 +49,9 @@ func measured(_ name: String) -> [Float]? {
 struct Vertex { var x: Double; var y: Double; var a: [Float] }
 /// A case's vertices as the vertex function computes them (a quad's by `mix` in float) and the viewport maps them.
 func vertices(_ kind: String, _ q: [Float]) -> [Vertex] {
-    func window(_ x: Float, _ y: Float) -> (Double, Double) { ((Double(x) + 1) / 2 * Double(W), (1 - Double(y)) / 2 * Double(H)) }
+    // (a `quad1024` is drawn through a 1024 × 1024 viewport at the origin)
+    let (w, h) = kind == "quad1024" ? (1024.0, 1024.0) : (Double(W), Double(H))
+    func window(_ x: Float, _ y: Float) -> (Double, Double) { ((Double(x) + 1) / 2 * w, (1 - Double(y)) / 2 * h) }
     if kind == "triangle" {
         return (0..<3).map { i in
             let (x, y) = window(q[4 * i], q[4 * i + 1])
@@ -93,6 +106,17 @@ func interpolate(_ t: [Vertex], _ px: Double, _ py: Double, _ c: Int, _ model: S
         let area = (X[1] - X[0]) * (Y[2] - Y[0]) - (X[2] - X[0]) * (Y[1] - Y[0])
         let f1 = Float(e1) / Float(area), f2 = Float(e2) / Float(area)
         return (a0.addingProduct(f1, a1 - a0)).addingProduct(f2, a2 - a0)
+    case "tile32":
+        // base: the third vertex; float deltas; exact gradients; the tile's corner value rounded to nearest; then truncated
+        let (p0, p1, p2) = (t[2], t[0], t[1])
+        let dx1 = p1.x - p0.x, dy1 = p1.y - p0.y, dx2 = p2.x - p0.x, dy2 = p2.y - p0.y, dd = dx1 * dy2 - dx2 * dy1
+        let d1 = Double(p1.a[c] - p0.a[c]), d2 = Double(p2.a[c] - p0.a[c])
+        let A = (d1 * dy2 - d2 * dy1) / dd, B = (d2 * dx1 - d1 * dx2) / dd
+        let tx = (px / 32).rounded(.down) * 32, ty = (py / 32).rounded(.down) * 32
+        let C = Float(Double(p0.a[c]) + A * (tx - p0.x) + B * (ty - p0.y))
+        let v = Double(C) + Double(Float(A)) * (px - tx) + Double(Float(B)) * (py - ty)
+        let f = Float(v)
+        return abs(Double(f)) > abs(v) ? (v > 0 ? f.nextDown : f.nextUp) : f
     case "plane32", "plane32v0":
         // the plane through the three vertices: a = A·x + B·y + C
         let A = ((Double(a1) - Double(a0)) * (y2 - y0) - (Double(a2) - Double(a0)) * (y1 - y0)) / den
@@ -107,7 +131,7 @@ func interpolate(_ t: [Vertex], _ px: Double, _ py: Double, _ c: Int, _ model: S
     }
 }
 
-let models = args.count > 2 ? Array(args.dropFirst(2)) : ["lerp64", "bary32", "base32", "persp32", "fixed", "plane32", "plane32v0"]
+let models = args.count > 2 ? Array(args.dropFirst(2)) : ["lerp64", "bary32", "base32", "persp32", "fixed", "plane32", "plane32v0", "tile32"]
 let snaps: [Int?] = [nil, 8]
 for (name, kind, q) in cases {
     guard let measured = measured(name) else { continue }
@@ -115,7 +139,7 @@ for (name, kind, q) in cases {
     for model in models {
         for bits in snaps {
             let v = vertices(kind, q).map { Vertex(x: snapped($0.x, bits), y: snapped($0.y, bits), a: $0.a) }
-            let triangles = kind == "quad" ? [[v[0], v[1], v[2]], [v[1], v[3], v[2]]] : [v]
+            let triangles = kind == "triangle" ? [v] : [[v[0], v[1], v[2]], [v[1], v[3], v[2]]]
             var same = [0, 0], worst = [0, 0], covered = 0
             for y in 0..<H {
                 for x in 0..<W {
