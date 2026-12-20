@@ -249,6 +249,26 @@ public struct Boot {
             try FileOps.writeText(network.configdScript(), to: prefix + "/private/var/db/agent-sim-network.sh", mode: 0o644)
         }
 
+        // the container's own names (its /etc/hosts: a Nimbus CI runner's nimbus.internal, the Bazel cache's host) for
+        // the Mac's resolver, which otherwise asks name servers that don't know them (boot.sh does the same): the Mac's
+        // own file kept as it came (hosts.mac), the container's IPv4 names but localhost's after it, on every boot
+        let hosts = prefix + "/private/etc/hosts", macHosts = prefix + "/private/etc/hosts.mac"
+        if let linux = try? String(contentsOfFile: "/etc/hosts", encoding: .utf8),
+           let mac = (try? String(contentsOfFile: macHosts, encoding: .utf8))
+               ?? (try? String(contentsOfFile: hosts, encoding: .utf8))
+               ?? (try? String(contentsOfFile: root + "/private/etc/hosts", encoding: .utf8)) {
+            try FileOps.makeDirectories(prefix + "/private/etc")
+            if !FileManager.default.fileExists(atPath: macHosts) { try FileOps.writeText(mac, to: macHosts, mode: 0o644) }
+            let names = linux.split(separator: "\n").filter { line in
+                let f = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+                guard f.count >= 2 else { return false }
+                let octets = f[0].split(separator: ".", omittingEmptySubsequences: false)
+                return octets.count == 4 && octets.allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) } && octets[0] != "127"
+            }
+            try FileOps.writeText(mac + (mac.hasSuffix("\n") ? "" : "\n") + "# the container's names (juicebox)\n"
+                                  + names.map { $0 + "\n" }.joined(), to: hosts, mode: 0o644)
+        }
+
         // the selected Xcode, as `xcode-select -s` leaves it (Swift Testing finds Testing.framework through it)
         let select = prefix + "/private/var/select"
         if FileManager.default.fileExists(atPath: root + "/Applications/Xcode.app/Contents/Developer"),
