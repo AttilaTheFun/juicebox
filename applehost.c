@@ -5853,8 +5853,8 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	// (from here on the process is what it will be: what it asks the server about itself is known. patch-kernel.py)
 	extern int __darling_self_known;
 	__darling_self_known = 1;
-	// What Darling's dyld did at its start: a process spawned to start suspended (POSIX_SPAWN_START_SUSPENDED) stops
-	// itself, until whoever spawned it lets it go; one that is traced already raises SIGTRAP for its tracer. Here,
+	// What Darling's dyld did at its start: a process spawned to start suspended (POSIX_SPAWN_START_SUSPENDED) is
+	// stopped (by darlingserver, below), until whoever spawned it lets it go (task_resume); one that is traced already raises SIGTRAP for its tracer. Here,
 	// before the program's first instruction, and not before the server has been told where the image list is (just
 	// above): whoever holds a process stopped at its start looks at it first, its image list among the rest, and
 	// the server answers that only once it knows. (Stopped before that, xcodebuild's test runner stayed stopped:
@@ -5862,8 +5862,11 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	{
 		bool suspended = false;
 		int tracer = 0;
+		// (darlingserver stops a process spawned to start suspended itself, while answering started_suspended, so
+		// that a task_resume before or after finds it in order and lets it go, as XNU's task_resume does; it
+		// answers true then, and there's nothing more to do here: the process goes on once it is continued)
 		if (kernel->started_suspended(&suspended) == 0 && suspended)
-			linux_syscall(linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */), 19 /* SIGSTOP */, 0, 0, 0, 0, 129 /* kill */);
+			;
 		else if (kernel->get_tracer(&tracer) == 0 && tracer != 0)
 		{
 			long args[9] = { getpid(), 5 /* SIGTRAP */, 0 };
