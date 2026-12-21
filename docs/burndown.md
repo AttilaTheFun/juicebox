@@ -6,7 +6,7 @@ Each item says how it was measured, where it stands and what comes next. It's up
 moving CI jobs over is in [ci-burn-down.md](ci-burn-down.md), and rules_applejuice's own list (builds against
 rules_apple on a Mac) is in that repository's `docs/burndown.md`.
 
-Last updated 2026-12-21. The CI image at that point was `local/ci:10` (juicebox 6c7e204, with #161, #162 and #163).
+Last updated 2026-12-21 (S1 updated after a second test). The CI image at that point was `local/ci:10` (juicebox 6c7e204, with #161, #162 and #163).
 
 ## Status at a glance
 
@@ -36,7 +36,7 @@ operation is measured black-box and recorded in `tools/gpu-precision/FINDINGS.md
 
 | # | What | Measured | Status, next |
 |---|---|---|---|
-| S1 | **XCUITest can't read an app's elements** on the iOS 27.2 simulator: each "Requesting snapshot of accessibility hierarchy" fails, ending with `kAXErrorServerNotFound` | Visor's `//tests/ios_probe:visor_probe` (iPhone 17), exit 65 after 637 s; the app launches. juicebox's own `tools/uitest` (CounterUITests) did run in December ([ui-flake.md](ui-flake.md)) | Open. Next: run `tools/uitest` on ci:10 to tell a regression from a device or app difference; then the simulator's accessibility daemons (axremoted and others) and how XCTest reaches them. Visor's iPhone site shots stay on the macOS VM until it's fixed |
+| S1 | **XCUITest on the iOS 27.2 simulator.** (a) Visor's probe: the app launches, then every "Requesting snapshot of accessibility hierarchy" fails, ending with `kAXErrorServerNotFound`. (b) juicebox's own Counter UI test (`tools/uitest`), which passed in juicebox on 2026-12-05, now hangs before its first query: xcodebuild installs the test runner, then waits at "Launching app with identifier: dev.juicebox.CounterUITests.xctrunner" (launched suspended, `wait_for_debugger = 1`). No runner process starts, and SpringBoard was restarted around the same time | (a) Visor's `//tests/ios_probe:visor_probe` (iPhone 17): exit 65 after 637 s. (b) ci:10 lease, 2026-12-21: no progress after 10+ minutes, against 205 s for the whole run on 2026-12-05 | Open, a regression since 2026-12-05. Next: (b) first. Find what juicebox changed since 2026-12-05 that a suspended launch through CoreSimulator depends on (S2's spawn crash and S3's port actions are suspects), then (a)'s accessibility server. Visor's iPhone site shots stay on the macOS VM until (a) passes |
 | S2 | **`xcrun simctl spawn` and `simctl getenv` crash** (SIGSEGV) | `simctl spawn <booted> /bin/echo hi`: EXC_BAD_ACCESS at address 0x24, in shared-cache code on a simctl worker thread. No crash report is written | Open. Symbolicate under lldb (it works in the Mac); a suspect is S3 |
 | S3 | **`posix_spawn: port action 2 not supported`** | Darling logs it at every boot and around many spawns | Open: what each caller loses isn't known yet |
 | S4 | **The simulator's screen stays black for ~90 s after `bootstatus`** | 2026-12-14 ([ci-burn-down.md](ci-burn-down.md)) | Worked around: wait for a lit screen. agent_ui's proof notes about 85 s for an iPad app to draw |
