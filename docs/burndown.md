@@ -1,0 +1,73 @@
+# Burn-down: where juicebox still differs from a macOS VM
+
+Every known difference between juicebox (Apple's userland on Darling in a Nimbus container) and a Nimbus macOS VM
+(`xcode_27_2`: macOS 27.0.1, Xcode 27.2, the iOS 27.2 simulator): wrong results, bugs, and work that is slower.
+Each item says how it was measured, where it stands and what comes next. It's updated as items move. The plan for
+moving CI jobs over is in [ci-burn-down.md](ci-burn-down.md), and rules_applejuice's own list (builds against
+rules_apple on a Mac) is in that repository's `docs/burndown.md`.
+
+Last updated 2026-12-21. The CI image at that point was `local/ci:10` (juicebox 6c7e204, with #161, #162 and #163).
+
+## Status at a glance
+
+| | open | worked around | closed (recently) |
+|---|---|---|---|
+| Rendering (GPU) | R1, R2, R3, R5, R6 | | blending into RGBA16Float from float outputs (#163); vertex interpolation's tile model (#162); the half → unorm8 store (metal2vulkan#4); rcp/rsqrt (#154); the distance filter's sum order (metal2vulkan#3) |
+| Simulator and system | S1, S2, S3, S7 | S4, S5, S6 | `nimbus.internal` in the Mac (#161); GitHub's step files from the Mac (#164, merging) |
+| By design (stays on a VM) | D1–D4 | | |
+| Performance | P1, P2, P3 | | boot (4–7 s, faster than a VM) |
+
+## Rendering (GPU): Metal through mtlvk, metal2vulkan and lavapipe
+
+The bar is Visor's app icon rendered by Xcode's own actool, bit for bit as on a Mac VM. The model of each
+operation is measured black-box and recorded in `tools/gpu-precision/FINDINGS.md`.
+
+| # | What differs | Measured | Status, next |
+|---|---|---|---|
+| R1 | **Visor's icon** (rules_applecross's `icon_flattened.py` set) | 9,137 differing pixels in total (2026-12-20, a ci:9 lease with main's lavapipe). iOS: 120 px 36, iPad 152 px 40, 1024 any 1,823, dark 2,502, tinted 262. macOS: 1024@1x 1,767, 512@2x 1,675, 256@2x 508, 128@2x 206, 64@2x 100, 32@2x 42, 16@2x 9. `.icns`: 0, 43, 4, 120. Almost every channel is off by 1; the largest difference is 8 levels (macOS 128@2x). It was 10,000 before #162 and 13,176 on 2026-12-18 | Open: R2 and R5 are what's left in it |
+| R2 | **The icon's first pass**: an exterior path draw's antialiased coverage | Whole-pass replay (`replaypass.swift`) against the Mac's capture. Attachment 1 (RG32Float coverage) differs from draw 6 (`path_exterior_fragment`) at path edges, by 26–426 ulps. The colour first differs at draw 10, the accumulator that reads it. The distance filter then carries it: 14 px in that pass, 4 in p11, 62k by p16. 73 of the icon's 122 passes are identical. Every draw replayed alone with the Mac's inputs (the distance filter's and this pass's) is exact in colour attachment 0, except R5's, whose replay isn't faithful yet | Open. Next: derivatives (`fwidth`) and the edge-distance arithmetic, and test the interpolation model's share (`JUICEBOX_APPLE_INTERP` didn't reach lavapipe through `juicebox-ci run -e`) |
+| R3 | **Vertex-output interpolation** (lavapipe's tile model, #162) | varying.swift's 16 cases: 89.5% of u and 94.5% of v values bit-exact (13.0% and 23.7% before). Power-of-two cases, g500 and g300o are exact. For about one triangle in ten, the Mac's 1/area is one 25-bit unit off a correctly rounded one, which the model can't reproduce | Open, near its limit. Perspective (w ≠ 1) wasn't measured and keeps llvmpipe's plane |
+| R4 | **float32 rcp and rsqrt** | The fitted model gives the Mac's value for 99.71% (rcp) and 99.83–99.84% (rsqrt) of floats; the rest are within 1 ulp | Accepted for now: the rest is the Mac's fixed-point noise |
+| R5 | **The icon's R8 mask pass** (cb0002-p03) | 2,101 differing pixels (2,863 before #162). The replay of its draw doesn't reproduce even the Mac's own capture (25–30% of bytes differ): it samples a BGRA8 texture with unnormalized coordinates and a channel swizzle | Open. The replay tool comes first, then the draw |
+| R6 | **Source-over blending into R32Float** | blend32.swift: the RG32Float and RGBA32Float form `fma(d, 1−α, RN32(s·α))` gives 65,522 of 65,536 values; R32Float follows something else (best guess `d + (s − d)·α`, 54,581) | Open, low priority: nothing measured uses it |
+| R7 | **A float stored into 8-bit unorm, at ties** | 127 of 65,536 values (2026-12-19): lavapipe multiplies in float32, the Mac exactly | To re-measure |
+
+## Simulator and system
+
+| # | What | Measured | Status, next |
+|---|---|---|---|
+| S1 | **XCUITest can't read an app's elements** on the iOS 27.2 simulator: each "Requesting snapshot of accessibility hierarchy" fails, ending with `kAXErrorServerNotFound` | Visor's `//tests/ios_probe:visor_probe` (iPhone 17), exit 65 after 637 s; the app launches. juicebox's own `tools/uitest` (CounterUITests) did run in December ([ui-flake.md](ui-flake.md)) | Open. Next: run `tools/uitest` on ci:10 to tell a regression from a device or app difference; then the simulator's accessibility daemons (axremoted and others) and how XCTest reaches them. Visor's iPhone site shots stay on the macOS VM until it's fixed |
+| S2 | **`xcrun simctl spawn` and `simctl getenv` crash** (SIGSEGV) | `simctl spawn <booted> /bin/echo hi`: EXC_BAD_ACCESS at address 0x24, in shared-cache code on a simctl worker thread. No crash report is written | Open. Symbolicate under lldb (it works in the Mac); a suspect is S3 |
+| S3 | **`posix_spawn: port action 2 not supported`** | Darling logs it at every boot and around many spawns | Open: what each caller loses isn't known yet |
+| S4 | **The simulator's screen stays black for ~90 s after `bootstatus`** | 2026-12-14 ([ci-burn-down.md](ci-burn-down.md)) | Worked around: wait for a lit screen. agent_ui's proof notes about 85 s for an iPad app to draw |
+| S5 | **launchd or SpringBoard ends after the lease's Linux PIDs wrap** | 1–2 UI runs in 6 on a long-lived lease ([ui-flake.md](ui-flake.md)) | Worked around: CI leases are fresh, and `boot-run.sh` warns |
+| S6 | **Name lookups inside the Mac** | The Mac reads its own `/etc/hosts` plus the container's (#158, loopback names since #161); everything else goes through the egress proxy | Worked around: Bazel's cache reaches `nimbus.internal` (0 "nodename" on ci:10) |
+| S7 | **Bazel cache uploads from the Mac time out now and then** | visor 50697686238: one 3-blob batch timed out after 60 s to `nimbus.internal/127.0.0.1:7490` through egress-forward; the build passed | Open, on Nimbus' side if it repeats: send the times |
+| S8 | Harmless warnings | `malloc: xzm: failed to initialize deferred reclamation buffer`, `fsctl: unsupported request 0xC004682F` (xcodebuild), `sys_proc_info(): Unsupported pidinfo flavor: 9` | No effect seen; listed so they aren't mistaken for causes |
+
+## By design: what stays on a macOS VM
+
+juicebox runs Apple's userland without Apple's kernel, so these checks would pass in juicebox without proving
+anything. They stay on the two VM slots.
+
+| # | What | Jobs |
+|---|---|---|
+| D1 | Gatekeeper and notarization verdicts (`spctl -a`, `stapler validate`), and AMFI killing an app at launch | nimbus and shireworks `sign-parity` |
+| D2 | Mounting disk images (`hdiutil attach`) | `sign-parity` |
+| D3 | Quarantine and syspolicyd as a Mac applies them to a downloaded update, with LaunchServices and the App Sandbox | shireworks' install check |
+| D4 | Virtualization.framework and vmnet | nimbus' `network-check` |
+
+Not yet tried, and maybe possible: launching a GUI app in the login session and picturing its window (nimbus' and
+shireworks' proofs, which today take the VM lease's screenshot), and App Sandbox containers.
+
+## Performance
+
+| # | What | Measured | Status, next |
+|---|---|---|---|
+| P1 | **A clean Bazel build of Visor's iOS app** | 292 s, against 190–202 s on a Mac VM (1.45–1.54×). 1.66× the CPU, 2.25× of it in the system. Only 4.2 of 8 CPUs busy (2026-12-08, [build-time.md](build-time.md)) | Open: process start (P2) is most of it. The remote cache now reaches the Mac (S6), which matters more |
+| P2 | **Process start** | `posix_spawn` + wait 6.0–7.5 ms against 0.60 ms (10–12×); a Mach round trip to darlingserver 57 µs against 0.2 µs (2026-12-08, [process-start.md](process-start.md)) | Open. Answering on the caller's processor ([per-processor-server.md](per-processor-server.md)) is parked |
+| P3 | **Interpolating with the Mac's model** (#162) | Visor's icon rendered in 19 s against 17 s (one run each) | Watch |
+
+Measured at parity (for comparison): building and testing Swift packages (build_tools, server_kit, shireworks_kit,
+whose installer tests with real ad-hoc-signed apps pass), agent_ui's tests and simulator pictures, `xcodebuild` for
+the iOS Simulator, and a boot in 4–7 s.
