@@ -790,6 +790,8 @@ static void client_memory_words(uint32_t connection, uint32_t reply_port, char* 
 #define NECP_CLIENTS 8192 // (a power of two; untouched slots cost no memory)
 static struct necp_client { uint32_t number; int fd; uint8_t id[16]; uint16_t length; uint8_t parameters[1024]; } necp_clients[NECP_CLIENTS];
 static uint32_t necp_made;
+static uint32_t necp_live; // clients there now
+static uint32_t necp_said; // the live counts already logged (1024, 4096) and the full table (bits 0, 1, 2)
 static int necp_lock;
 static int necp_fds[32]; // the descriptors necp_open made here (0: none), so that a close can let their clients go
 static int necp_fd_count;
@@ -832,7 +834,10 @@ static void necp_closed(int fd)
 			necp_fds[i] = necp_fds[--necp_fd_count];
 			for (int k = 0; k < NECP_CLIENTS; k++)
 				if (necp_clients[k].number && necp_clients[k].fd == fd)
+				{
 					necp_clients[k].number = 0;
+					necp_live--;
+				}
 			break;
 		}
 	necp_give();
@@ -942,8 +947,20 @@ static long necp_client_action_locked(int fd, uint32_t action, uint8_t* id, size
 			if (!necp_clients[(n + i) & (NECP_CLIENTS - 1)].number)
 				slot = (int) ((n + i) & (NECP_CLIENTS - 1));
 		if (slot < 0)
+		{
+			// (a full table is said once a process: the add is refused; no live client's slot is ever taken)
+			if (!(necp_said & 4))
+				LOG("applehost[%d]: NECP: %u clients at once, the table is full; adds are refused until one goes\n", trace_pid, necp_live);
+			necp_said |= 4;
 			return -12; // ENOMEM: 8192 clients at once
+		}
 		necp_clients[slot].number = n;
+		necp_live++;
+		// (said once each, so that a process whose connections are never let go shows before its table fills)
+		if (necp_live >= 1024 && !(necp_said & 1))
+			LOG("applehost[%d]: NECP: %u clients at once\n", trace_pid, necp_live), necp_said |= 1;
+		if (necp_live >= 4096 && !(necp_said & 2))
+			LOG("applehost[%d]: NECP: %u clients at once\n", trace_pid, necp_live), necp_said |= 2;
 		memset(necp_clients[slot].id, 0, 16);
 		memcpy(necp_clients[slot].id, "AGSM", 4);
 		necp_clients[slot].id[6] = 0x40, necp_clients[slot].id[8] = 0x80; // (a UUID of version 4, as far as its bits say)
@@ -961,6 +978,7 @@ static long necp_client_action_locked(int fd, uint32_t action, uint8_t* id, size
 		if (slot < 0)
 			return -2; // ENOENT
 		necp_clients[slot].number = 0;
+		necp_live--;
 		return 0;
 	case 3: // copy the parameters
 		if (slot < 0)

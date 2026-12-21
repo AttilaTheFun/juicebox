@@ -1,17 +1,30 @@
 // Network.framework's connections to a Unix socket must not fail while their peer is there (applehost's NECP clients,
 // docs/burndown.md S17). A BSD Unix-socket server (accept, echo, keep the connection); K NWConnections to it at once,
-// each held open past .ready for `hold` seconds while it sends and receives a little, every state counted; with `tcp`,
-// TCP connections made, used and cancelled one after another beside them for the whole hold, as a server has (each
-// is a client of NECP's: before applehost kept more than 64, the 65th's add failed and Unix connections then failed
-// with "Network is down"). Then one connection whose peer closes: its receive must end complete, with no error.
-// A Mac: 0 failed, and the peer's end read as complete. Exit status 0 when so.
-//   swiftc -O unix-connections.swift -o unix-connections && ./unix-connections [connections] [hold seconds] [tcp]
+// held open past .ready and pinging once a second, every state counted. Beside them, optionally, TCP connections made,
+// used and cancelled one after another, as a server has: each is a client of NECP's. Before applehost kept more than
+// 64 clients, the 65th's add failed and the Unix connections then failed with "Network is down". Then one connection
+// whose peer closes: its receive must end complete, with no error. A Mac: 0 failed, and the peer's end complete.
+// Exit status 0 when so.
+//   swiftc -O unix-connections.swift -o unix-connections
+//   ./unix-connections [connections] [hold seconds]                 the Unix connections alone
+//   ./unix-connections [connections] [hold seconds] tcp             with TCP churn for the hold
+//   ./unix-connections [connections] [hold seconds] tcp:30000       with TCP churn until 30,000 have been made (past
+//                                                                   applehost's 8,192 clients at once, if they're never
+//                                                                   let go), the Unix connections held all that time
+//   ... leak                                                        (last) each TCP connection's handler keeps it:
+//                                                                   never freed, so Network.framework never removes its
+//                                                                   client (what an earlier version of this test did)
 import Foundation
 import Network
 
 setvbuf(stdout, nil, _IOLBF, 0)
-let count = CommandLine.arguments.count > 1 ? Int(CommandLine.arguments[1])! : 40
-let hold = CommandLine.arguments.count > 2 ? Double(CommandLine.arguments[2])! : 5
+let arguments = CommandLine.arguments
+let count = arguments.count > 1 ? Int(arguments[1])! : 40
+let hold = arguments.count > 2 ? Double(arguments[2])! : 5
+let churnArgument = arguments.count > 3 ? arguments[3] : ""
+let churn = churnArgument.hasPrefix("tcp")
+let churnTarget = churnArgument.hasPrefix("tcp:") ? Int(churnArgument.dropFirst(4))! : 0
+let leak = arguments.contains("leak")
 let path = NSTemporaryDirectory() + "unix-connections-\(getpid()).sock"
 unlink(path)
 
@@ -36,45 +49,53 @@ Thread.detachNewThread {
     }
 }
 
-let queue = DispatchQueue(label: "unixnw")
+let queue = DispatchQueue(label: "unix-connections")
 let lock = NSLock()
-var failed = 0, readyCount = 0, states: [String: Int] = [:], cancelling = false
+var failed = 0, readyCount = 0, states: [String: Int] = [:], stop = false, cancelling = false
+var tcpMade = 0, tcpFailed = 0
 func note(_ s: String) { lock.lock(); states[s, default: 0] += 1; lock.unlock() }
+func locked<T>(_ body: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return body() }
 
+// the Unix connections: held, a message a second and its echo, until the hold (and any churn) is over
 var connections: [NWConnection] = []
 for i in 0..<count {
     let c = NWConnection(to: .unix(path: path), using: .tcp)
     c.stateUpdateHandler = { state in
         switch state {
-        case .ready: lock.lock(); readyCount += 1; lock.unlock(); note("ready")
-        case .failed(let e): lock.lock(); failed += 1; lock.unlock(); note("failed: \(e)"); print("connection \(i) failed: \(e)")
+        case .ready: locked { readyCount += 1 }; note("ready")
+        case .failed(let e): locked { failed += 1 }; note("failed: \(e)"); print("connection \(i) failed: \(e)")
         case .waiting(let e): note("waiting: \(e)"); print("connection \(i) waiting: \(e)")
-        case .cancelled: note("cancelled")
         default: break
         }
     }
     c.start(queue: queue)
-    // a little traffic while held: one message a second, its echo read back
     func ping(_ n: Int) {
-        guard Double(n) < hold else { return }
+        guard !locked({ stop }) else { return }
         c.send(content: Data("ping \(i) \(n)".utf8), completion: .contentProcessed { _ in })
         c.receive(minimumIncompleteLength: 1, maximumLength: 256) { _, _, complete, error in
-            if (complete || error != nil) && !cancelling { note("receive ended early: complete \(complete) error \(String(describing: error))"); print("connection \(i) receive ended early: complete \(complete) error \(String(describing: error))") }
+            if (complete || error != nil) && !locked({ cancelling }) {
+                note("receive ended early: complete \(complete) error \(String(describing: error))")
+                print("connection \(i) receive ended early: complete \(complete) error \(String(describing: error))")
+            }
         }
         queue.asyncAfter(deadline: .now() + 1) { ping(n + 1) }
     }
     queue.asyncAfter(deadline: .now() + 0.2) { ping(0) }
     connections.append(c)
 }
-// TCP churn beside them, as a Nimbus server has: an NWListener on loopback, and TCP connections made, used and cancelled
-// one after another for the whole hold (each goes through NECP: a client, its result, a flow)
-let churn = CommandLine.arguments.count > 3 && CommandLine.arguments[3] == "tcp"
-var tcpMade = 0, tcpFailed = 0
+
+// TCP churn beside them, four at a time: an NWListener on loopback, and connections made, used and cancelled one after
+// another, for the hold or until `churnTarget` have been made. Each is let go once cancelled (its handler cleared), so
+// Network.framework can remove its NECP client, unless `leak`.
+let churnDone = DispatchSemaphore(value: 0)
+var kept: [NWConnection] = [] // (with `leak`: every TCP connection, never let go)
 if churn {
     let tcpListener = try! NWListener(using: .tcp, on: .any)
     tcpListener.newConnectionHandler = { c in
         c.start(queue: queue)
-        c.receive(minimumIncompleteLength: 1, maximumLength: 64) { data, _, _, _ in c.send(content: data, isComplete: true, completion: .contentProcessed { _ in c.cancel() }) }
+        c.receive(minimumIncompleteLength: 1, maximumLength: 64) { data, _, _, _ in
+            c.send(content: data, isComplete: true, completion: .contentProcessed { _ in c.cancel() })
+        }
     }
     let up = DispatchSemaphore(value: 0)
     tcpListener.stateUpdateHandler = { if case .ready = $0 { up.signal() } }
@@ -82,28 +103,43 @@ if churn {
     up.wait()
     let port = tcpListener.port!
     let end = Date().addingTimeInterval(hold)
+    var running = 4
     func churnOne() {
-        guard Date() < end else { return }
+        let more = churnTarget > 0 ? locked({ tcpMade }) < churnTarget : Date() < end
+        guard more else {
+            if locked({ running -= 1; return running }) == 0 { churnDone.signal() }
+            return
+        }
         let t = NWConnection(host: "127.0.0.1", port: port, using: .tcp)
-        t.stateUpdateHandler = { state in
+        t.stateUpdateHandler = { [weak t] state in
             switch state {
             case .ready:
-                lock.lock(); tcpMade += 1; lock.unlock()
-                t.send(content: Data("hi".utf8), completion: .contentProcessed { _ in })
-                t.receive(minimumIncompleteLength: 1, maximumLength: 64) { _, _, _, _ in t.cancel(); queue.async { churnOne() } }
-            case .failed(let e): lock.lock(); tcpFailed += 1; lock.unlock(); note("tcp failed: \(e)"); t.cancel(); queue.async { churnOne() }
+                locked { tcpMade += 1 }
+                t?.send(content: Data("hi".utf8), completion: .contentProcessed { _ in })
+                t?.receive(minimumIncompleteLength: 1, maximumLength: 64) { _, _, _, _ in t?.cancel(); queue.async { churnOne() } }
+            case .failed(let e): locked { tcpFailed += 1 }; note("tcp failed: \(e)"); t?.cancel(); queue.async { churnOne() }
+            case .cancelled: if !leak { t?.stateUpdateHandler = nil }
             default: break
             }
         }
+        if leak { kept.append(t) }
         t.start(queue: queue)
     }
     for _ in 0..<4 { churnOne() }
+} else {
+    churnDone.signal()
 }
-Thread.sleep(forTimeInterval: hold + 2)
-lock.lock(); let f = failed, r = readyCount; lock.unlock()
-print("held \(count) connections \(hold) s past ready: \(r) ready, \(f) failed\(churn ? "; beside them \(tcpMade) TCP connections made, \(tcpFailed) failed" : "")")
-for (s, n) in states.sorted(by: { $0.value > $1.value }) { print("  \(n) × \(s)") }
-lock.lock(); cancelling = true; lock.unlock()
+
+let started = Date()
+_ = churnDone.wait(timeout: .now() + (churnTarget > 0 ? 3600 : hold + 1))
+if churnTarget == 0 { Thread.sleep(forTimeInterval: max(0, hold - Date().timeIntervalSince(started))) }
+Thread.sleep(forTimeInterval: 2)
+locked { stop = true }
+let f = locked { failed }, r = locked { readyCount }
+print("held \(count) Unix connections \(Int(Date().timeIntervalSince(started))) s past ready: \(r) ready, \(f) failed" +
+      (churn ? "; beside them \(locked { tcpMade }) TCP connections made\(leak ? " (never let go)" : ""), \(locked { tcpFailed }) failed" : ""))
+for (s, n) in locked({ states }).sorted(by: { $0.value > $1.value }) { print("  \(n) × \(s)") }
+locked { cancelling = true }
 for c in connections { c.cancel() }
 
 // the peer's end: the server closes; the receive ends with isComplete and no error
