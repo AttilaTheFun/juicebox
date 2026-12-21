@@ -257,6 +257,22 @@ check() {
 	echo "bce5f7fbebb934373b86c999a064d52fb5065878dc57f287f95346648ec832e9  /opt/src/mesa-26.2.4.tar.xz" | sha256sum -c -
 	say "juicebox's lavapipe, which mtlvk's boots use"
 	ls /opt/juicebox-mesa/share/vulkan/icd.d/lvp_icd.*.json
+	say "Windows under Wine, as isomer's Windows jobs run it (nimbus-base's windows layer)"
+	# (Wine Staging 11.23 for arm64, for its AF_UNIX sockets, which SwiftNIO's event loop needs; Xvfb; Mesa's lavapipe,
+	# which Wine's Direct3D reaches through vkd3d and wined3d; ImageMagick and window-shot for the pictures; DejaVu and
+	# Liberation for fonts. Microsoft's half of the Windows toolchain is never in the image: a job fetches it by
+	# SHA-256 from Nimbus' store.)
+	wine --version | grep -x "wine-11.23 (Staging)"
+	command -v Xvfb convert window-shot
+	ls /usr/share/vulkan/icd.d/lvp_icd.json
+	dpkg -s fonts-dejavu-core fonts-liberation > /dev/null
+	rm -rf /tmp/wine-check
+	Xvfb :91 -screen 0 1280x800x24 > /dev/null 2>&1 &
+	local xvfb=$!
+	WINEPREFIX=/tmp/wine-check timeout 180 wineboot -i > /dev/null 2>&1
+	DISPLAY=:91 WINEPREFIX=/tmp/wine-check timeout 60 wine cmd /c "echo wine runs" | tr -d '\r' | grep -x "wine runs"
+	WINEPREFIX=/tmp/wine-check wineserver -k || true
+	kill $xvfb; rm -rf /tmp/wine-check
 	say "isomer's job tools install nothing (ISOMER_PLATFORMS=linux android web)"
 	rm -rf /tmp/isomer-check && git clone -q --depth 1 https://github.com/AttilaTheFun/isomer.git /tmp/isomer-check
 	(cd /tmp/isomer-check && ISOMER_PLATFORMS="linux android web" bash tools/ci/job_tools.sh)
