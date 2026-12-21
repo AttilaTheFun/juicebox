@@ -7,7 +7,9 @@
 #                                this was called from (the Linux side's directory as macOS sees it, under
 #                                /Volumes/SystemRoot), its output streamed here; exits with the command's status.
 #                                -e passes one more variable from here (CI, GITHUB_*, RUNNER_*, NIMBUS_GRANT,
-#                                NIMBUS_SERVERS and the proxy's always go).
+#                                NIMBUS_SERVERS and the proxy's always go). GitHub's step files (GITHUB_STEP_SUMMARY,
+#                                GITHUB_OUTPUT, GITHUB_ENV, GITHUB_PATH, GITHUB_STATE) are files the Mac can write, added
+#                                to the runner's when the command ends.
 #   juicebox-ci down             end the boot.
 #   juicebox-ci status           up or down, and the boot's age.
 # Paths: ROOT (Apple's root, default /root/macos2/root), DPREFIX (Darling's prefix, as boot.sh's), JUICEBOX (default the checkout this is in).
@@ -92,11 +94,22 @@ run() {
 	[ $# -gt 0 ] || die "run: no command"
 	[ -f "$Q/ready" ] || die "not up (juicebox-ci up)"
 	local id; id=$(date +%s%N)-$$
+	# GitHub's step files (a step's summary, outputs, environment, path and state)
+	local files=(GITHUB_STEP_SUMMARY GITHUB_OUTPUT GITHUB_ENV GITHUB_PATH GITHUB_STATE) f
+	for f in "${files[@]}"; do
+		[ -n "${!f:-}" ] && [ -f "${!f}" ] && : > "$Q/$id.$f" && chmod 666 "$Q/$id.$f"
+	done
 	{
 		echo "#!/bin/bash"
 		echo "export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 		for e in "${envs[@]}" $(compgen -e | grep -E '^(GITHUB_|RUNNER_)'); do
+			[[ " ${files[*]} " == *" $e "* ]] && continue
 			[ -n "${!e+x}" ] && printf 'export %s=%q\n' "$e" "${!e}"
+		done
+		# (the runner's step files, which the Mac can't write where the runner keeps them: one each in the queue,
+		# appended to the runner's after the command)
+		for e in "${files[@]}"; do
+			[ -n "${!e:-}" ] && [ -f "${!e}" ] && printf 'export %s=%q\n' "$e" "$QM/$id.$e"
 		done
 		printf 'cd %q || exit 125\n' "/Volumes/SystemRoot$PWD"
 		printf 'exec'; printf ' %q' "$@"; echo
@@ -112,6 +125,9 @@ run() {
 	done
 	sleep 0.5; kill $tailer 2>/dev/null; wait $tailer 2>/dev/null
 	local rc; rc=$(cat "$Q/$id.rc")
+	for f in "${files[@]}"; do
+		[ -s "$Q/$id.$f" ] && cat "$Q/$id.$f" >> "${!f}"
+	done
 	rm -f "$Q/$id".*
 	return "$rc"
 }

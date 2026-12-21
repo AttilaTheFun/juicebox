@@ -164,12 +164,12 @@ public struct Boot {
     /// Whether `pid` is this boot's launcher: `<launcher> shell true`, with DPREFIX the prefix in its environment.
     func isLauncher(_ pid: Int32) -> Bool {
         guard Self.arguments(of: pid) == [launcher, "shell", "true"],
-              let environ = FileManager.default.contents(atPath: "/proc/\(pid)/environ") else { return false }
+              let environ = Self.procFile("/proc/\(pid)/environ") else { return false }
         return environ.split(separator: 0).contains { String(decoding: $0, as: UTF8.self) == "DPREFIX=" + prefix }
     }
 
     static func arguments(of pid: Int32) -> [String] {
-        guard let data = FileManager.default.contents(atPath: "/proc/\(pid)/cmdline") else { return [] }
+        guard let data = Self.procFile("/proc/\(pid)/cmdline") else { return [] }
         return data.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
     }
 
@@ -336,16 +336,32 @@ public struct Boot {
     }
 
     /// Every process's pid and arguments (/proc).
+    /// A /proc file's bytes, read to its end with read(2). (Foundation's file reading sizes its buffer from stat, which
+    /// says 0 for /proc's files; a process ending while it reads trapped in Foundation's copy, "UnsafeMutablePointer
+    /// .initialize overlapping range", RootKitTests' runner on juicebox CI 50702630548.) nil if it can't be opened.
+    static func procFile(_ path: String) -> Data? {
+        let fd = open(path, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var data = Data(), buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let n = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+            if n > 0 { data.append(contentsOf: buffer[0..<n]); continue }
+            if n < 0 && errno == EINTR { continue }
+            return n == 0 ? data : (data.isEmpty ? nil : data)
+        }
+    }
+
     static func processes() -> [(Int32, [String])] {
         ((try? FileManager.default.contentsOfDirectory(atPath: "/proc")) ?? []).compactMap { name in
-            guard let pid = Int32(name), let data = FileManager.default.contents(atPath: "/proc/\(name)/cmdline") else { return nil }
+            guard let pid = Int32(name), let data = Self.procFile("/proc/\(name)/cmdline") else { return nil }
             return (pid, data.split(separator: 0).map { String(decoding: $0, as: UTF8.self) })
         }
     }
 
     /// A process's session id (/proc/<pid>/stat's sixth field, after the command's parenthesized name).
     static func session(of pid: Int32) -> Int32? {
-        guard let text = try? String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8),
+        guard let text = Self.procFile("/proc/\(pid)/stat").map({ String(decoding: $0, as: UTF8.self) }),
               let close = text.lastIndex(of: ")") else { return nil }
         let fields = text[text.index(after: close)...].split(separator: " ")
         return fields.count > 3 ? Int32(fields[3]) : nil  // state, ppid, pgrp, session
@@ -358,7 +374,7 @@ struct Network {
 
     static func current() -> Network? {
         // /proc/net/route: Iface, Destination, Gateway (hex, little-endian), Flags, ...
-        guard let routes = try? String(contentsOfFile: "/proc/net/route", encoding: .utf8) else { return nil }
+        guard let routes = Boot.procFile("/proc/net/route").map({ String(decoding: $0, as: UTF8.self) }) else { return nil }
         var interface: String?, router: String?
         for line in routes.split(separator: "\n").dropFirst() {
             let f = line.split(whereSeparator: { $0 == "\t" || $0 == " " })
