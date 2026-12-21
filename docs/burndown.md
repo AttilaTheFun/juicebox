@@ -6,7 +6,7 @@ Each item says how it was measured, where it stands and what comes next. It's up
 moving CI jobs over is in [ci-burn-down.md](ci-burn-down.md), and rules_applejuice's own list (builds against
 rules_apple on a Mac) is in that repository's `docs/burndown.md`.
 
-Last updated 2026-12-21 (S1 corrected after Counter loops on ci:10 and ci:11; S14; S15). The CI image at that point was `local/ci:10` (juicebox 6c7e204, with #161, #162 and #163).
+Last updated 2026-12-21 (S1 corrected after Counter loops on ci:10 and ci:11; S14; S15; P4). The CI image at that point was `local/ci:10` (juicebox 6c7e204, with #161, #162 and #163).
 
 ## Status at a glance
 
@@ -74,6 +74,7 @@ shireworks' proofs, which today take the VM lease's screenshot), and App Sandbox
 | P1 | **A clean Bazel build of Visor's iOS app** | 292 s, against 190–202 s on a Mac VM (1.45–1.54×). 1.66× the CPU, 2.25× of it in the system. Only 4.2 of 8 CPUs busy (2026-12-08, [build-time.md](build-time.md)) | Open: process start (P2) is most of it. The remote cache now reaches the Mac (S6), which matters more |
 | P2 | **Process start** | `posix_spawn` + wait 6.0–7.5 ms against 0.60 ms (10–12×); a Mach round trip to darlingserver 57 µs against 0.2 µs (2026-12-08, [process-start.md](process-start.md)) | Open. Answering on the caller's processor ([per-processor-server.md](per-processor-server.md)) is parked |
 | P3 | **Interpolating with the Mac's model** (#162) | Visor's icon rendered in 19 s against 17 s (one run each) | Watch |
+| P4 | **What a simulator proof spends the processor on**, and a trim of its services that didn't work | agent_ui's proof (ded6b54) on a fresh ci:11 lease, 2026-12-21: 468 s. CPU during it: the simulator's diagnosticd 409 s, mtlvk 398, darlingserver 234, BackgroundShortcutRunner 70, Screen Time's extraction 37, widgets, News and Health 8–17 each. The simulator's diagnosticd also spun with nothing streaming once (16 s of CPU in 30 s idle) and not in a later check. **Tried and dropped: taking services out of the runtime** (their LaunchDaemons plists). All 15 out (diagnosticd, Health ×3, Intelligence ×2, Spotlight knowledge ×2, siriactionsd, linkd, News, Weather, Tips, media analysis, Screen Time): SpringBoard restarted 9 times (2 without), the proof past 18 min. 12 out (without Screen Time, siriactionsd, linkd): SpringBoard fine, but the simulator's launchd spent 561 s of CPU respawning jobs (22 s without) and the proof passed 17 min. At idle after boot no set differs; the respawning comes as apps launch. The services aren't independent: don't retry without one full proof per service | Open: the simulator's diagnosticd spin first (sample its stacks when it spins: a read that returns at once, a kevent that never clears); mtlvk and darlingserver are the cost of drawing |
 
 Measured at parity (for comparison): building and testing Swift packages (build_tools, server_kit, shireworks_kit,
 whose installer tests with real ad-hoc-signed apps pass), agent_ui's tests and simulator pictures, `xcodebuild` for
