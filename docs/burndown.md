@@ -6,14 +6,14 @@ Each item says how it was measured, where it stands and what comes next. It's up
 moving CI jobs over is in [ci-burn-down.md](ci-burn-down.md), and rules_applejuice's own list (builds against
 rules_apple on a Mac) is in that repository's `docs/burndown.md`.
 
-Last updated 2026-12-21. The CI image at that point was `local/ci:10` (juicebox 6c7e204, with #161, #162 and #163).
+Last updated 2026-12-21 (S1 and S9 after the start-suspended fix; S10–S13 from Nimbus' tests). The CI image at that point was `local/ci:10` (juicebox 6c7e204, with #161, #162 and #163).
 
 ## Status at a glance
 
 | | open | worked around | closed (recently) |
 |---|---|---|---|
 | Rendering (GPU) | R1, R2, R3, R5, R6 | | blending into RGBA16Float from float outputs (#163); vertex interpolation's tile model (#162); the half → unorm8 store (metal2vulkan#4); rcp/rsqrt (#154); the distance filter's sum order (metal2vulkan#3) |
-| Simulator and system | S1, S2, S3, S7 | S4, S5, S6 | `nimbus.internal` in the Mac (#161); GitHub's step files from the Mac (#164, merging) |
+| Simulator and system | S1 (Visor's probe), S2, S3, S7, S10, S11, S12, S13 | S4, S5, S6 | XCUITest's launches and Swift Testing's exit tests: processes spawned to start suspended (S1's Counter test, S9; this change); `nimbus.internal` in the Mac (#161); GitHub's step files from the Mac (#164) |
 | By design (stays on a VM) | D1–D4 | | |
 | Performance | P1, P2, P3 | | boot (4–7 s, faster than a VM) |
 
@@ -36,7 +36,7 @@ operation is measured black-box and recorded in `tools/gpu-precision/FINDINGS.md
 
 | # | What | Measured | Status, next |
 |---|---|---|---|
-| S1 | **XCUITest can't read an app's elements** on the iOS 27.2 simulator: each "Requesting snapshot of accessibility hierarchy" fails, ending with `kAXErrorServerNotFound` | Visor's `//tests/ios_probe:visor_probe` (iPhone 17), exit 65 after 637 s; the app launches. juicebox's own `tools/uitest` (CounterUITests) did run in December ([ui-flake.md](ui-flake.md)) | Open. Next: run `tools/uitest` on ci:10 to tell a regression from a device or app difference; then the simulator's accessibility daemons (axremoted and others) and how XCTest reaches them. Visor's iPhone site shots stay on the macOS VM until it's fixed |
+| S1 | **XCUITest on the iOS 27.2 simulator.** (a) Visor's probe: the app launched, then every "Requesting snapshot of accessibility hierarchy" failed, ending with `kAXErrorServerNotFound`. (b) juicebox's own Counter UI test (`tools/uitest`), which passed on 2026-12-05, hung at "Launching app with identifier: dev.juicebox.CounterUITests.xctrunner" (`wait_for_debugger = 1`) | The cause of (b): CoreSimulator launches the runner and the app spawned to start suspended and lets them go with `task_resume`. Since #52, applehost stopped such a process itself, which left no task hold for `task_resume` to release (`KERN_FAILURE`), so the process stayed stopped. Now darlingserver stops it and releases it on `task_resume` or a SIGCONT, as XNU does (darlingserver#2, darling-xnu#2, this change). On a ci:10 lease with it, 2026-12-21: (b) TEST SUCCEEDED, 1 test in 14–16 s, reading elements, tapping and taking screenshots. It fails, losing testmanagerd at the first screenshot, when run before the simulator's screen has lit (S4) | (b) closed. (a) to re-run with this pin: Visor's `//tests/ios_probe:visor_probe` (iPhone 17), after S4's wait. Visor's iPhone site shots stay on the macOS VM until (a) passes |
 | S2 | **`xcrun simctl spawn` and `simctl getenv` crash** (SIGSEGV) | `simctl spawn <booted> /bin/echo hi`: EXC_BAD_ACCESS at address 0x24, in shared-cache code on a simctl worker thread. No crash report is written | Open. Symbolicate under lldb (it works in the Mac); a suspect is S3 |
 | S3 | **`posix_spawn: port action 2 not supported`** | Darling logs it at every boot and around many spawns | Open: what each caller loses isn't known yet |
 | S4 | **The simulator's screen stays black for ~90 s after `bootstatus`** | 2026-12-14 ([ci-burn-down.md](ci-burn-down.md)) | Worked around: wait for a lit screen. agent_ui's proof notes about 85 s for an iPad app to draw |
@@ -44,6 +44,11 @@ operation is measured black-box and recorded in `tools/gpu-precision/FINDINGS.md
 | S6 | **Name lookups inside the Mac** | The Mac reads its own `/etc/hosts` plus the container's (#158, loopback names since #161); everything else goes through the egress proxy | Worked around: Bazel's cache reaches `nimbus.internal` (0 "nodename" on ci:10) |
 | S7 | **Bazel cache uploads from the Mac time out now and then** | visor 50697686238: one 3-blob batch timed out after 60 s to `nimbus.internal/127.0.0.1:7490` through egress-forward; the build passed | Open, on Nimbus' side if it repeats: send the times |
 | S8 | Harmless warnings | `malloc: xzm: failed to initialize deferred reclamation buffer`, `fsctl: unsupported request 0xC004682F` (xcodebuild), `sys_proc_info(): Unsupported pidinfo flavor: 9` | No effect seen; listed so they aren't mistaken for causes |
+| S9 | **Swift Testing's exit tests hung** (`#expect(processExitsWith:)`) | Swift Testing spawns each child to start suspended and resumes it with `kill(pid, SIGCONT)` as soon as `posix_spawn` returns, which on XNU releases the suspension. Here the SIGCONT came before the child was stopped, and was lost; the children stayed in state T. With the fix (S1): a 3-test package passes in 3 s, against a hang to the 900 s limit before (2026-12-21) | Closed by this change |
+| S10 | **`clonefile` answers ENOTSUP** | Nimbus' tests (nimbus#594; they now run on the macOS VM) | Open. Next: a copy fallback in the emulation (what a Mac's APFS clone gives a caller is a copy that shares blocks) |
+| S11 | **TCP half-close**: after `shutdown(SHUT_WR)` the peer gets ECONNRESET (54) or a stall, not end of file | Nimbus: `swift test --filter 'aConversationGoesBothWaysUntilTheClientEndsIt\|aClientThatEndsItsInputStillGetsTheWholeAnswer\|whatTheGuestSendsBeforeItClosesArrivesWhole'` | Open. Next: a probe of `shutdown` against a Linux peer, then the emulation's socket path |
+| S12 | **`chmod 000` doesn't stop reads** | Nimbus' tests: a file with mode 000 is still readable by its owner | Open. Likely root mode (the Mac's processes run as Linux root, which permissions don't stop): to confirm |
+| S13 | **`getrusage`'s peak memory (`ru_maxrss`) is 0** | Nimbus' `theProcessSaysItsOpenFilesAndMemory` | Open. Next: fill it from Linux's `getrusage` (kilobytes there, bytes on a Mac) |
 
 ## By design: what stays on a macOS VM
 
