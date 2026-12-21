@@ -779,14 +779,76 @@ static void client_memory_words(uint32_t connection, uint32_t reply_port, char* 
 // again, and getaddrinfo never answered. Here there is one answer: a path over the interface Linux's default route
 // names (loopback for a loopback address), satisfied for IPv4, with no policies, agents or flows of the kernel's.
 // A TLV is a byte of type and four of length, then the value.
-static struct { int used; int fd; uint8_t id[16]; uint16_t length; uint8_t parameters[1024]; } necp_clients[64];
+//
+// The kernel keeps a process's clients for as long as it wants them: until it removes one (action 2) or closes the
+// descriptor they were added on. Network.framework adds a client for every connection it makes and keeps one NECP
+// descriptor for the whole process. Here they were 64 at most, never let go on a close: a process that made more
+// connections over its life (a server, a test of one: Nimbus') found the table full, its adds answered ENOMEM, and
+// from then on Network.framework failed its connections, a Unix socket's too, with "Network is down" (ENETDOWN),
+// at their start or soon after .ready. So: a table as big as a process needs, each client in the slot its number
+// names (the number is in its ID), let go on a remove or when its descriptor closes, under a lock.
+#define NECP_CLIENTS 8192 // (a power of two; untouched slots cost no memory)
+static struct necp_client { uint32_t number; int fd; uint8_t id[16]; uint16_t length; uint8_t parameters[1024]; } necp_clients[NECP_CLIENTS];
 static uint32_t necp_made;
+static int necp_lock;
+static int necp_fds[32]; // the descriptors necp_open made here (0: none), so that a close can let their clients go
+static int necp_fd_count;
+
+static void necp_take(void)
+{
+	while (__sync_lock_test_and_set(&necp_lock, 1))
+		linux_syscall(0, 0, 0, 0, 0, 0, 124 /* sched_yield */);
+}
+
+static void necp_give(void)
+{
+	__sync_lock_release(&necp_lock);
+}
+
+// The slot of the client an ID names, or -1 (under the lock): its own slot first, then the others (a client still
+// there when its slot's number came round again took the next free one).
+static int necp_find(const uint8_t* id)
+{
+	uint32_t number;
+	memcpy(&number, id + 12, 4);
+	if (!number)
+		return -1;
+	for (uint32_t i = 0; i < NECP_CLIENTS; i++)
+	{
+		struct necp_client* c = &necp_clients[(number + i) & (NECP_CLIENTS - 1)];
+		if (c->number == number && memcmp(c->id, id, 16) == 0)
+			return (int) ((number + i) & (NECP_CLIENTS - 1));
+	}
+	return -1;
+}
+
+// A descriptor closes (close, close_nocancel): if necp_open made it, its clients go, as the kernel's do.
+static void necp_closed(int fd)
+{
+	necp_take();
+	for (int i = 0; i < necp_fd_count; i++)
+		if (necp_fds[i] == fd)
+		{
+			necp_fds[i] = necp_fds[--necp_fd_count];
+			for (int k = 0; k < NECP_CLIENTS; k++)
+				if (necp_clients[k].number && necp_clients[k].fd == fd)
+					necp_clients[k].number = 0;
+			break;
+		}
+	necp_give();
+}
 
 static long necp_open_here(void)
 {
 	// (a descriptor of its own, which a kqueue can watch and which never becomes readable: nothing here changes)
 	long fd = linux_syscall(0, 02000000 /* close on exec */, 0, 0, 0, 0, 19 /* eventfd2 */);
-	return fd < 0 ? -24 /* EMFILE */ : fd;
+	if (fd < 0)
+		return -24; // EMFILE
+	necp_take();
+	if (necp_fd_count < (int) (sizeof(necp_fds) / sizeof(necp_fds[0])))
+		necp_fds[necp_fd_count++] = (int) fd;
+	necp_give();
+	return fd;
 }
 
 static int necp_interface(uint32_t* index, char name[16], uint32_t* address, uint32_t* netmask, uint32_t* broadcast, uint32_t* mtu, bool loopback)
@@ -849,27 +911,39 @@ static size_t necp_tlv(uint8_t* to, size_t at, size_t room, uint8_t type, const 
 	return at + 5 + length;
 }
 
+static long necp_client_action_locked(int fd, uint32_t action, uint8_t* id, size_t id_length, uint8_t* buffer, size_t size);
+
 static long necp_client_action_here(int fd, uint32_t action, uint8_t* id, size_t id_length, uint8_t* buffer, size_t size)
 {
 	if (verbose)
 		LOG("applehost[%d]: necp_client_action %u on %d (id of %zu bytes, buffer of %zu)\n", trace_pid, action, fd, id_length, size);
+	necp_take();
+	long ret = necp_client_action_locked(fd, action, id, id_length, buffer, size);
+	necp_give();
+	return ret;
+}
+
+static long necp_client_action_locked(int fd, uint32_t action, uint8_t* id, size_t id_length, uint8_t* buffer, size_t size)
+{
 	int slot = -1;
-	if (id && id_length == 16 && action != 1)
-		for (int i = 0; i < 64; i++)
-			if (necp_clients[i].used && memcmp(necp_clients[i].id, id, 16) == 0)
-				slot = i;
+	// (the actions that name a client: remove, copy its parameters or result, add or remove a flow)
+	if (id && id_length == 16 && (action == 2 || action == 3 || action == 4 || action == 17 || action == 18))
+		slot = necp_find(id);
 	switch (action)
 	{
 	case 1: // add: the parameters in, the client's ID out
 	{
 		if (!id || id_length != 16 || size > sizeof(necp_clients[0].parameters))
 			return -22; // EINVAL
-		for (int i = 0; i < 64 && slot < 0; i++)
-			if (!__sync_lock_test_and_set(&necp_clients[i].used, 1))
-				slot = i;
+		uint32_t n = ++necp_made;
+		if (!n)
+			n = ++necp_made; // (0 marks a free slot)
+		for (uint32_t i = 0; i < NECP_CLIENTS && slot < 0; i++)
+			if (!necp_clients[(n + i) & (NECP_CLIENTS - 1)].number)
+				slot = (int) ((n + i) & (NECP_CLIENTS - 1));
 		if (slot < 0)
-			return -12; // ENOMEM
-		uint32_t n = __sync_add_and_fetch(&necp_made, 1);
+			return -12; // ENOMEM: 8192 clients at once
+		necp_clients[slot].number = n;
 		memset(necp_clients[slot].id, 0, 16);
 		memcpy(necp_clients[slot].id, "AGSM", 4);
 		necp_clients[slot].id[6] = 0x40, necp_clients[slot].id[8] = 0x80; // (a UUID of version 4, as far as its bits say)
@@ -886,7 +960,7 @@ static long necp_client_action_here(int fd, uint32_t action, uint8_t* id, size_t
 	case 2: // remove
 		if (slot < 0)
 			return -2; // ENOENT
-		necp_clients[slot].used = 0;
+		necp_clients[slot].number = 0;
 		return 0;
 	case 3: // copy the parameters
 		if (slot < 0)
@@ -900,7 +974,7 @@ static long necp_client_action_here(int fd, uint32_t action, uint8_t* id, size_t
 		if (slot < 0 || !buffer)
 			return -2;
 		// where to: the remote address among the parameters, if there is one (type 13, a prefix's byte then a sockaddr)
-		bool loopback = false, six = false;
+		bool loopback = false, six = false, unix_socket = false;
 		const uint8_t* p = necp_clients[slot].parameters;
 		for (size_t at = 0; at + 5 <= necp_clients[slot].length;)
 		{
@@ -913,6 +987,8 @@ static long necp_client_action_here(int fd, uint32_t action, uint8_t* id, size_t
 				const uint8_t* sa = p + at + 5 + 1;
 				if (sa[1] == 2 /* AF_INET */ && sa[4] == 127)
 					loopback = true;
+				if (sa[1] == 1 /* AF_UNIX */)
+					unix_socket = true;
 				if (sa[1] == 30 /* AF_INET6 */ && length >= 1 + 24)
 				{
 					static const uint8_t one[16] = { [15] = 1 };
@@ -924,13 +1000,15 @@ static long necp_client_action_here(int fd, uint32_t action, uint8_t* id, size_t
 		}
 		uint32_t index = 0, address, netmask, broadcast, mtu;
 		char name[16];
-		bool there = necp_interface(&index, name, &address, &netmask, &broadcast, &mtu, loopback) == 0;
-		bool satisfied = there && (loopback || !six); // (no IPv6 route out of a container here)
+		bool there = necp_interface(&index, name, &address, &netmask, &broadcast, &mtu, loopback || unix_socket) == 0;
+		// (a Unix socket's path is always there: it goes through no interface; a TCP or UDP one is there when the
+		// default route's interface is, and not over IPv6, which has no route out of a container here)
+		bool satisfied = unix_socket || (there && (loopback || !six));
 		size_t at = 0;
 		at = necp_tlv(buffer, at, size, 1 /* the client's ID */, necp_clients[slot].id, 16);
 		uint32_t policy = 1; // pass
 		at = necp_tlv(buffer, at, size, 2 /* the policy's result */, &policy, 4);
-		uint32_t flags = (satisfied ? 0x20 : 0) | 0x04 /* has IPv4 */ | (loopback ? 0x01 | 0x08 : 0);
+		uint32_t flags = (satisfied ? 0x20 : 0) | 0x04 /* has IPv4 */ | (loopback || unix_socket ? 0x01 | 0x08 : 0);
 		at = necp_tlv(buffer, at, size, 7 /* flags */, &flags, 4);
 		if (satisfied)
 		{
@@ -975,7 +1053,7 @@ static long necp_client_action_here(int fd, uint32_t action, uint8_t* id, size_t
 			memcpy(buffer + 16, necp_clients[slot].id, 16);
 		else
 		{
-			uint32_t n = __sync_add_and_fetch(&necp_made, 1);
+			uint32_t n = ++necp_made;
 			memcpy(buffer + 16, necp_clients[slot].id, 12);
 			buffer[16] = 'F';
 			memcpy(buffer + 28, &n, 4);
@@ -3274,6 +3352,12 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		ret = bsd(nr, args);
 		if (ret == -28 /* ENOSPC */ && args[1] && strncmp((const char*) args[1], "com.apple.cs.", 13) == 0)
 			ret = 0;
+		break;
+	case 6: // close
+	case 399: // close_nocancel
+		if (necp_fd_count) // (a NECP descriptor's clients go with it)
+			necp_closed((int) args[0]);
+		ret = bsd(nr, args);
 		break;
 	case 501: // necp_open
 		ret = necp_open_here();
