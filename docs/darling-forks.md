@@ -34,6 +34,22 @@ build them.
 3. Put `juicebox-pins`' new commit in `build-darling.sh` (`DARLING_PIN`) in a juicebox pull request, tested as before
    (`tools/harness/setup.sh` then `regression.sh`).
 
+### Rebuilding it on a lease (a CI image's container)
+
+To try a change on a `local/ci` lease before it's pinned, rebuild in the image's tree as its recipe builds it. The
+image's build differs from a plain `install.sh` in three ways, and missing any of them looks like a bug in the change:
+
+- **The recipe's environment**: `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$HOME/.cargo/bin
+  CC=/usr/bin/clang CXX=/usr/bin/clang++` (Ubuntu's clang, not another on the PATH). An `install.sh` from scratch
+  takes 6–10 minutes; after that, `ninja -j 8 && ninja install` in the build directory takes seconds for one file.
+- **mldr on noble's glibc, again after every `ninja install`**, which puts back the one linked against the
+  container's: `patchelf --set-interpreter /opt/darling-glibc/ld-linux-aarch64.so.1 --set-rpath /opt/darling-glibc
+  /usr/local/libexec/darling/usr/libexec/darling/mldr` (`tools/image/build-ci.sh`). Without it the Mac boots into
+  crash loops (opendirectoryd, fseventsd, WindowServer) and `sudo` doesn't know `tester`.
+- **applehost, again after any change to libsystem_kernel's emulation or darlingserver's calls**: it links the
+  emulation's objects into itself (`build-applehost.sh <darling tree>`), so a rebuilt `libsystem_kernel.dylib`
+  alone changes nothing for Apple's programs.
+
 metal2vulkan the same way: a commit on a branch of AttilaTheFun/metal2vulkan (the bot cannot push its `master`), then its commit in `mtlvk/Cargo.toml`
 (both crates' `rev`, and `cargo update -p metal2vulkan -p metal2vulkan-runtime` for `Cargo.lock`) in a juicebox pull
 request. mtlvk itself is juicebox's code now: change it here.
