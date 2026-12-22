@@ -27,6 +27,12 @@
 #                               recognition locks com.apple.linguisticdata there; an IPSW has none) from a tar at <url>
 #                               (Nimbus' store, storage.get): on an xcode_27_2 VM, `sudo tar -cf ~/assetsv2.tar` of
 #                               AssetsV2's entries but the two SIP keeps (DuetExpertCenterAsset, UAF_FM_Overrides)
+#   build-ci.sh apksim          apksim (github.com/aglose/apksim, Apache-2.0: Android APKs headless in one JVM; isomer's
+#                               Storybook jobs) built from source at APKSIM_COMMIT into /opt/apksim: their own build
+#                               (gradle deps, scripts/build.sh) and their docker/Dockerfile through their
+#                               scripts/docker-build.sh, with buildah behind a `docker` shim, TRAIN=0; /opt/apksim/apksim
+#                               is a wrapper that sets apksim's own JRE (Temurin 24, /opt/apksim/jre), APKSIM_HOME and
+#                               EGL_PLATFORM=surfaceless for apksim alone (Xvfb tests use EGL too)
 #   build-ci.sh record <nimbus-base digest> [<tag>]   /root/README.txt and /etc/ci-image: what this image is made of;
 #                               its first line names the image (the tag it will be saved as, e.g. local/ci:10) and
 #                               juicebox's commit, so a job's log can say which image ran it
@@ -204,6 +210,78 @@ assets() {
 	du -sh "$root/System/Library/AssetsV2"
 }
 
+# apksim, pinned: their commit (tag v0.101.0), and the build's tools by SHA-256 (Gradle as their linux-build action
+# uses, Temurin 17 for Gradle and 24 for the runtime; Temurin 24's JRE is apksim's own Java at /opt/apksim/jre)
+APKSIM_COMMIT=ecef6887e70aec5956236e31c6fa78b61a5208f5
+APKSIM_VERSION=0.101.0
+APKSIM_GRADLE=(https://services.gradle.org/distributions/gradle-8.14.2-bin.zip 7197a12f450794931532469d4ff21a59ea2c1cd59a3ec3f89c035c3c420a6999)
+APKSIM_JDK17=(https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1%2B2/OpenJDK17U-jdk_aarch64_linux_hotspot_17.0.21.1_2.tar.gz 1d808f4b558e9de63d8ba3ead21ffc8b9de204894eff3c19d52c1480aa17cc58)
+APKSIM_JDK24=(https://github.com/adoptium/temurin24-binaries/releases/download/jdk-24.0.2%2B12/OpenJDK24U-jdk_aarch64_linux_hotspot_24.0.2_12.tar.gz 6f8725d186d05c627176db9c46c732a6ef3ba41d9e9b3775c4727fc8ac642bb2)
+APKSIM_JRE24=(https://github.com/adoptium/temurin24-binaries/releases/download/jdk-24.0.2%2B12/OpenJDK24U-jre_aarch64_linux_hotspot_24.0.2_12.tar.gz 6b06ed1d91930ef86afc7d2159948aa9b3054b154cd8afda35d1fddd158fc11d)
+
+apksim() {
+	local B=/var/tmp/apksim-build
+	fetch() { curl -fsSL -o "$3" "$1" && echo "$2  $3" | sha256sum -c - > /dev/null; }
+	unpack() { mkdir -p "$2" && tar -xzf "$1" -C "$2" --strip-components=1; }
+	rm -rf "$B" && mkdir -p "$B/tools"
+	say "apksim's build tools: Gradle 8.14.2, Temurin 17 and 24 (SHA-256 checked)"
+	fetch "${APKSIM_GRADLE[@]}" "$B/gradle.zip" && (cd "$B/tools" && unzip -q ../gradle.zip)
+	fetch "${APKSIM_JDK17[@]}" "$B/jdk17.tgz" && unpack "$B/jdk17.tgz" "$B/tools/jdk17"
+	fetch "${APKSIM_JDK24[@]}" "$B/jdk24.tgz" && unpack "$B/jdk24.tgz" "$B/tools/jdk24"
+	fetch "${APKSIM_JRE24[@]}" "$B/jre24.tgz"
+	say "apksim at $APKSIM_COMMIT (v$APKSIM_VERSION)"
+	git init -q "$B/src" && git -C "$B/src" fetch -q --depth 1 https://github.com/aglose/apksim.git "$APKSIM_COMMIT"
+	git -C "$B/src" checkout -q FETCH_HEAD
+	cd "$B/src"
+	# (their linux-build action: the runtime's libraries with JDK 17's Gradle, the .aar's classes unpacked; the runtime
+	# compiled with JDK 24)
+	JAVA_HOME="$B/tools/jdk17" PATH="$B/tools/jdk17/bin:$B/tools/gradle-8.14.2/bin:$PATH" gradle -q deps --console=plain
+	for a in work/lib/*.aar; do unzip -p "$a" classes.jar > "${a%.aar}.jar"; done
+	JAVA_HOME="$B/tools/jdk24" PATH="$B/tools/jdk24/bin:$PATH" scripts/build.sh
+	# (no test app on arm64: Google's aapt2 is x86_64 only; with TRAIN=0 the image's train.apk is never read, but
+	# docker-build.sh copies it into the context and the Dockerfile binds it)
+	mkdir -p testapks/composeapp/app/build/outputs/apk/debug && : > testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk
+	say "their docker/Dockerfile through their scripts/docker-build.sh, with buildah"
+	# (a `docker` for docker-build.sh: `buildx version` answers, `buildx build` is buildah's bud without --load and
+	# --allow, which only docker has)
+	mkdir -p "$B/shim" && cat > "$B/shim/docker" <<'SHIM'
+#!/bin/bash
+[ "$1 $2" = "buildx version" ] && exit 0
+[ "$1 $2" = "buildx inspect" ] && exit 1
+[ "$1 $2" = "buildx build" ] || { echo "docker shim: $*: not supported" >&2; exit 1; }
+shift 2; args=()
+while [ $# -gt 0 ]; do case "$1" in --load) ;; --allow) shift ;; *) args+=("$1") ;; esac; shift; done
+exec buildah bud --layers --isolation chroot --storage-driver vfs "${args[@]}"
+SHIM
+	chmod +x "$B/shim/docker"
+	PATH="$B/shim:$PATH" scripts/docker-build.sh localhost/apksim-ci --platform linux/arm64 --network host \
+		--build-arg TRAIN=0 --build-arg VERSION="$APKSIM_VERSION" --build-arg ENABLE_X264=0
+	say "/opt/apksim from the image; its own JRE; the wrapper; the runtime's libraries"
+	local ctr mnt
+	ctr=$(buildah --storage-driver vfs from localhost/apksim-ci) && mnt=$(buildah --storage-driver vfs mount "$ctr")
+	rm -rf /opt/apksim && cp -a "$mnt/opt/apksim" /opt/apksim
+	buildah --storage-driver vfs umount "$ctr" > /dev/null && buildah --storage-driver vfs rm "$ctr" > /dev/null
+	buildah --storage-driver vfs rmi -a -f > /dev/null 2>&1 || true
+	unpack "$B/jre24.tgz" /opt/apksim/jre
+	mv /opt/apksim/apksim /opt/apksim/apksim-launcher
+	cat > /opt/apksim/apksim <<'WRAP'
+#!/bin/bash
+# apksim with its own JRE and state folder, and Mesa's EGL on its surfaceless platform for it alone (juicebox's
+# build-ci.sh apksim; their launcher is apksim-launcher beside this)
+export APKSIM_JAVA=/opt/apksim/jre/bin/java APKSIM_HOME=/opt/apksim/work EGL_PLATFORM=surfaceless
+exec /opt/apksim/apksim-launcher "$@"
+WRAP
+	chmod 755 /opt/apksim/apksim
+	# (any CI user writes apksim's state: its startup and class caches)
+	chmod -R a+rwX /opt/apksim/work
+	export DEBIAN_FRONTEND=noninteractive
+	apt-get install -y -q --no-install-recommends libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libopenh264-7 libvpx9 libopus0
+	printf 'apksim %s (github.com/aglose/apksim %s, Apache-2.0; LICENSE, NOTICE, THIRD-PARTY-NOTICES.md in /opt/apksim), built from source; FFmpeg 7.1.5 by SHA-256, LGPL-2.1+ (no --enable-gpl or --enable-nonfree; ENABLE_X264=0); Temurin 24.0.2 JRE\n' \
+		"$APKSIM_VERSION" "$APKSIM_COMMIT" > /etc/ci-image-apksim
+	cd / && rm -rf "$B" /root/.gradle /var/lib/containers/storage
+	/opt/apksim/apksim --version
+}
+
 record() {
 	local base=${1:?record <nimbus-base digest> [<tag>]} tag=${2:-local/ci (tag not given to record)}
 	local jb; jb=$(git -C /root/juicebox rev-parse HEAD)
@@ -212,6 +290,8 @@ record() {
 	printf 'disk %s\n' "$(df -BG --output=size / | tail -1 | tr -d ' ')" >> /etc/ci-image
 	# (the MobileAssets' tar, when the assets stage ran)
 	[ -f /etc/ci-image-assets ] && printf 'assetsv2 %s\n' "$(cat /etc/ci-image-assets)" >> /etc/ci-image
+	# (apksim, when its stage ran: what it is, its licences)
+	[ -f /etc/ci-image-apksim ] && cat /etc/ci-image-apksim >> /etc/ci-image
 	cat > /root/README.txt <<TXT
 Nimbus' CI image (local/ci): nimbus-base ($base, public: Nimbus' tools/images/nimbus-base) with isomer's packages, gh,
 buildah and Rust, and
@@ -223,6 +303,7 @@ outside Nimbus' store).
   macOS and iOS steps:  juicebox-ci up; juicebox-ci run -- <command>    (tools/ci/juicebox-ci; README.md)
   Android:              Waydroid: android-start 1080x2400 420 (nimbus-base's), with the size's virtualization
   /root/juicebox        the checkout;  /root/macos2/root  Apple's root;  /root/.macos-prefix  its writable layer
+  Android APKs headless: /opt/apksim/apksim (apksim, Apache-2.0, built from source; /opt/apksim/THIRD-PARTY-NOTICES.md)
 TXT
 	cat /etc/ci-image
 }
@@ -273,6 +354,8 @@ check() {
 	DISPLAY=:91 WINEPREFIX=/tmp/wine-check timeout 60 wine cmd /c "echo wine runs" | tr -d '\r' | grep -x "wine runs"
 	WINEPREFIX=/tmp/wine-check wineserver -k || true
 	kill $xvfb; rm -rf /tmp/wine-check
+	say "apksim: its version, as a CI job runs it (no environment of its own)"
+	env -i PATH=/usr/bin:/bin HOME=/tmp /opt/apksim/apksim --version | grep -x "apksim $APKSIM_VERSION"
 	say "isomer's job tools install nothing (ISOMER_PLATFORMS=linux android web)"
 	rm -rf /tmp/isomer-check && git clone -q --depth 1 https://github.com/AttilaTheFun/isomer.git /tmp/isomer-check
 	(cd /tmp/isomer-check && ISOMER_PLATFORMS="linux android web" bash tools/ci/job_tools.sh)
