@@ -281,9 +281,16 @@ WRAP
 	chmod 755 /opt/apksim/apksim
 	# (any CI user writes apksim's state: its startup and class caches)
 	chmod -R a+rwX /opt/apksim/work
+	# (the runtime's libraries, as their image's final stage installs them, by this Ubuntu's names: 26.04 has OpenH264 8,
+	# which apksim opens, and libvpx 12, which it doesn't yet (it knows 7 to 9): apksim serve's VP9 stream isn't
+	# there, its H.264 stream and everything else is)
 	export DEBIAN_FRONTEND=noninteractive
-	apt-get install -y -q --no-install-recommends libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libopenh264-7 libvpx9 libopus0
-	printf 'apksim %s (github.com/aglose/apksim %s, Apache-2.0; LICENSE, NOTICE, THIRD-PARTY-NOTICES.md in /opt/apksim), built from source; FFmpeg 7.1.5 by SHA-256, LGPL-2.1+ (no --enable-gpl or --enable-nonfree; ENABLE_X264=0); Temurin 24.0.2 JRE\n' \
+	apt-get update -q
+	local h264=libopenh264-7 vpx=libvpx9
+	apt-cache show libopenh264-7 > /dev/null 2>&1 || h264=libopenh264-8
+	apt-cache show libvpx9 > /dev/null 2>&1 || vpx=libvpx12
+	apt-get install -y -q --no-install-recommends libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri "$h264" "$vpx" libopus0
+	printf 'apksim %s (github.com/aglose/apksim %s, Apache-2.0; LICENSE, NOTICE, THIRD-PARTY-NOTICES.md in /opt/apksim), built from source; FFmpeg 7.1.5 by SHA-256, LGPL-2.1+ (no --enable-gpl or --enable-nonfree; ENABLE_X264=0); Temurin 24.0.2 JRE; no VP9 stream (libvpx 12)\n' \
 		"$APKSIM_VERSION" "$APKSIM_COMMIT" > /etc/ci-image-apksim
 	cd / && rm -rf "$B" /root/.gradle /var/lib/containers/storage
 	/opt/apksim/apksim --version
