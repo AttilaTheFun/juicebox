@@ -353,6 +353,8 @@ clean() {
 	[ ! -d /root/.cache ] || find /root/.cache -mindepth 1 -maxdepth 1 ! -name metal2vulkan-rt ! -name 'mesa_shader_cache*' -exec rm -rf {} +
 	rm -f "$T/.netrc" "$T/.bazelrc" /root/.bash_history "$T/.bash_history" "$T/.zsh_history"
 	rm -rf /root/.ssh /root/.git-credentials /root/.config/gh
+	# (Gradle's daemon registry: check's run of isomer's job tools makes one in /root/.gradle; ci:12 had it)
+	rm -rf /root/.gradle
 	apt-get clean
 	df -h / | tail -1
 }
