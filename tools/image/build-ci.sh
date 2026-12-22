@@ -33,6 +33,8 @@
 #                               scripts/docker-build.sh, with buildah behind a `docker` shim, TRAIN=0; /opt/apksim/apksim
 #                               is a wrapper that sets apksim's own JRE (Temurin 24, /opt/apksim/jre), APKSIM_HOME and
 #                               EGL_PLATFORM=surfaceless for apksim alone (Xvfb tests use EGL too)
+#   build-ci.sh node            Node 22 (nodejs.org's linux-arm64 build, by SHA-256) at /opt/node-22, node, npm and npx
+#                               on PATH: visor's web checks run on it, with nimbus-base's Chrome for Testing ($CHROME)
 #   build-ci.sh record <nimbus-base digest> [<tag>]   /root/README.txt and /etc/ci-image: what this image is made of;
 #                               its first line names the image (the tag it will be saved as, e.g. local/ci:10) and
 #                               juicebox's commit, so a job's log can say which image ran it
@@ -299,6 +301,19 @@ WRAP
 	/opt/apksim/apksim --version
 }
 
+# Node, pinned (nodejs.org's SHASUMS256.txt): for visor's web checks, which spawn the image's Chrome ($CHROME) themselves
+NODE=(https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-arm64.tar.xz 2c80687029b236cb3db838be270e061391b6cee0bf32ac9aa303a3f15c405152)
+
+node() {
+	say "Node 22 at /opt/node-22 (SHA-256 checked)"
+	local t=/var/tmp/node.tar.xz
+	curl -fsSL -o "$t" "${NODE[0]}" && echo "${NODE[1]}  $t" | sha256sum -c - > /dev/null
+	rm -rf /opt/node-22 && mkdir -p /opt/node-22 && tar -xJf "$t" -C /opt/node-22 --strip-components=1 && rm -f "$t"
+	for b in node npm npx; do ln -sf /opt/node-22/bin/$b /usr/local/bin/$b; done
+	printf 'node %s (nodejs.org linux-arm64, SHA-256 %s)\n' "$(/opt/node-22/bin/node --version)" "${NODE[1]}" > /etc/ci-image-node
+	/usr/local/bin/node --version
+}
+
 record() {
 	local base=${1:?record <nimbus-base digest> [<tag>]} tag=${2:-local/ci (tag not given to record)}
 	local jb; jb=$(git -C /root/juicebox rev-parse HEAD)
@@ -309,6 +324,7 @@ record() {
 	[ -f /etc/ci-image-assets ] && printf 'assetsv2 %s\n' "$(cat /etc/ci-image-assets)" >> /etc/ci-image
 	# (apksim, when its stage ran: what it is, its licences)
 	[ -f /etc/ci-image-apksim ] && cat /etc/ci-image-apksim >> /etc/ci-image
+	[ -f /etc/ci-image-node ] && cat /etc/ci-image-node >> /etc/ci-image
 	cat > /root/README.txt <<TXT
 Nimbus' CI image (local/ci): nimbus-base ($base, public: Nimbus' tools/images/nimbus-base) with isomer's packages, gh,
 buildah and Rust, and
@@ -373,6 +389,9 @@ check() {
 	kill $xvfb; rm -rf /tmp/wine-check
 	say "apksim: its version, as a CI job runs it (no environment of its own)"
 	env -i PATH=/usr/bin:/bin HOME=/tmp /opt/apksim/apksim --version | grep -x "apksim $APKSIM_VERSION"
+	say "Node 22 on PATH, and nimbus-base's Chrome as \$CHROME (visor's web checks)"
+	env -i PATH=/usr/local/bin:/usr/bin:/bin node --version | grep -E '^v22\.'
+	[ -x "${CHROME:-/opt/chrome/chrome}" ] && "${CHROME:-/opt/chrome/chrome}" --version
 	say "isomer's job tools install nothing (ISOMER_PLATFORMS=linux android web)"
 	rm -rf /tmp/isomer-check && git clone -q --depth 1 https://github.com/AttilaTheFun/isomer.git /tmp/isomer-check
 	(cd /tmp/isomer-check && ISOMER_PLATFORMS="linux android web" bash tools/ci/job_tools.sh)
