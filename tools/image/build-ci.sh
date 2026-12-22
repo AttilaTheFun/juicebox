@@ -242,6 +242,9 @@ apksim() {
 	# docker-build.sh copies it into the context and the Dockerfile binds it)
 	mkdir -p testapks/composeapp/app/build/outputs/apk/debug && : > testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk
 	say "their docker/Dockerfile through their scripts/docker-build.sh, with buildah"
+	# (buildah makes its build containers through netavark even with --network host; nimbus-base's buildah has none)
+	command -v netavark > /dev/null || [ -x /usr/lib/podman/netavark ] || \
+		DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends netavark
 	# (a `docker` for docker-build.sh: `buildx version` answers, `buildx build` is buildah's bud without --load and
 	# --allow, which only docker has)
 	mkdir -p "$B/shim" && cat > "$B/shim/docker" <<'SHIM'
