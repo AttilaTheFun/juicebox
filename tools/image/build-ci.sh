@@ -235,6 +235,8 @@ apksim() {
 	cd "$B/src"
 	# (their linux-build action: the runtime's libraries with JDK 17's Gradle, the .aar's classes unpacked; the runtime
 	# compiled with JDK 24)
+	# (Gradle's own files under the build folder, which goes at the end: none left in /root/.gradle)
+	export GRADLE_USER_HOME="$B/gradle-home"
 	JAVA_HOME="$B/tools/jdk17" PATH="$B/tools/jdk17/bin:$B/tools/gradle-8.14.2/bin:$PATH" gradle -q deps --console=plain
 	for a in work/lib/*.aar; do unzip -p "$a" classes.jar > "${a%.aar}.jar"; done
 	JAVA_HOME="$B/tools/jdk24" PATH="$B/tools/jdk24/bin:$PATH" scripts/build.sh
@@ -293,6 +295,7 @@ WRAP
 	printf 'apksim %s (github.com/aglose/apksim %s, Apache-2.0; LICENSE, NOTICE, THIRD-PARTY-NOTICES.md in /opt/apksim), built from source; FFmpeg 7.1.5 by SHA-256, LGPL-2.1+ (no --enable-gpl or --enable-nonfree; ENABLE_X264=0); Temurin 24.0.2 JRE; no VP9 stream (libvpx 12)\n' \
 		"$APKSIM_VERSION" "$APKSIM_COMMIT" > /etc/ci-image-apksim
 	cd / && rm -rf "$B" /root/.gradle /var/lib/containers/storage
+	unset GRADLE_USER_HOME
 	/opt/apksim/apksim --version
 }
 
