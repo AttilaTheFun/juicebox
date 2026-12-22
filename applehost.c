@@ -693,9 +693,8 @@ static long client_memory(uint32_t connection, uint32_t reply_port, uint32_t mem
 }
 
 // A surface's Mach port (IOSurfaceCreateMachPort; iokitd/AppleServices.mm, selector 35): iokitd answers a
-// word that names the surface ('APOR', the ID below), and the port is made here: a fileport of what iokitd gives for
-// it (one end of a socket pair that names the surface, whose last copy closing tells iokitd the port has no senders
-// left), which goes to another program in a message as any port does.
+// word that names the surface ('APOR', the ID below), and the port is made here: a fileport of the small file of
+// iokitd's that names the surface, which goes to another program in a message as any port does.
 static uint32_t surface_port(uint32_t connection, uint32_t reply_port, uint32_t surface)
 {
 	uint32_t ask[20] = { 0x1513, 36, connection, reply_port, 0, 3100, 0, 1, surface * 4 + 3 };
@@ -716,13 +715,6 @@ static uint32_t surface_of_port(uint32_t port)
 	uint64_t words[2] = { 0, 0 };
 	long read_args[9] = { fd, (long) words, sizeof(words), 0 };
 	long got = bsd(153 /* pread */, read_args);
-	if (got != sizeof(words))
-	{
-		// (iokitd's ports are sockets since its surfaces are freed: the name waits in the socket, read without taking
-		// it, MSG_PEEK | MSG_DONTWAIT, so that every lookup reads it; a file is read as before)
-		long peek_args[9] = { fd, (long) words, sizeof(words), 0x2 | 0x80, 0, 0 };
-		got = bsd(29 /* recvfrom */, peek_args);
-	}
 	long close_args[9] = { fd };
 	bsd(6 /* close */, close_args);
 	if (got != sizeof(words) || words[0] != 0x41535246504f5254ull)
