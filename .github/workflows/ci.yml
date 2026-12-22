@@ -58,11 +58,22 @@ jobs:
           juicebox-ci run -- /bin/bash -c 'xcrun swiftc -O -o /tmp/text-and-qr tools/vision/text-and-qr.swift && /tmp/text-and-qr'
       - name: Swift packages in macOS (build_tools, server_kit, swift_sql)
         run: |
+          swiftc -O tools/ci/hang-sampler.swift -o "$RUNNER_TEMP/hang-sampler"
+          "$RUNNER_TEMP/hang-sampler" --after 300 --out "$RUNNER_TEMP/hang" &
+          sampler=$!
+          trap 'kill $sampler 2>/dev/null' EXIT
           for r in build_tools server_kit swift_sql; do
             git clone -q --depth 1 "https://github.com/AttilaTheFun/$r.git" "$RUNNER_TEMP/$r"
             cd "$RUNNER_TEMP/$r"
-            juicebox-ci run -- swift build -j 8 --build-tests
+            timeout 900 juicebox-ci run -- swift build -j 8 --build-tests
             timeout 900 juicebox-ci run -- swift test --skip-build
+          done
+      - name: Hung commands' snapshots (juicebox#179)
+        if: always()
+        run: |
+          for f in "$RUNNER_TEMP"/hang/sample-*.txt; do
+            [ -f "$f" ] || continue
+            echo "::group::$(head -1 "$f")"; cat "$f"; echo "::endgroup::"
           done
       - if: always()
         run: juicebox-ci down || true
