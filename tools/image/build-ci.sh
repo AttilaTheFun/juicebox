@@ -254,13 +254,17 @@ apksim() {
 [ "$1 $2" = "buildx build" ] || { echo "docker shim: $*: not supported" >&2; exit 1; }
 shift 2; args=()
 while [ $# -gt 0 ]; do case "$1" in --load) ;; --allow) shift ;; *) args+=("$1") ;; esac; shift; done
+export CONTAINERS_REGISTRIES_CONF=${CONTAINERS_REGISTRIES_CONF:-/var/tmp/apksim-build/registries.conf}
 exec buildah bud --layers --isolation chroot --storage-driver vfs "${args[@]}"
 SHIM
+	# (the Dockerfile names Docker Hub's images short, eclipse-temurin:24-jdk; for this build only, they mean Docker Hub)
+	printf 'unqualified-search-registries = ["docker.io"]\nshort-name-mode = "permissive"\n' > "$B/registries.conf"
 	chmod +x "$B/shim/docker"
 	PATH="$B/shim:$PATH" scripts/docker-build.sh localhost/apksim-ci --platform linux/arm64 --network host \
 		--build-arg TRAIN=0 --build-arg VERSION="$APKSIM_VERSION" --build-arg ENABLE_X264=0
 	say "/opt/apksim from the image; its own JRE; the wrapper; the runtime's libraries"
 	local ctr mnt
+	export CONTAINERS_REGISTRIES_CONF="$B/registries.conf"
 	ctr=$(buildah --storage-driver vfs from localhost/apksim-ci) && mnt=$(buildah --storage-driver vfs mount "$ctr")
 	rm -rf /opt/apksim && cp -a "$mnt/opt/apksim" /opt/apksim
 	buildah --storage-driver vfs umount "$ctr" > /dev/null && buildah --storage-driver vfs rm "$ctr" > /dev/null
