@@ -87,6 +87,7 @@ jobs:
             echo "JOBS=8 /root/build-ci.sh juicebox $GITHUB_SHA"
             echo "/root/build-ci.sh mesa"
             echo "patchelf --set-interpreter /opt/darling-glibc/ld-linux-aarch64.so.1 --set-rpath /opt/darling-glibc /usr/local/libexec/darling/usr/libexec/darling/mldr"
+            echo "/root/build-ci.sh apksim"
             echo "/root/build-ci.sh check && /root/build-ci.sh record $base_digest local/ci:N && /root/build-ci.sh clean && rm -f /root/build-ci.sh && cat /etc/ci-image"
             echo '```'
             echo "3. Admin: \`container-save <lease> --name local/ci:N\` (Nimbus' private store only)."
