@@ -3271,7 +3271,12 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				;
 			if (program_of(pid, path, sizeof(path)))
 				length = signature_blob(path, 0xfade0c02u, directory, sizeof(directory));
-			if (length >= 52 && (size_t) length <= sizeof(directory))
+			// (its strings are at its start, before the hashes of the program's pages: a large program's directory,
+			// Nimbus' 440 KB, is longer than this. Taken for "no such string" before, and secinitd then stopped the
+			// app in libsecinit, before its main.)
+			if ((size_t) length > sizeof(directory))
+				length = sizeof(directory);
+			if (length >= 52)
 			{
 				uint32_t version = big32(directory + 8);
 				uint32_t at = args[1] == 11 ? big32(directory + 20) : version >= 0x20200 ? big32(directory + 48) : 0;
@@ -3674,7 +3679,9 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			if (program_of(pid, path, sizeof(path)))
 			{
 				long length = signature_blob(path, 0xfade0c02u, directory, sizeof(directory));
-				if (length >= 52 && (size_t) length <= sizeof(directory))
+				if ((size_t) length > sizeof(directory))
+					length = sizeof(directory); // (its strings are at its start)
+				if (length >= 52)
 				{
 					uint32_t at = big32(directory + 20);
 					if (at && at < (uint32_t) length && memchr(directory + at, 0, length - at))
@@ -5163,7 +5170,7 @@ static uint32_t big32(const uint8_t* p)
 }
 
 // One blob of the code signature of a program's file (of its arm64e part), by its magic number: its length, with
-// the blob in `out` when it fits; 0 when there is none.
+// the blob in `out`, or as much of its start as fits; 0 when there is none.
 static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_t room)
 {
 	static uint8_t commands[0x8000]; // (under the caller's lock)
@@ -5201,7 +5208,8 @@ static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_
 			{
 				// (the whole of it)
 				found = big32(super + 4);
-				if ((size_t) found <= room && pread(fd, out, found, base + offset) != found)
+				size_t part = (size_t) found < room ? (size_t) found : room;
+				if (pread(fd, out, part, base + offset) != (ssize_t) part)
 					found = 0;
 				break;
 			}
@@ -5213,7 +5221,8 @@ static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_
 				if (pread(fd, header, 8, base + offset + at) != 8 || big32(header) != magic)
 					continue;
 				found = big32(header + 4);
-				if ((size_t) found <= room && pread(fd, out, found, base + offset + at) != found)
+				size_t part = (size_t) found < room ? (size_t) found : room;
+				if (pread(fd, out, part, base + offset + at) != (ssize_t) part)
 					found = 0;
 				break;
 			}
@@ -5228,7 +5237,7 @@ static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_
 // or its SHA-1 for an old one). False for a program with no signature.
 static bool code_directory_hash(const char* path, uint8_t hash[32])
 {
-	static uint8_t directory[0x40000];
+	static uint8_t directory[0x1000000]; // (32 bytes for each 4 KB of the program: room for one of 2 GB)
 	static char held;
 	while (__atomic_test_and_set(&held, __ATOMIC_ACQUIRE))
 		;
