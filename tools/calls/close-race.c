@@ -44,7 +44,9 @@ static double now(void)
 
 static void *closes(void *argument)
 {
-	struct pair p = { .kind = (int)(long)argument % 2 };
+	struct pair *mine = calloc(1, sizeof *mine); // (outlives this thread, should its reader stay stuck)
+#define p (*mine)
+	p.kind = (int)(long)argument % 2;
 	unsigned seed = (unsigned)(long)argument + 1;
 	pthread_t reader;
 	pthread_create(&reader, 0, reads, &p);
@@ -89,10 +91,12 @@ static void *closes(void *argument)
 	atomic_fetch_add(&p.round, 1);
 	pthread_join(reader, 0);
 	return 0;
+#undef p
 }
 
 int main(int count, char **arguments)
 {
+	setvbuf(stdout, 0, _IOLBF, 0);
 	if (count > 1)
 		seconds = atoi(arguments[1]);
 	pthread_t threads[8];
