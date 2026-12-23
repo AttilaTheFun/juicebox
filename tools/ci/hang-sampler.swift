@@ -7,6 +7,7 @@
 //   swiftc -O tools/ci/hang-sampler.swift -o /tmp/hang-sampler
 //   /tmp/hang-sampler --after 300 --out "$RUNNER_TEMP/hang" &      (runs until killed)
 import Foundation
+import Glibc
 
 var after = 300.0
 var out = "/tmp/hang-samples"
@@ -24,7 +25,20 @@ setvbuf(stdout, nil, _IOLBF, 0)
 let fm = FileManager.default
 try? fm.createDirectory(atPath: out, withIntermediateDirectories: true)
 
-func read(_ path: String) -> String? { try? String(contentsOfFile: path, encoding: .utf8) }
+/// A file of /proc, read to its end by hand: they have no size and grow while they are read, and Foundation's
+/// String(contentsOfFile:) stopped the whole program on one (an epoll's fdinfo; the hang it was for went unrecorded).
+func read(_ path: String) -> String? {
+    let fd = open(path, O_RDONLY | O_CLOEXEC)
+    guard fd >= 0 else { return nil }
+    defer { close(fd) }
+    var all: [UInt8] = []
+    var piece = [UInt8](repeating: 0, count: 65536)
+    while true {
+        let n = Glibc.read(fd, &piece, piece.count)
+        if n <= 0 { return n < 0 && all.isEmpty ? nil : String(decoding: all, as: UTF8.self) }
+        all += piece[0..<n]
+    }
+}
 func firstLines(_ s: String?, _ n: Int) -> [String] { (s ?? "").split(separator: "\n").prefix(n).map(String.init) }
 
 /// The processes a snapshot covers: Apple's (mldr runs them), darlingserver, and swift's own tools
@@ -36,9 +50,12 @@ func processes() -> [(pid: Int, comm: String)] {
     }
 }
 
-func snapshot(command: String, age: Int) -> String {
+/// The snapshot, handed on process by process: what was seen before anything goes wrong is kept.
+func snapshot(command: String, age: Int, to write: (String) -> Void) {
     var s = "command: \(command) (running \(age) s)\n"
     for (pid, comm) in processes() {
+        write(s)
+        s = ""
         let cmdline = (read("/proc/\(pid)/cmdline") ?? "").replacingOccurrences(of: "\0", with: " ")
         s += "=== pid \(pid) [\(comm)] \(cmdline.prefix(200))\n"
         let tasks = ((try? fm.contentsOfDirectory(atPath: "/proc/\(pid)/task")) ?? []).compactMap(Int.init).sorted()
@@ -72,7 +89,7 @@ func snapshot(command: String, age: Int) -> String {
         ss.waitUntilExit()
         s += "=== ss -xpa\n" + firstLines(String(decoding: data, as: UTF8.self), 400).joined(separator: "\n") + "\n"
     }
-    return s
+    write(s)
 }
 
 var sampled = Set<String>()
@@ -87,7 +104,10 @@ while true {
         sampled.insert(id)
         let command = firstLines(read("\(queue)/\(name)"), 100).last ?? "?"
         let file = "\(out)/sample-\(id).txt"
-        _ = fm.createFile(atPath: file, contents: snapshot(command: command, age: Int(age)).data(using: .utf8))
+        _ = fm.createFile(atPath: file, contents: nil)
+        guard let into = FileHandle(forWritingAtPath: file) else { continue }
+        snapshot(command: command, age: Int(age)) { into.write(Data($0.utf8)) }
+        try? into.close()
         print("hang-sampler: \(command) has run \(Int(age)) s: snapshot in \(file)")
     }
     Thread.sleep(forTimeInterval: 10)
