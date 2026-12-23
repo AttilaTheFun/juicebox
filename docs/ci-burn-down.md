@@ -23,10 +23,11 @@ before January; speed after.
 
 | Repository | What still runs on a Mac | What it waits for |
 |---|---|---|
-| images, safari_migrator | `verify`'s unit tests, in a leased VM | Nothing known: try them in juicebox first |
-| open_router_cli | `test` (`swift build`, `swift test`), a GitHub Mac runner | Nothing known |
+| images | `verify`'s unit tests, in a leased VM | Nothing: 20 of 20 tests pass on ci:13 (2026-12-23); its workflow |
+| safari_migrator | The same | The next image, with file IDs that aren't given out twice (S20); with it 15 of 15 tests, 3 runs of 3, a cold cache each time |
+| open_router_cli | `test` (`swift build`, `swift test`), a GitHub Mac runner | Permission bits (S12): 90 of 91 tests pass, and the one that fails writes into a folder it may not |
 | swift_sql | `release`'s `tests-macos`, a GitHub Mac runner; juicebox runs the same tests beside it | Its shadow record |
-| communication | `release`'s `macos` (`swift build`, `swift test`), a GitHub Mac runner | Nothing known; WebRTC's media is untried |
+| communication | `release`'s `macos` (`swift build`, `swift test`), a GitHub Mac runner | Nothing: all 18 tests pass on ci:13 (2026-12-23), LiveKit's WebRTC loopback among them; its workflow |
 | visor | `release`: the Mac's tests and pictures, the Apple builds, the signed apps opened. `screenshots`: the iPhone's | S1, S15, S16 (simulator); class C; class A |
 | isomer, playground | The iPhone's and the Mac's pictures (isomer's tests too) and the Apple builds; isomer's benchmark builds | S1, S15, S16; class C; class B |
 | github_drive | `verify`: the tests and the proof | Tests: nothing known. The proof: class C |
