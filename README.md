@@ -80,7 +80,7 @@ How a process is put together (`applehost.c` has the long version):
 | `make-root.sh` | Apple's system volume and cache into a root directory |
 | `tools/metal/` | Metal programs that draw, read back and say what they got, for the Mac side and the simulator (its README) |
 | `tools/surface-picture.py` | a surface dumped by iokitd (`IOKITD_DUMP_SURFACES`, `IOKITD_DUMP_DISPLAY_ONLY`) as a picture: the composed desktop is the RGBA16Float one of the display's size |
-| `tools/still-wallpaper.py` | the logged-in user's wallpaper set to the still picture (the default is a video, not drawn yet): run on the lease after a first boot |
+| `tools/image/still-wallpaper.plist` | the logged-in user's wallpaper choice as the default's still picture (the default is a video, decoded and drawn without end here): `build-ci.sh` puts it in the image |
 | `tools/stacks.py` | every thread's stack of a Linux process that runs Darling's or Apple's code, with names (gdb for the registers; symbols from the Mach-O images in its memory): `python3 tools/stacks.py <linux pid>`. What a hung program waits in, when `sample` names nothing |
 | `make-user.py` | a local user written into such a root (`make-user.py <root> tester tester --admin --autologin --sudo-nopasswd`), logged in at boot where asked, its sudo asking nothing where asked (as a Nimbus Mac VM's runner's) |
 | `run-init.sh`, `boot.sh` | a container on that root: a script, or Apple's launchd, as its first process |
@@ -329,7 +329,7 @@ State (2026-12-01, macOS 27.0.1 26A434, in one Nimbus container lease):
   icons. Synthetic events work (`tools/click.js`, after `tools/grant-events.sh`): a posted click presses an
   alert's button. App Sandbox programs start (secinitd answers them; the wallpaper's and the widgets' extensions
   run).
-- The wallpaper draws when it is a still picture (2026-12-01; the default, a video, stays black). Not there: the
+- The wallpaper draws, as a still picture or the default's video. Not there: the
   Dock's app icons, compute passes (blur, glass), window shadows (drawn as opaque black), some stray triangles,
   real input devices. Two alerts come up at login (an unreadable disk, a missing keychain). `boot.sh` ends the
   prefix's darlingserver when its time is up: start one boot at a time (a boot started while an earlier `boot.sh`
