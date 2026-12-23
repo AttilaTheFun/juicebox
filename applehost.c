@@ -162,7 +162,8 @@ static uint32_t audit_port(int32_t session);
 static int32_t audit_session_of(uint32_t port);
 static void audit_enter(int32_t session);
 static long audit_spawn(long nr, long* args);
-static bool surface_open(uint32_t surface, int change);
+struct surface_memory { uint64_t address[3], size[3]; };
+static bool surface_open(uint32_t surface, int change, struct surface_memory* memory);
 static uint32_t surface_connection;
 
 // The root's mount flags as XNU gives them (f_flags of statfs): MNT_ROOTFS and MNT_LOCAL. The emulation's are Linux's
@@ -764,8 +765,9 @@ static long client_memory(uint32_t connection, uint32_t reply_port, uint32_t mem
 }
 
 // A surface's Mach port (IOSurfaceCreateMachPort; iokitd/AppleServices.mm, selector 35): iokitd answers a
-// word that names the surface ('APOR', the ID below), and the port is made here: a fileport of the small file of
-// iokitd's that names the surface, which goes to another program in a message as any port does.
+// word that names the surface ('APOR', the ID below), and the port is made here: a fileport of what iokitd gives for
+// it (one end of a socket pair that names the surface, whose last copy closing tells iokitd the port has no senders
+// left), which goes to another program in a message as any port does.
 static uint32_t surface_port(uint32_t connection, uint32_t reply_port, uint32_t surface)
 {
 	uint32_t ask[20] = { 0x1513, 36, connection, reply_port, 0, 3100, 0, 1, surface * 4 + 3 };
@@ -786,6 +788,13 @@ static uint32_t surface_of_port(uint32_t port)
 	uint64_t words[2] = { 0, 0 };
 	long read_args[9] = { fd, (long) words, sizeof(words), 0 };
 	long got = bsd(153 /* pread */, read_args);
+	if (got != sizeof(words))
+	{
+		// (iokitd's ports are sockets since its surfaces are freed: the name waits in the socket, read without taking
+		// it, MSG_PEEK | MSG_DONTWAIT, so that every lookup reads it; a file is read as before)
+		long peek_args[9] = { fd, (long) words, sizeof(words), 0x2 | 0x80, 0, 0 };
+		got = bsd(29 /* recvfrom */, peek_args);
+	}
 	long close_args[9] = { fd };
 	bsd(6 /* close */, close_args);
 	if (got != sizeof(words) || words[0] != 0x41535246504f5254ull)
@@ -1266,6 +1275,11 @@ static long user_client_trap(long* a)
 	uint32_t connection = (uint32_t) a[0], index = (uint32_t) a[1];
 	if (index == 0)
 		own_buffers_sync(connection, -1);
+	// (IOSurfaceClientRelease: the client is gone, and its memory with it, below. Forgotten before iokitd hears of it,
+	// which may give the number to another surface.)
+	struct surface_memory released = {};
+	if (index == 4 && connection == surface_connection && a[2])
+		surface_open((uint32_t) a[2], -1, &released);
 	long none[9] = { 0 };
 	uint32_t reply_port = (uint32_t) mach(26 /* mach_reply_port */, none);
 	uint32_t message[1200];
@@ -1335,8 +1349,12 @@ static long user_client_trap(long* a)
 	}
 	long drop[9] = { task_self_name, reply_port, 1 /* the receive right */, -1 };
 	mach(19 /* mach_port_mod_refs */, drop);
-	if (index == 4 && connection == surface_connection && a[2])
-		surface_open((uint32_t) a[2], -1); // (IOSurfaceClientRelease: the client is gone)
+	for (int k = 0; k < 3; k++)
+	{
+		long unmap[9] = { (long) released.address[k], (long) released.size[k] };
+		if (released.address[k])
+			bsd(73 /* munmap */, unmap);
+	}
 	if (verbose)
 		LOG("applehost[%d]: user client trap %u on 0x%x (%lx, %lx, %lx, %lx) = 0x%lx\n", trace_pid, index, connection, a[2], a[3], a[4], a[5], result);
 	if (index == 0)
@@ -1349,11 +1367,16 @@ static long user_client_trap(long* a)
 // takes its own record of the surface from its cache (IOSurfaceClientLookupFromMachPort). Given a whole record
 // again it made a second client for the surface and put that in the cache in place of the first, which others still
 // held: the simulator's render server, handed a surface by port that it had already, later used a client that had
-// been freed. A surface is open from its create or first lookup to the release of its client (trap 4).
+// been freed. A surface is open from its create or first lookup to the release of its client (trap 4). A kernel then
+// takes the surface's memory out of the task, so what was mapped here for it is kept with it, and unmapped then: left
+// mapped, the simulator's render server and its Metal host held every screen-sized surface they had ever been given.
 static uint32_t open_surfaces[4096];
+static struct surface_memory open_surfaces_memory[4096];
 static char open_surfaces_lock;
 
-static bool surface_open(uint32_t surface, int change)
+// Whether the surface is open; with change 1 it is from now on, with this memory, and with -1 no longer (its memory is
+// answered).
+static bool surface_open(uint32_t surface, int change, struct surface_memory* memory)
 {
 	while (__atomic_test_and_set(&open_surfaces_lock, __ATOMIC_ACQUIRE))
 		;
@@ -1365,14 +1388,20 @@ static bool surface_open(uint32_t surface, int change)
 		{
 			found = true;
 			if (change < 0)
+			{
 				open_surfaces[i] = 0;
+				*memory = open_surfaces_memory[i];
+			}
 			break;
 		}
 		if (!open_surfaces[i] && free_slot < 0)
 			free_slot = (int) i;
 	}
 	if (!found && change > 0 && free_slot >= 0)
+	{
 		open_surfaces[free_slot] = surface;
+		open_surfaces_memory[free_slot] = *memory;
+	}
 	__atomic_clear(&open_surfaces_lock, __ATOMIC_RELEASE);
 	return found;
 }
@@ -1662,7 +1691,7 @@ static long mach_msg2(long* a)
 			{
 				uint32_t surface = (uint32_t) record[0];
 				surface_connection = remote;
-				if ((method_selector == 4 || method_selector == 34) && surface_open(surface, 0))
+				if ((method_selector == 4 || method_selector == 34) && surface_open(surface, 0, NULL))
 				{
 					// (a lookup of a surface this process has: see open_surfaces)
 					record[0] = ~0ull;
@@ -1672,16 +1701,19 @@ static long mach_msg2(long* a)
 				}
 				else
 				{
-				surface_open(surface, 1);
+				struct surface_memory memory = {};
 				for (int k = 0; k < 3; k++)
 				{
 					uint64_t address = 0, size = 0;
 					long result = client_memory(remote, local, surface * 4 + k, &address, &size);
 					record[k] = result == 0 ? address : 0;
+					memory.address[k] = record[k];
+					memory.size[k] = size;
 					if (verbose)
 						LOG("applehost[%d]: surface %u, memory %d = 0x%lx: 0x%llx + 0x%llx\n", trace_pid, surface, k, result, address, size);
 				}
 				memcpy((char*) r + 40, record, sizeof(record));
+				surface_open(surface, 1, &memory);
 				}
 			}
 		}
