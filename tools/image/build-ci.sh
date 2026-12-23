@@ -16,6 +16,7 @@
 #   build-ci.sh packages        Rosetta's amd64 libraries, isomer's packages, gh, buildah, Pillow, Rust (for mtlvk), Mesa's build
 #   build-ci.sh juicebox [ref]  this repository at <ref> (default main) in /root/juicebox, built and installed
 #                               (install.sh: Darling at DARLING_PIN, mtlvk, applehost); juicebox-ci on PATH
+#                               (it runs `bazelrc` too: /etc/bazel.bazelrc, clang for Bazel in every repository)
 #   build-ci.sh mesa            juicebox's lavapipe (Mesa with mesa/lavapipe-like-metal.patch) at /opt/juicebox-mesa,
 #                               which boot.sh gives mtlvk (after packages and juicebox)
 #   build-ci.sh apple           Apple's root and the prefix, received as one tar stream on port 9000 from a juicebox
@@ -104,7 +105,14 @@ packages() {
 		curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal
 }
 
+bazelrc() {
+	# Bazel's settings for the whole image (Nimbus, 2026-12-23): its C compiler is gcc where CC isn't set, and nothing
+	# in the image's own environment can be set here (a save keeps the environment of the image it came from).
+	printf '%s\n' "# rules_swift refuses gcc, which Bazel picks when CC isn't set." 'common --repo_env=CC=clang' > /etc/bazel.bazelrc
+}
+
 juicebox() {
+	bazelrc
 	local ref=${1:-main}
 	say "juicebox at $ref"
 	[ -d /root/juicebox/.git ] || git clone -q https://github.com/AttilaTheFun/juicebox.git /root/juicebox
@@ -370,6 +378,17 @@ clean() {
 	df -h / | tail -1
 }
 
+bazel_clang() {
+	local w=/tmp/bazel-clang; rm -rf "$w" "$w.out"; mkdir -p "$w"
+	printf 'module(name = "c")\nbazel_dep(name = "rules_cc", version = "0.2.14")\n' > "$w/MODULE.bazel"
+	printf 'load("@rules_cc//cc:cc_library.bzl", "cc_library")\ncc_library(name = "c", srcs = ["c.c"])\n' > "$w/BUILD.bazel"
+	echo 'int c(void) { return 0; }' > "$w/c.c"
+	(cd "$w" && unset CC && bazel --output_user_root="$w.out" build //:c &&
+		grep -h 'compiler = "clang"' "$(bazel --output_user_root="$w.out" info output_base)"/external/*local_config_cc/BUILD
+		local r=$?; bazel --output_user_root="$w.out" shutdown; exit $r)
+	chmod -R u+w "$w.out"; rm -rf "$w" "$w.out"
+}
+
 check() {
 	# What the image must do before it is saved; any failure stops here.
 	say "Linux Swift on PATH (Nimbus builds the runner's own tool, /opt/nimbus/bin, with it: without it a runner never connects)"
@@ -405,6 +424,8 @@ check() {
 	say "Node 22 on PATH, and nimbus-base's Chrome as \$CHROME (visor's web checks)"
 	env -i PATH=/usr/local/bin:/usr/bin:/bin node --version | grep -E '^v22\.'
 	[ -x "${CHROME:-/opt/chrome/chrome}" ] && "${CHROME:-/opt/chrome/chrome}" --version
+	say "Bazel's C compiler is clang, with nothing set by the repository or the job"
+	bazel_clang
 	say "isomer's job tools install nothing (ISOMER_PLATFORMS=linux android web)"
 	rm -rf /tmp/isomer-check && git clone -q --depth 1 https://github.com/AttilaTheFun/isomer.git /tmp/isomer-check
 	(cd /tmp/isomer-check && ISOMER_PLATFORMS="linux android web" bash tools/ci/job_tools.sh)
