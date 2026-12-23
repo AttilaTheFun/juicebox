@@ -115,6 +115,15 @@ juicebox() {
 		bash /root/juicebox/install.sh > /root/install.log 2>&1 || { tail -30 /root/install.log; exit 1; }
 	! grep -q "AssertionError" /root/install.log || { echo "install.sh reported errors: /root/install.log"; exit 1; }
 	ln -sfn /root/juicebox/tools/ci/juicebox-ci /usr/local/bin/juicebox-ci
+	still_wallpaper
+}
+
+# The logged-in user's wallpaper: the default's own still picture, not the default, a video, which here was decoded and
+# drawn for as long as macOS was up (about one core of every job's). Apple's picture stays where it is; this only names it.
+still_wallpaper() {
+	local store="/root/.macos-prefix/Users/tester/Library/Application Support/com.apple.wallpaper/Store"
+	[ -d "$store" ] || { say "no wallpaper choice yet (no user has logged in): the video stays"; return 0; }
+	install -m 644 -o 501 -g 20 /root/juicebox/tools/image/still-wallpaper.plist "$store/Index.plist"
 }
 
 mesa() {
@@ -336,6 +345,8 @@ outside Nimbus' store).
   macOS and iOS steps:  juicebox-ci up; juicebox-ci run -- <command>    (tools/ci/juicebox-ci; README.md)
   Android:              Waydroid: android-start 1080x2400 420 (nimbus-base's), with the size's virtualization
   /root/juicebox        the checkout;  /root/macos2/root  Apple's root;  /root/.macos-prefix  its writable layer
+  clang:                Swift's toolchain comes first on PATH (nimbus-base's order), so clang, clang-21, lld and the llvm-
+                        tools by name are Swift's. Ubuntu's are /usr/bin/clang and so on: name them by path where it matters
   Android APKs headless: /opt/apksim/apksim (apksim, Apache-2.0, built from source; /opt/apksim/THIRD-PARTY-NOTICES.md)
 TXT
 	cat /etc/ci-image

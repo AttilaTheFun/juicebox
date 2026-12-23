@@ -35,13 +35,16 @@ int main(int argc, char** argv) {
 			execl("/usr/bin/true", "true", (char*)NULL);
 			_exit(127);
 		}
-		int status = 0;
+		int status = 0, sent = 0;
 		pid_t done;
 		while ((done = waitpid(child, &status, WNOHANG)) == 0) {
 			kill(child, SIGURG);
 			signals++;
-			usleep(50); // (without a pause the child gets nowhere)
+			// (without a pause the child gets nowhere, and on a busy machine not with a short one either: it grows)
+			usleep(50 + sent++ / 4);
 		}
+		if (i % 50 == 49)
+			fprintf(stderr, "%d children\n", i + 1); // (so a slow run can be told from a stuck one)
 		if (done == child && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
 			good++;
 		} else {
