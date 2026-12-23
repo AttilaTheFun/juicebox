@@ -4,8 +4,8 @@
 // returns with nothing handed over lets two threads in, each of which then unlocks (juicebox S36: logd stood still, and
 // with it everything that logs).
 //   clang -O2 -o workloop-sync workloop-sync.c && ./workloop-sync [seconds] [threads] [calls]
-// The calls: any of a (async), b (barrier async), w (async and wait), s (sync), all by default; a letter given twice is
-// made twice as often.
+// The calls: any of a (async), b (barrier async), w (async and wait), s (sync); a letter given twice is made twice as
+// often. By default all but w, which together with a stands still on a Mac too (macOS 27.0.1, 4 of 4 runs of 6 s).
 // Prints "ok" and exits 0; says what went wrong, and exits 1, otherwise.
 #include <dispatch/dispatch.h>
 #include <pthread.h>
@@ -20,7 +20,7 @@ enum { GROUPS = 4, QUEUES = 3 };
 static struct group { dispatch_workloop_t loop; dispatch_queue_t queue[QUEUES]; atomic_int inside; } groups[GROUPS];
 static atomic_long asked, ran;
 static atomic_bool stop;
-static const char* calls = "aabwssss";
+static const char* calls = "aabssss";
 static int kinds;
 
 static void spin(unsigned n) { for (volatile unsigned i = 0; i < n; i++) ; }

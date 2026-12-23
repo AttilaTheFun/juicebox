@@ -2,7 +2,8 @@
 // 0x200 that libdispatch sets since macOS 27, seen from outside: libdispatch makes that call for the thread that owns an
 // inner queue of the workloop's, which may not own the workloop, nor wait for it yet.
 //   clang -o workloop-discover workloop-discover.c && ./workloop-discover
-// Prints a line for each case: the same on a Mac and in juicebox.
+// Prints a line for each case: the same on a Mac (macOS 27.0.1) and in juicebox. With the bit, nobody is woken and no
+// record is left: a thread that waits goes on waiting, and one that waits next does wait.
 #include <dispatch/dispatch.h>
 #include <errno.h>
 #include <mach/mach.h>
