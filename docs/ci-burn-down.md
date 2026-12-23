@@ -16,6 +16,27 @@ The starting point is Manager's inventory of 203 jobs in 20 repos (2026-12-11). 
 - 2 use the old agent-sim labels;
 - 147 run on GitHub.
 
+## What still needs a real Mac (2026-12-23)
+
+Read from the workflows on each repository's main branch. Logan's order (2026-12-23): the open gaps and these jobs
+before January; speed after.
+
+| Repository | What still runs on a Mac | What it waits for |
+|---|---|---|
+| images | `verify`'s unit tests, in a leased VM | Nothing: 20 of 20 tests pass on ci:13 (2026-12-23); its workflow |
+| safari_migrator | The same | The next image, with file IDs that aren't given out twice (S20); with it 15 of 15 tests, 3 runs of 3, a cold cache each time |
+| open_router_cli | `test` (`swift build`, `swift test`), a GitHub Mac runner | Permission bits (S12): 90 of 91 tests pass, and the one that fails writes into a folder it may not |
+| swift_sql | `release`'s `tests-macos`, a GitHub Mac runner; juicebox runs the same tests beside it | Its shadow record |
+| communication | `release`'s `macos` (`swift build`, `swift test`), a GitHub Mac runner | Nothing: all 18 tests pass on ci:13 (2026-12-23), LiveKit's WebRTC loopback among them; its workflow |
+| visor | `release`: the Mac's tests and pictures, the Apple builds, the signed apps opened. `screenshots`: the iPhone's | S1, S15, S16 (simulator); class C; class A |
+| isomer, playground | The iPhone's and the Mac's pictures (isomer's tests too) and the Apple builds; isomer's benchmark builds | S1, S15, S16; class C; class B |
+| github_drive | `verify`: the tests and the proof | Tests: nothing known. The proof: class C |
+| nimbus | The proof; twelve darwin-only tests; the network test; `sign-parity` | Class C; the last two are by design (D1, D2, D4) |
+| shireworks, overcast | The proofs; shireworks' `sign-parity` | Class C; `sign-parity` by design (D1, D2) |
+| p2prc | `release`'s proof: two simulators and Safari | S1, S15, S16; class E |
+
+Forks (WasmKit, rules_swift and the like) run their upstream's workflows and aren't counted.
+
 ## How a job moves over
 
 1. **Shadow.** The juicebox copy of the job runs beside the existing one and isn't required. It uses the same
