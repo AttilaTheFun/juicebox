@@ -80,7 +80,39 @@ up() {
 		[ $((SECONDS - s)) -lt "$wait" ] || die "no answer from the boot's agent after ${wait} s"
 		sleep 1
 	done
+	host_owners || echo "juicebox-ci: the host's files keep root for an owner: tester can't write them" >&2
 	echo "juicebox-ci: up after $((SECONDS - s)) s"
+}
+
+# The job's files are the runner's, i.e. root's, and permission bits count for `tester`: in the boot's own mount
+# namespace, each folder of the host's is mounted over itself with the two swapped (root is 501:20 and the other way
+# round), so that the checkout is tester's to the Mac and what the Mac makes in it root's to the runner. Not /usr (nothing
+# is written there), nor what the boot itself lives in.
+host_owners() {
+	local map="u:0:501:1 u:501:0:1 g:0:20:1 g:20:0:1" pid
+	pid=$(ps -eo pid=,args= | awk '$2 == "/sbin/launchd" {print $1; exit}')
+	[ -n "$pid" ] || return 1
+	chmod o+x "$(dirname "$DPREFIX")" # (the prefix is under root's home, closed to others: its folders are opened by path)
+	nsenter -t "$pid" -m bash -s "$DPREFIX" "$ROOT" "$map" <<'NS'
+prefix=$1 root=$2 map=$3 failed=0
+over() { [ -d "$1" ] && [ ! -L "$1" ] && { mount --bind -o "X-mount.idmap=$map" "$1" "$1" || failed=1; }; }
+while read -r at; do
+	case "$at" in
+	/proc*|/sys*|/dev*|/.cz-init*|"$prefix"*) ;;
+	/)
+		for d in /*; do case "$d" in /proc|/sys|/dev|/usr|/boot|/.cz-init|/root) ;; *) over "$d" ;; esac; done
+		for d in /root/* /root/.[!.]*; do case "$prefix/ $root/" in "$d"/*|*" $d"/*) ;; *) over "$d" ;; esac; done ;;
+	*) over "$at" ;;
+	esac
+done < <(awk '$9 ~ /^(ext4|xfs|btrfs|tmpfs)$/ || $8 ~ /^(ext4|xfs|btrfs|tmpfs)$/ {print $5}' /proc/self/mountinfo | sort -u)
+# Files of tester's from a boot that didn't keep owners (the image's own first boots), once
+if [ ! -e "$prefix/private/var/db/.owners-kept" ]; then
+	find "$prefix/Users/tester" "$prefix"/private/var/folders/x2 -xdev \( -uid 0 -o -uid 4294967195 \) -exec chown -h 501:20 {} + 2>/dev/null
+	chown 0:80 "$prefix/Applications" && chmod 775 "$prefix/Applications" # (an administrator's to write, as a Mac's)
+	touch "$prefix/private/var/db/.owners-kept"
+fi
+exit $failed
+NS
 }
 
 run() {
