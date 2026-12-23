@@ -28,7 +28,7 @@ before January; speed after.
 | swift_sql | `release`'s `tests-macos`, a GitHub Mac runner; juicebox runs the same tests beside it | Its shadow record |
 | visor | `release`: the Mac's tests and pictures, the Apple builds, the signed apps opened. `screenshots`: the iPhone's | S1, S15, S16 (simulator); class C; class A |
 | isomer, playground | The iPhone's and the Mac's pictures (isomer's tests too) and the Apple builds; isomer's benchmark builds | S1, S15, S16; class C; class B |
-| github_drive | `verify`: the tests and the proof | Tests: nothing known. The proof: class C |
+| github_drive | `verify` and `verify-release`: the tests and the proof | Its `vm_ci` (asked of its session 2026-12-23): on a lease 15 of 15 tests, and the proof's 12 pictures as v0.1.1's from a Mac VM in every pixel |
 | nimbus | The proof; twelve darwin-only tests; the network test; `sign-parity` | Class C; the last two are by design (D1, D2, D4) |
 | shireworks, overcast | The proofs; shireworks' `sign-parity` | Class C; `sign-parity` by design (D1, D2) |
 | p2prc | `release`'s proof: two simulators and Safari | S1, S15, S16; class E |
