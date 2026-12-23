@@ -23,7 +23,7 @@ before January; speed after.
 
 | Repository | What still runs on a Mac | What it waits for |
 |---|---|---|
-| images | `verify`'s unit tests, in a leased VM | Nothing: 20 of 20 tests pass on ci:13 (2026-12-23); its workflow |
+| images | Its workflow runs in juicebox since 2026-12-23, but its first full CI run failed before any test | The next image (S20): 20 of 20 tests passed on ci:13 on a lease, by luck; the fix makes the scan safe |
 | safari_migrator | The same | The next image, with file IDs that aren't given out twice (S20); with it 15 of 15 tests, 3 runs of 3, a cold cache each time |
 | open_router_cli | `test` (`swift build`, `swift test`), a GitHub Mac runner | Permission bits (S12): 90 of 91 tests pass, and the one that fails writes into a folder it may not |
 | swift_sql | `release`'s `tests-macos`, a GitHub Mac runner; juicebox runs the same tests beside it | Its shadow record |
