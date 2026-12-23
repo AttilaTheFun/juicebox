@@ -378,6 +378,8 @@ clean() {
 	# (Gradle's daemon registry: check's run of isomer's job tools makes one in /root/.gradle; ci:12 had it)
 	rm -rf /root/.gradle
 	apt-get clean
+	# (macOS is down, so nothing uses them; the folders themselves keep their modes)
+	find /tmp /var/tmp -xdev -mindepth 1 -delete || true
 	df -h / | tail -1
 }
 
