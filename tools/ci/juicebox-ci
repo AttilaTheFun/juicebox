@@ -101,7 +101,7 @@ while read -r at; do
 	/proc*|/sys*|/dev*|/.cz-init*|"$prefix"*) ;;
 	/)
 		for d in /*; do case "$d" in /proc|/sys|/dev|/usr|/boot|/.cz-init|/root) ;; *) over "$d" ;; esac; done
-		for d in /root/* /root/.[!.]*; do case "$prefix/ $root/" in "$d"/*|*" $d"/*) ;; *) over "$d" ;; esac; done ;;
+		for d in /root/* /root/.[!.]*; do case "$d" in "$prefix"*) continue ;; esac; case "$prefix/ $root/" in "$d"/*|*" $d"/*) ;; *) over "$d" ;; esac; done ;;
 	*) over "$at" ;;
 	esac
 done < <(awk '$9 ~ /^(ext4|xfs|btrfs|tmpfs)$/ || $8 ~ /^(ext4|xfs|btrfs|tmpfs)$/ {print $5}' /proc/self/mountinfo | sort -u)
