@@ -16,7 +16,7 @@
 #   build-ci.sh packages        Rosetta's amd64 libraries, isomer's packages, gh, buildah, Pillow, Rust (for mtlvk), Mesa's build
 #   build-ci.sh juicebox [ref]  this repository at <ref> (default main) in /root/juicebox, built and installed
 #                               (install.sh: Darling at DARLING_PIN, mtlvk, applehost); juicebox-ci on PATH
-#                               (it runs `bazelrc` too: /etc/bazel.bazelrc, clang for Bazel in every repository)
+#                               (it runs `bazelrc` too: clang for Bazel in every repository, and plutil in /usr/bin)
 #   build-ci.sh mesa            juicebox's lavapipe (Mesa with mesa/lavapipe-like-metal.patch) at /opt/juicebox-mesa,
 #                               which boot.sh gives mtlvk (after packages and juicebox)
 #   build-ci.sh apple           Apple's root and the prefix, received as one tar stream on port 9000 from a juicebox
@@ -109,6 +109,9 @@ bazelrc() {
 	# Bazel's settings for the whole image (Nimbus, 2026-12-23): its C compiler is gcc where CC isn't set, and nothing
 	# in the image's own environment can be set here (a save keeps the environment of the image it came from).
 	printf '%s\n' "# rules_swift refuses gcc, which Bazel picks when CC isn't set." 'common --repo_env=CC=clang' > /etc/bazel.bazelrc
+	# rules_apple compiles .plist resources with plutil from the action's PATH, which these repositories set to /bin and
+	# /usr/bin; Swift's toolchain has the only one (images' release build on ci:14: "plutil: command not found")
+	ln -sfn /opt/swift/usr/bin/plutil /usr/bin/plutil
 }
 
 juicebox() {
@@ -426,6 +429,10 @@ check() {
 	[ -x "${CHROME:-/opt/chrome/chrome}" ] && "${CHROME:-/opt/chrome/chrome}" --version
 	say "Bazel's C compiler is clang, with nothing set by the repository or the job"
 	bazel_clang
+	say "plutil, with the PATH that rules_apple's actions have"
+	echo '{"a": 1}' > /tmp/plutil-check.json
+	[ "$(env -i PATH=/bin:/usr/bin plutil -convert binary1 -o - /tmp/plutil-check.json | head -c 6)" = bplist ]
+	rm -f /tmp/plutil-check.json
 	say "isomer's job tools install nothing (ISOMER_PLATFORMS=linux android web)"
 	rm -rf /tmp/isomer-check && git clone -q --depth 1 https://github.com/AttilaTheFun/isomer.git /tmp/isomer-check
 	(cd /tmp/isomer-check && ISOMER_PLATFORMS="linux android web" bash tools/ci/job_tools.sh)
