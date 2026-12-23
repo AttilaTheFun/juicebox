@@ -278,6 +278,21 @@ static void timers_to_nanoseconds(void* list, long count)
 	}
 }
 
+// (the same for kevent and kevent64, whose events have the filter, flags and fflags in the second word and the time in
+// the third, and kevent64's the leeway in the sixth. Left in ticks, taken for nanoseconds, an absolute deadline was
+// long past, and the timer fired at once.)
+static void small_timers_to_nanoseconds(uint64_t* event, long count, long words)
+{
+	for (long i = 0; i < count; i++, event += words)
+	{
+		if ((int16_t) event[1] != -7 /* EVFILT_TIMER */ || !((uint32_t) (event[1] >> 32) & 0x100 /* NOTE_MACHTIME */))
+			continue;
+		event[2] = apple_nanoseconds(event[2]);
+		if (words == 6)
+			event[5] = apple_nanoseconds(event[5]);
+	}
+}
+
 // What ends a process from here, or ends process 1, said where it outlives the container's boot: the lease's own
 // /tmp/applehost-last-words.log (a boot that dies in its first seconds otherwise leaves nothing: launchd's standard
 // error goes nowhere).
@@ -2509,6 +2524,17 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			args[1] = (long) timer_changes;
 		}
 		timers_to_nanoseconds((void*) args[1], args[2]);
+	}
+	if ((nr == 363 || nr == 369) && args[1] && args[2] > 0) // kevent, kevent64
+	{
+		const long words = nr == 363 ? 4 : 6;
+		if (args[2] <= 16)
+		{
+			memcpy(timer_changes, (const void*) args[1], (size_t) args[2] * words * 8);
+			args[1] = (long) timer_changes;
+		}
+		if (args[2] <= 4096)
+			small_timers_to_nanoseconds((uint64_t*) args[1], args[2], words);
 	}
 	// (workq_kernreturn: the changes a workqueue thread hands back as it returns, WQOPS_THREAD_KEVENT_RETURN and
 	// WQOPS_THREAD_WORKLOOP_RETURN: libdispatch arms its timers this way)
