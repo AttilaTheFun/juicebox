@@ -18,7 +18,7 @@
 #include <xpc/xpc.h>
 
 enum { CONNECTIONS = 16, AT_ONCE = 32 };
-static _Atomic long handled, wrong, unordered; // (replies have ports of their own: XPC promises no order for them)
+static _Atomic long handled, wrong, unordered; // (told, not judged: replies have ports of their own; a Mac VM had 0 of 2.4 million: message-order.c)
 static _Atomic int stop, open_ends = CONNECTIONS;
 static char filler[12 * 1024];
 

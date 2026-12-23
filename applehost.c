@@ -156,7 +156,7 @@ static void patch_image_text(const struct mach_header_64* mh, uint64_t slide);
 static bool program_of(int pid, char* path, size_t room);
 static uint8_t audit_mine[48];
 static void audit_resolve(void);
-static void audit_store(bool session_too);
+static void audit_store(void);
 static void audit_tell(void);
 static uint32_t audit_port(int32_t session);
 static int32_t audit_session_of(uint32_t port);
@@ -3271,7 +3271,12 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				;
 			if (program_of(pid, path, sizeof(path)))
 				length = signature_blob(path, 0xfade0c02u, directory, sizeof(directory));
-			if (length >= 52 && (size_t) length <= sizeof(directory))
+			// (its strings are at its start, before the hashes of the program's pages: a large program's directory,
+			// Nimbus' 440 KB, is longer than this. Taken for "no such string" before, and secinitd then stopped the
+			// app in libsecinit, before its main.)
+			if ((size_t) length > sizeof(directory))
+				length = sizeof(directory);
+			if (length >= 52)
 			{
 				uint32_t version = big32(directory + 8);
 				uint32_t at = args[1] == 11 ? big32(directory + 20) : version >= 0x20200 ? big32(directory + 48) : 0;
@@ -3343,7 +3348,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				session = 100000 + (int32_t) getpid();
 				memcpy(audit_mine + 36, &session, 4);
 			}
-			audit_store(true);
+			audit_store();
 			audit_tell();
 			ret = 0;
 		}
@@ -3674,7 +3679,9 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			if (program_of(pid, path, sizeof(path)))
 			{
 				long length = signature_blob(path, 0xfade0c02u, directory, sizeof(directory));
-				if (length >= 52 && (size_t) length <= sizeof(directory))
+				if ((size_t) length > sizeof(directory))
+					length = sizeof(directory); // (its strings are at its start)
+				if (length >= 52)
 				{
 					uint32_t at = big32(directory + 20);
 					if (at && at < (uint32_t) length && memchr(directory + at, 0, length - at))
@@ -4870,10 +4877,13 @@ static void patch_image_text(const struct mach_header_64* mh, uint64_t slide)
 // session's ID at +36, flags at +40); a child has its parent's, and a process makes a new one with setaudit_addr
 // and AU_ASSIGN_ASID (loginwindow, for the session at its screen). LaunchServices keeps its sessions by that ID and
 // stops when two are the same; with no session at all (ID 0) it stops the program that asks. The emulation keeps
-// none, so they are files here, one per process that is not in the first session (100000, launchd's and what it
-// starts), by process ID in /private/var/db/applehost-audit (emptied by process 1 when it starts), and one per
-// session ("s" and its ID). A process takes its own file if there is one (it set a session and then replaced its
-// program), else its parent's, else the first session.
+// none. darlingserver keeps the session's ID and the audit user in the task's audit token (audit_tell), which a
+// fork's child has from its parent and a new program keeps: that is where a program finds its session when it
+// starts. The rest is in a file per session ("s" and its ID) in /private/var/db/applehost-audit (emptied by process 1
+// when it starts). A task with no session in its token is in the first one (100000, launchd's and what it starts).
+// (There was a file per process too, and a program took its own or its parent's. A fork's child that asked nothing
+// had none: every program a shell started from a subshell, as in `$(tool | cut -c1-9)`, was in the first session, not
+// the desktop's, and got no list of windows, no session dictionary: tools/calls/session-inheritance.c.)
 #define AUDIT_DIR "/private/var/db/applehost-audit"
 static bool audit_known;
 
@@ -4927,52 +4937,55 @@ static void audit_tell(void)
 	mach(19 /* mach_port_mod_refs */, drop);
 }
 
-static void audit_store(bool session_too)
+// The session's record, for auditon and for those that join it
+static void audit_store(void)
 {
 	char name[32];
-	snprintf(name, sizeof(name), "%d", (int) getpid());
+	int32_t session;
+	memcpy(&session, audit_mine + 36, 4);
+	snprintf(name, sizeof(name), "s%d", session);
 	audit_write(name, audit_mine);
-	if (session_too)
+}
+
+// The session's ID and the audit user that this task's audit token says (audit_tell put them there, in this process
+// or in one it comes from); false when there are none.
+static bool audit_told(int32_t* session, int32_t* user)
+{
+	if (!kernel)
+		return false;
+	long none[9] = { 0 };
+	uint32_t task = (uint32_t) mach(MACH_TRAP_task_self, none);
+	uint32_t reply_port = (uint32_t) mach(26 /* mach_reply_port */, none);
+	uint32_t message[32] = { 0x1513, 40, task, reply_port, 0, 3405 /* task_info */, 0, 1, 15 /* TASK_AUDIT_TOKEN */, 8 };
+	long send[9] = { (long) message, 3, 40, sizeof(message), reply_port, 0, 0, 0, 0 };
+	long r = mach(MACH_TRAP_mach_msg_overwrite, send);
+	// (the reply: the result at word 8, the count at 9, then the token's eight words)
+	bool told = r == 0 && message[5] == 3505 && message[8] == 0 && message[9] == 8 && message[16] >= 100000;
+	if (told)
 	{
-		int32_t session;
-		memcpy(&session, audit_mine + 36, 4);
-		snprintf(name, sizeof(name), "s%d", session);
-		audit_write(name, audit_mine);
+		memcpy(session, &message[16], 4);
+		memcpy(user, &message[10], 4);
 	}
+	long drop[9] = { task, reply_port, 1 /* the receive right */, -1 };
+	mach(19 /* mach_port_mod_refs */, drop);
+	return told;
 }
 
 static void audit_resolve(void)
 {
-	static int resolved_for;
-	int pid = (int) getpid();
-	if (audit_known && resolved_for == pid)
-		return;
+	if (audit_known)
+		return; // (a fork's child too: what its parent had is in its memory, and in its token)
+	int32_t session = 100000, user = -1; // (no audit user)
+	bool told = audit_told(&session, &user);
 	char name[32];
-	snprintf(name, sizeof(name), "%d", pid);
-	if (audit_known && resolved_for != pid)
-	{
-		// (a fork's child: what its parent had is in its memory; in a file too, for the children it will have)
-		int32_t session;
-		memcpy(&session, audit_mine + 36, 4);
-		if (session != 100000)
-			audit_write(name, audit_mine);
-	}
-	else if (!audit_read(name, audit_mine))
-	{
-		snprintf(name, sizeof(name), "%d", (int) getppid());
-		if (audit_read(name, audit_mine))
-			audit_store(false);
-		else
-		{
-			int32_t first = 100000;
-			memset(audit_mine, 0, sizeof(audit_mine));
-			memset(audit_mine, 0xff, 4); // no audit user
-			memcpy(audit_mine + 36, &first, 4);
-		}
-	}
-	resolved_for = pid;
+	snprintf(name, sizeof(name), "s%d", session);
+	if (!told || !audit_read(name, audit_mine))
+		memset(audit_mine, 0, sizeof(audit_mine));
+	memcpy(audit_mine, &user, 4);
+	memcpy(audit_mine + 36, &session, 4);
 	audit_known = true;
-	audit_tell();
+	if (!told)
+		audit_tell();
 }
 
 // A session's port: XNU has one port for a session, which launchd asks for by the session's ID
@@ -5029,7 +5042,6 @@ static void audit_enter(int32_t session)
 	}
 	memcpy(audit_mine + 36, &session, 4);
 	audit_known = true;
-	audit_store(false);
 	audit_tell();
 }
 
@@ -5163,7 +5175,7 @@ static uint32_t big32(const uint8_t* p)
 }
 
 // One blob of the code signature of a program's file (of its arm64e part), by its magic number: its length, with
-// the blob in `out` when it fits; 0 when there is none.
+// the blob in `out`, or as much of its start as fits; 0 when there is none.
 static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_t room)
 {
 	static uint8_t commands[0x8000]; // (under the caller's lock)
@@ -5201,7 +5213,8 @@ static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_
 			{
 				// (the whole of it)
 				found = big32(super + 4);
-				if ((size_t) found <= room && pread(fd, out, found, base + offset) != found)
+				size_t part = (size_t) found < room ? (size_t) found : room;
+				if (pread(fd, out, part, base + offset) != (ssize_t) part)
 					found = 0;
 				break;
 			}
@@ -5213,7 +5226,8 @@ static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_
 				if (pread(fd, header, 8, base + offset + at) != 8 || big32(header) != magic)
 					continue;
 				found = big32(header + 4);
-				if ((size_t) found <= room && pread(fd, out, found, base + offset + at) != found)
+				size_t part = (size_t) found < room ? (size_t) found : room;
+				if (pread(fd, out, part, base + offset + at) != (ssize_t) part)
 					found = 0;
 				break;
 			}
@@ -5228,7 +5242,7 @@ static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_
 // or its SHA-1 for an old one). False for a program with no signature.
 static bool code_directory_hash(const char* path, uint8_t hash[32])
 {
-	static uint8_t directory[0x40000];
+	static uint8_t directory[0x1000000]; // (32 bytes for each 4 KB of the program: room for one of 2 GB)
 	static char held;
 	while (__atomic_test_and_set(&held, __ATOMIC_ACQUIRE))
 		;
