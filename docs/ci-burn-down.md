@@ -23,7 +23,6 @@ before January; speed after.
 
 | Repository | What still runs on a Mac | What it waits for |
 |---|---|---|
-| safari_migrator | `verify`'s unit tests, a leased Mac VM | Its workflow: with file IDs that aren't given out twice (S20, in ci:14) 15 of 15 tests, 3 runs of 3, a cold cache each time |
 | open_router_cli | `test` (`swift build`, `swift test`), a Mac runner | Its workflow: all 130 tests pass (2026-12-23), the one that failed on permission bits (S12) too. Waits for ci:15: on ci:14, which lacks S12's fix, that one still fails (open_router_cli#28) |
 | swift_sql | `release`'s `tests-macos`, a GitHub Mac runner; juicebox runs the same tests beside it | Its shadow record |
 | visor | `release`: the Mac's tests and pictures, the Apple builds, the signed apps opened. `screenshots`: the iPhone's | S1, S15, S16 (simulator); class C; class A |
@@ -32,7 +31,7 @@ before January; speed after.
 | shireworks, overcast | The proofs; shireworks' `sign-parity` | Class C; `sign-parity` by design (D1, D2). overcast's Mac half: its 8 pictures beside a Mac VM's (2026-12-23) have the same content and layout; they differ in the wallpaper's tint through the sidebar, and in scroll bars, which a Mac shows always when it has a mouse (the VM does) and juicebox doesn't: the proof should set `AppleShowScrollBars` |
 | p2prc | `release`'s proof: two simulators and Safari | S1, S15, S16; class E |
 
-Moved over since the last list: github_drive's `verify` (2026-12-23: 15 of 15 tests, its pictures as v0.1.1's in every
+Moved over since the last list: safari_migrator's `verify` (passed 2026-12-23, run 51342117118), github_drive's `verify` (2026-12-23: 15 of 15 tests, its pictures as v0.1.1's in every
 pixel; `verify-release` has the same steps and hasn't run yet), images' `verify` (passed in juicebox 2026-12-23) and communication's `release` tests (its
 workflow is on juicebox; no release has run it yet).
 
