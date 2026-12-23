@@ -7,7 +7,7 @@
 //   xcrun clang -O1 -o /tmp/signal-during-exec signal-during-exec.c && /tmp/signal-during-exec [children, default 500]
 //
 // Each child installs a SIGURG handler (ignored again once it has exec'd) and execs /usr/bin/true, while its parent sends
-// it SIGURG again and again. Every child must exit 0 (not yet run on a Mac).
+// it SIGURG again and again. Every child must exit 0 (as on a Mac VM: 300 of 300).
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
