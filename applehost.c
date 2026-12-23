@@ -838,14 +838,87 @@ static void client_memory_words(uint32_t connection, uint32_t reply_port, char* 
 // again, and getaddrinfo never answered. Here there is one answer: a path over the interface Linux's default route
 // names (loopback for a loopback address), satisfied for IPv4, with no policies, agents or flows of the kernel's.
 // A TLV is a byte of type and four of length, then the value.
-static struct { int used; int fd; uint8_t id[16]; uint16_t length; uint8_t parameters[1024]; } necp_clients[64];
+//
+// The clients: as many as a program makes. Network.framework makes one for every connection and removes few of them
+// (on a Mac, 1,207 of the 5,002 it made for 5,000 connections, though every connection was freed), so thousands may be
+// there at once, and a Mac holds 20,000 without complaint. (Here there was room for 64 until 2026-12-23: a program's
+// 64th connection, and every one after it, was reset.) They are kept 64 to a chunk, mapped when the ones before are
+// full; a client's ID says which it is, so none is looked for.
+struct necp_client { int fd; uint8_t id[16]; uint16_t length; uint8_t parameters[1024]; };
+struct necp_chunk { uint64_t taken, ready; struct necp_client clients[64]; }; // (a bit for each: ready once filled in)
+static struct necp_chunk* necp_chunks[1024];
 static uint32_t necp_made;
+
+// The client of this ID and descriptor (another descriptor's is not found, as on a Mac), or none.
+static struct necp_client* necp_find(int fd, const uint8_t* id, struct necp_chunk** in, uint64_t* bit)
+{
+	uint16_t slot;
+	memcpy(&slot, id + 4, 2);
+	struct necp_chunk* chunk = __atomic_load_n(&necp_chunks[slot / 64], __ATOMIC_ACQUIRE);
+	*bit = 1ull << (slot % 64);
+	*in = chunk;
+	if (!chunk || !(__atomic_load_n(&chunk->ready, __ATOMIC_ACQUIRE) & *bit))
+		return 0;
+	struct necp_client* client = &chunk->clients[slot % 64];
+	return client->fd == fd && memcmp(client->id, id, 16) == 0 ? client : 0;
+}
+
+// Not ready first, then free: whoever takes it next fills it in unseen. False if another thread was first.
+static bool necp_free(struct necp_chunk* chunk, uint64_t bit)
+{
+	if (!(__atomic_fetch_and(&chunk->ready, ~bit, __ATOMIC_ACQ_REL) & bit))
+		return false;
+	__atomic_fetch_and(&chunk->taken, ~bit, __ATOMIC_RELEASE);
+	return true;
+}
+
+static struct necp_client* necp_take(uint16_t* slot, struct necp_chunk** in, uint64_t* bit)
+{
+	for (int i = 0; i < 1024; i++)
+	{
+		struct necp_chunk* chunk = __atomic_load_n(&necp_chunks[i], __ATOMIC_ACQUIRE);
+		if (!chunk)
+		{
+			long mapped = linux_syscall(0, sizeof(struct necp_chunk), 3 /* read, write */, 0x22 /* private, anonymous */, -1, 0, 222 /* mmap */);
+			if (mapped < 0 && mapped >= -4095)
+				return 0;
+			if (__atomic_compare_exchange_n(&necp_chunks[i], &chunk, (struct necp_chunk*) mapped, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+				chunk = (struct necp_chunk*) mapped;
+			else // (another thread's is there, now in `chunk`)
+				linux_syscall(mapped, sizeof(struct necp_chunk), 0, 0, 0, 0, 215 /* munmap */);
+		}
+		for (uint64_t taken; ~(taken = __atomic_load_n(&chunk->taken, __ATOMIC_RELAXED));)
+		{
+			int at = __builtin_ctzll(~taken);
+			*bit = 1ull << at;
+			if (__atomic_fetch_or(&chunk->taken, *bit, __ATOMIC_ACQUIRE) & *bit)
+				continue; // (another thread took it first)
+			*slot = (uint16_t) (i * 64 + at);
+			*in = chunk;
+			return &chunk->clients[at];
+		}
+	}
+	return 0;
+}
 
 static long necp_open_here(void)
 {
 	// (a descriptor of its own, which a kqueue can watch and which never becomes readable: nothing here changes)
 	long fd = linux_syscall(0, 02000000 /* close on exec */, 0, 0, 0, 0, 19 /* eventfd2 */);
-	return fd < 0 ? -24 /* EMFILE */ : fd;
+	if (fd < 0)
+		return -24; // EMFILE
+	// A descriptor's clients go when it is closed. That isn't seen here, but a client of this new descriptor's number
+	// can only be of a closed one.
+	for (int i = 0; i < 1024; i++)
+	{
+		struct necp_chunk* chunk = __atomic_load_n(&necp_chunks[i], __ATOMIC_ACQUIRE);
+		if (!chunk)
+			break;
+		for (int at = 0; at < 64; at++)
+			if ((__atomic_load_n(&chunk->ready, __ATOMIC_ACQUIRE) & (1ull << at)) && chunk->clients[at].fd == (int) fd)
+				necp_free(chunk, 1ull << at);
+	}
+	return fd;
 }
 
 static int necp_interface(uint32_t* index, char name[16], uint32_t* address, uint32_t* netmask, uint32_t* broadcast, uint32_t* mtu, bool loopback)
@@ -912,60 +985,55 @@ static long necp_client_action_here(int fd, uint32_t action, uint8_t* id, size_t
 {
 	if (verbose)
 		LOG("applehost[%d]: necp_client_action %u on %d (id of %zu bytes, buffer of %zu)\n", trace_pid, action, fd, id_length, size);
-	int slot = -1;
-	if (id && id_length == 16 && action != 1)
-		for (int i = 0; i < 64; i++)
-			if (necp_clients[i].used && memcmp(necp_clients[i].id, id, 16) == 0)
-				slot = i;
+	struct necp_chunk* chunk = 0;
+	uint64_t bit = 0;
+	struct necp_client* client = id && id_length == 16 && action != 1 ? necp_find(fd, id, &chunk, &bit) : 0;
 	switch (action)
 	{
 	case 1: // add: the parameters in, the client's ID out
 	{
-		if (!id || id_length != 16 || size > sizeof(necp_clients[0].parameters))
+		uint16_t slot;
+		if (!id || id_length != 16 || !buffer || !size || size > sizeof(client->parameters))
 			return -22; // EINVAL
-		for (int i = 0; i < 64 && slot < 0; i++)
-			if (!__sync_lock_test_and_set(&necp_clients[i].used, 1))
-				slot = i;
-		if (slot < 0)
+		client = necp_take(&slot, &chunk, &bit);
+		if (!client)
 			return -12; // ENOMEM
 		uint32_t n = __sync_add_and_fetch(&necp_made, 1);
-		memset(necp_clients[slot].id, 0, 16);
-		memcpy(necp_clients[slot].id, "AGSM", 4);
-		necp_clients[slot].id[6] = 0x40, necp_clients[slot].id[8] = 0x80; // (a UUID of version 4, as far as its bits say)
+		memset(client->id, 0, 16);
+		memcpy(client->id, "AGSM", 4);
+		memcpy(client->id + 4, &slot, 2);
+		client->id[6] = 0x40, client->id[8] = 0x80; // (a UUID of version 4, as far as its bits say)
 		uint32_t pid = (uint32_t) linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */);
-		memcpy(necp_clients[slot].id + 9, &pid, 3);
-		memcpy(necp_clients[slot].id + 12, &n, 4);
-		necp_clients[slot].fd = fd;
-		necp_clients[slot].length = (uint16_t) size;
-		if (buffer && size)
-			memcpy(necp_clients[slot].parameters, buffer, size);
-		memcpy(id, necp_clients[slot].id, 16);
+		memcpy(client->id + 9, &pid, 3);
+		memcpy(client->id + 12, &n, 4);
+		client->fd = fd;
+		client->length = (uint16_t) size;
+		memcpy(client->parameters, buffer, size);
+		memcpy(id, client->id, 16);
+		__atomic_fetch_or(&chunk->ready, bit, __ATOMIC_RELEASE);
 		return 0;
 	}
 	case 2: // remove
-		if (slot < 0)
-			return -2; // ENOENT
-		necp_clients[slot].used = 0;
-		return 0;
+		return client && necp_free(chunk, bit) ? 0 : -2; // ENOENT
 	case 3: // copy the parameters
-		if (slot < 0)
+		if (!client)
 			return -2;
-		if (size < necp_clients[slot].length)
+		if (size < client->length)
 			return -22;
-		memcpy(buffer, necp_clients[slot].parameters, necp_clients[slot].length);
-		return necp_clients[slot].length;
+		memcpy(buffer, client->parameters, client->length);
+		return client->length;
 	case 4: // copy the result
 	{
-		if (slot < 0 || !buffer)
+		if (!client || !buffer)
 			return -2;
 		// where to: the remote address among the parameters, if there is one (type 13, a prefix's byte then a sockaddr)
 		bool loopback = false, six = false;
-		const uint8_t* p = necp_clients[slot].parameters;
-		for (size_t at = 0; at + 5 <= necp_clients[slot].length;)
+		const uint8_t* p = client->parameters;
+		for (size_t at = 0; at + 5 <= client->length;)
 		{
 			uint32_t length;
 			memcpy(&length, p + at + 1, 4);
-			if (at + 5 + length > necp_clients[slot].length)
+			if (at + 5 + length > client->length)
 				break;
 			if (p[at] == 13 && length >= 1 + 8)
 			{
@@ -986,7 +1054,7 @@ static long necp_client_action_here(int fd, uint32_t action, uint8_t* id, size_t
 		bool there = necp_interface(&index, name, &address, &netmask, &broadcast, &mtu, loopback) == 0;
 		bool satisfied = there && (loopback || !six); // (no IPv6 route out of a container here)
 		size_t at = 0;
-		at = necp_tlv(buffer, at, size, 1 /* the client's ID */, necp_clients[slot].id, 16);
+		at = necp_tlv(buffer, at, size, 1 /* the client's ID */, client->id, 16);
 		uint32_t policy = 1; // pass
 		at = necp_tlv(buffer, at, size, 2 /* the policy's result */, &policy, 4);
 		uint32_t flags = (satisfied ? 0x20 : 0) | 0x04 /* has IPv4 */ | (loopback ? 0x01 | 0x08 : 0);
@@ -1024,25 +1092,18 @@ static long necp_client_action_here(int fd, uint32_t action, uint8_t* id, size_t
 		// (What Network.framework asks before it opens a connection's socket, URLSession's among them: without it
 		// every such connection ended "No such file or directory". There is no nexus to give a flow here, so the
 		// framework goes on to a socket of its own, as it does on a Mac for a path without one.)
-		if (slot < 0)
+		if (!client)
 			return -2;
 		if (!buffer || size < 36)
 			return -22;
-		uint16_t flow_flags;
-		memcpy(&flow_flags, buffer + 32, 2);
-		if (flow_flags & 0x02) // the flow goes by the client's own ID
-			memcpy(buffer + 16, necp_clients[slot].id, 16);
-		else
-		{
-			uint32_t n = __sync_add_and_fetch(&necp_made, 1);
-			memcpy(buffer + 16, necp_clients[slot].id, 12);
-			buffer[16] = 'F';
-			memcpy(buffer + 28, &n, 4);
-		}
+		uint32_t n = __sync_add_and_fetch(&necp_made, 1);
+		memcpy(buffer + 16, client->id, 12);
+		buffer[16] = 'F';
+		memcpy(buffer + 28, &n, 4);
 		return 0;
 	}
-	case 18: // remove a flow
-		return slot < 0 ? -2 : 0;
+	case 18: // remove a flow: 0, whether or not there is one, as on a Mac
+		return 0;
 	case 16: // copy a client's result that has changed: none has
 	case 15:
 		return -2; // ENOENT
