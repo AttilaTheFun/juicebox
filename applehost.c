@@ -490,17 +490,21 @@ static bool as_the_user(long nr)
 	switch (nr)
 	{
 	case 5: case 277: case 398: case 463: case 464: // open, open_extended, open_nocancel, openat, openat_nocancel
+	case 216: case 441: case 484: // open_dprotected_np, guarded_open_np, guarded_open_dprotected_np
 	case 9: case 471: case 10: case 472: // link, linkat, unlink, unlinkat
 	case 128: case 465: case 488: // rename, renameat, renameatx_np
 	case 136: case 292: case 475: case 137: // mkdir, mkdir_extended, mkdirat, rmdir
 	case 57: case 474: case 58: case 473: // symlink, symlinkat, readlink, readlinkat
-	case 15: case 124: case 279: case 283: case 467: // chmod, fchmod, chmod_extended, fchmod_extended, fchmodat
+	case 15: case 124: case 282: case 283: case 467: // chmod, fchmod, chmod_extended, fchmod_extended, fchmodat
 	case 16: case 123: case 364: case 468: // chown, fchown, lchown, fchownat
 	case 200: case 138: case 139: // truncate, utimes, futimes
-	case 14: case 132: case 104: // mknod, mkfifo, bind (a socket's file)
+	case 34: case 35: // chflags, fchflags
+	case 14: case 132: case 553: case 554: case 104: // mknod, mkfifo, mkfifoat, mknodat, bind (a socket's file)
 	case 33: case 466: case 284: // access, faccessat, access_extended
 	case 338: case 340: case 470: case 341: case 342: // stat64, lstat64, fstatat64, stat64_extended, lstat64_extended
-	case 220: case 476: case 221: case 222: case 524: // getattrlist, getattrlistat, setattrlist, fsetattrlist, setattrlistat
+	case 188: case 190: case 469: case 217: case 218: // stat, lstat, fstatat, statv, lstatv
+	case 220: case 228: case 476: // getattrlist, fgetattrlist, getattrlistat
+	case 221: case 229: case 524: // setattrlist, fsetattrlist, setattrlistat
 	case 234: case 236: case 238: case 240: // getxattr, setxattr, removexattr, listxattr
 	case 237: case 239: // fsetxattr, fremovexattr
 	case 462: case 517: case 223: // clonefileat, fclonefileat, exchangedata
