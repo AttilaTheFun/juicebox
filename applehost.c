@@ -3631,6 +3631,12 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 	}
 	case SYS_fork:
 	case SYS_vfork:
+	{
+		// A signal waits until the child is one: its handler, run in the child before the child's thread has its entry
+		// below, had no thread register to switch to, or 0 (juicebox#187). Not the signals of a fault, nor SIGSYS (4, 5,
+		// 7, 8, 11, 31): they cannot wait.
+		unsigned long held = ~((1ul << 3) | (1ul << 4) | (1ul << 6) | (1ul << 7) | (1ul << 10) | (1ul << 30)), before = 0;
+		linux_syscall(0 /* SIG_BLOCK */, (long) &held, (long) &before, 8, 0, 0, LINUX_NR_rt_sigprocmask);
 		ret = bsd(nr, args);
 		if (ret == 0)
 		{
@@ -3655,7 +3661,9 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		}
 		else if (ret > 0)
 			mc->x[1] = 0;
+		linux_syscall(2 /* SIG_SETMASK */, (long) &before, 0, 8, 0, 0, LINUX_NR_rt_sigprocmask);
 		break;
+	}
 	case 116: // gettimeofday(time, zone, the mach time of that moment)
 		// XNU says both clocks at once, and libdispatch's timer thread takes this mach time for "now" when it
 		// wakes: in the program's ticks (see apple_ticks). In nanoseconds every timer on the uptime and the
@@ -4431,7 +4439,8 @@ static void* signal_enter(int sig, void* info, void* uc)
 {
 	uint64_t tp = get_tp();
 	struct thread_entry* t = thread_entry(linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid), false);
-	bool apple = t && tp != t->native_tp;
+	// (an entry whose native_tp isn't set yet is one being made, by the emulation: its register is Linux's already)
+	bool apple = t && t->native_tp && tp != t->native_tp;
 	if (apple)
 		set_tp(t->native_tp);
 	// (tracing: a fault, said here too: the program's own handlers, set through the emulation, replaced fault())
