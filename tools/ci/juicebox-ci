@@ -92,7 +92,9 @@ host_owners() {
 	local map="u:0:501:1 u:501:0:1 g:0:20:1 g:20:0:1" pid
 	pid=$(ps -eo pid=,args= | awk '$2 == "/sbin/launchd" {print $1; exit}')
 	[ -n "$pid" ] || return 1
-	chmod o+x "$(dirname "$DPREFIX")" # (the prefix is under root's home, closed to others: its folders are opened by path)
+	# (the prefix is under root's home, closed to others: its folders are opened by path. For its group too: a process of
+	# tester's that has wheel among its groups is judged by the group's bits, and with none it couldn't open "/")
+	chmod go+x "$(dirname "$DPREFIX")"
 	nsenter -t "$pid" -m bash -s "$DPREFIX" "$ROOT" "$map" <<'NS'
 prefix=$1 root=$2 map=$3 failed=0
 over() { [ -d "$1" ] && [ ! -L "$1" ] && { mount --bind -o "X-mount.idmap=$map" "$1" "$1" || failed=1; }; }

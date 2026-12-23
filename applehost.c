@@ -162,7 +162,8 @@ static uint32_t audit_port(int32_t session);
 static int32_t audit_session_of(uint32_t port);
 static void audit_enter(int32_t session);
 static long audit_spawn(long nr, long* args);
-static bool surface_open(uint32_t surface, int change);
+struct surface_memory { uint64_t address[3], size[3]; };
+static bool surface_open(uint32_t surface, int change, struct surface_memory* memory);
 static uint32_t surface_connection;
 
 // The root's mount flags as XNU gives them (f_flags of statfs): MNT_ROOTFS and MNT_LOCAL. The emulation's are Linux's
@@ -490,17 +491,21 @@ static bool as_the_user(long nr)
 	switch (nr)
 	{
 	case 5: case 277: case 398: case 463: case 464: // open, open_extended, open_nocancel, openat, openat_nocancel
+	case 216: case 441: case 484: // open_dprotected_np, guarded_open_np, guarded_open_dprotected_np
 	case 9: case 471: case 10: case 472: // link, linkat, unlink, unlinkat
 	case 128: case 465: case 488: // rename, renameat, renameatx_np
 	case 136: case 292: case 475: case 137: // mkdir, mkdir_extended, mkdirat, rmdir
 	case 57: case 474: case 58: case 473: // symlink, symlinkat, readlink, readlinkat
-	case 15: case 124: case 279: case 283: case 467: // chmod, fchmod, chmod_extended, fchmod_extended, fchmodat
+	case 15: case 124: case 282: case 283: case 467: // chmod, fchmod, chmod_extended, fchmod_extended, fchmodat
 	case 16: case 123: case 364: case 468: // chown, fchown, lchown, fchownat
 	case 200: case 138: case 139: // truncate, utimes, futimes
-	case 14: case 132: case 104: // mknod, mkfifo, bind (a socket's file)
+	case 34: case 35: // chflags, fchflags
+	case 14: case 132: case 553: case 554: case 104: // mknod, mkfifo, mkfifoat, mknodat, bind (a socket's file)
 	case 33: case 466: case 284: // access, faccessat, access_extended
 	case 338: case 340: case 470: case 341: case 342: // stat64, lstat64, fstatat64, stat64_extended, lstat64_extended
-	case 220: case 476: case 221: case 222: case 524: // getattrlist, getattrlistat, setattrlist, fsetattrlist, setattrlistat
+	case 188: case 190: case 469: case 217: case 218: // stat, lstat, fstatat, statv, lstatv
+	case 220: case 228: case 476: // getattrlist, fgetattrlist, getattrlistat
+	case 221: case 229: case 524: // setattrlist, fsetattrlist, setattrlistat
 	case 234: case 236: case 238: case 240: // getxattr, setxattr, removexattr, listxattr
 	case 237: case 239: // fsetxattr, fremovexattr
 	case 462: case 517: case 223: // clonefileat, fclonefileat, exchangedata
@@ -760,8 +765,9 @@ static long client_memory(uint32_t connection, uint32_t reply_port, uint32_t mem
 }
 
 // A surface's Mach port (IOSurfaceCreateMachPort; iokitd/AppleServices.mm, selector 35): iokitd answers a
-// word that names the surface ('APOR', the ID below), and the port is made here: a fileport of the small file of
-// iokitd's that names the surface, which goes to another program in a message as any port does.
+// word that names the surface ('APOR', the ID below), and the port is made here: a fileport of what iokitd gives for
+// it (one end of a socket pair that names the surface, whose last copy closing tells iokitd the port has no senders
+// left), which goes to another program in a message as any port does.
 static uint32_t surface_port(uint32_t connection, uint32_t reply_port, uint32_t surface)
 {
 	uint32_t ask[20] = { 0x1513, 36, connection, reply_port, 0, 3100, 0, 1, surface * 4 + 3 };
@@ -782,6 +788,13 @@ static uint32_t surface_of_port(uint32_t port)
 	uint64_t words[2] = { 0, 0 };
 	long read_args[9] = { fd, (long) words, sizeof(words), 0 };
 	long got = bsd(153 /* pread */, read_args);
+	if (got != sizeof(words))
+	{
+		// (iokitd's ports are sockets since its surfaces are freed: the name waits in the socket, read without taking
+		// it, MSG_PEEK | MSG_DONTWAIT, so that every lookup reads it; a file is read as before)
+		long peek_args[9] = { fd, (long) words, sizeof(words), 0x2 | 0x80, 0, 0 };
+		got = bsd(29 /* recvfrom */, peek_args);
+	}
 	long close_args[9] = { fd };
 	bsd(6 /* close */, close_args);
 	if (got != sizeof(words) || words[0] != 0x41535246504f5254ull)
@@ -795,8 +808,59 @@ static uint32_t surface_of_port(uint32_t port)
 // word becomes the address.
 static struct { uint32_t connection, type; uint64_t address; } client_maps[512];
 
+// The memory of a GPU connection's resources (types from 0x1000 on, by number: iokitd's kMemoryResources), a table for
+// each connection. A resource is named once, in the answer that makes it, so none is looked for here; its mapping is
+// kept to be undone when the program frees the resource (user_client_trap), as a Mac's kernel does.
+#define RESOURCE_MEMORY 0x1000
+#define RESOURCE_LIMIT 0x10000
+struct resource_memory { uint64_t address, size; };
+static struct { uint32_t connection; struct resource_memory* of; } resource_tables[64];
+static char resource_tables_lock;
+
+static struct resource_memory* resource_memory(uint32_t connection, uint32_t type, bool make)
+{
+	struct resource_memory* found = NULL;
+	if (type < RESOURCE_MEMORY || type >= RESOURCE_LIMIT)
+		return NULL;
+	while (__atomic_test_and_set(&resource_tables_lock, __ATOMIC_ACQUIRE))
+		;
+	for (unsigned i = 0; i < sizeof(resource_tables) / sizeof(resource_tables[0]); i++)
+	{
+		if (resource_tables[i].of && resource_tables[i].connection == connection)
+			found = &resource_tables[i].of[type];
+		else if (!resource_tables[i].of && make)
+		{
+			// (1 MB of addresses; a page of it is memory once written)
+			long table = linux_syscall(0, RESOURCE_LIMIT * sizeof(struct resource_memory), 3, 0x4022 /* private, anonymous, no reserve */, -1, 0, 222 /* mmap */);
+			if (table < 0 && table > -4096)
+				break;
+			resource_tables[i].connection = connection;
+			resource_tables[i].of = (struct resource_memory*) table;
+			found = &resource_tables[i].of[type];
+		}
+		if (found || !resource_tables[i].of)
+			break;
+	}
+	__atomic_clear(&resource_tables_lock, __ATOMIC_RELEASE);
+	return found;
+}
+
 static uint64_t client_memory_address(uint32_t connection, uint32_t reply_port, uint32_t type)
 {
+	if (type >= RESOURCE_MEMORY)
+	{
+		struct resource_memory made = { 0, 0 };
+		long result = client_memory(connection, reply_port, type, &made.address, &made.size);
+		if (verbose)
+			LOG("applehost[%d]: connection 0x%x, resource %u's memory = 0x%lx: 0x%llx + 0x%llx\n", trace_pid, connection, type - RESOURCE_MEMORY, result,
+				(unsigned long long) made.address, (unsigned long long) made.size);
+		if (result != 0)
+			return 0;
+		struct resource_memory* kept = resource_memory(connection, type, true);
+		if (kept)
+			*kept = made;
+		return made.address;
+	}
 	for (unsigned i = 0; i < sizeof(client_maps) / sizeof(client_maps[0]); i++)
 		if (client_maps[i].address && client_maps[i].connection == connection && client_maps[i].type == type)
 			return client_maps[i].address;
@@ -838,14 +902,87 @@ static void client_memory_words(uint32_t connection, uint32_t reply_port, char* 
 // again, and getaddrinfo never answered. Here there is one answer: a path over the interface Linux's default route
 // names (loopback for a loopback address), satisfied for IPv4, with no policies, agents or flows of the kernel's.
 // A TLV is a byte of type and four of length, then the value.
-static struct { int used; int fd; uint8_t id[16]; uint16_t length; uint8_t parameters[1024]; } necp_clients[64];
+//
+// The clients: as many as a program makes. Network.framework makes one for every connection and removes few of them
+// (on a Mac, 1,207 of the 5,002 it made for 5,000 connections, though every connection was freed), so thousands may be
+// there at once, and a Mac holds 20,000 without complaint. (Here there was room for 64 until 2026-12-23: a program's
+// 64th connection, and every one after it, was reset.) They are kept 64 to a chunk, mapped when the ones before are
+// full; a client's ID says which it is, so none is looked for.
+struct necp_client { int fd; uint8_t id[16]; uint16_t length; uint8_t parameters[1024]; };
+struct necp_chunk { uint64_t taken, ready; struct necp_client clients[64]; }; // (a bit for each: ready once filled in)
+static struct necp_chunk* necp_chunks[1024];
 static uint32_t necp_made;
+
+// The client of this ID and descriptor (another descriptor's is not found, as on a Mac), or none.
+static struct necp_client* necp_find(int fd, const uint8_t* id, struct necp_chunk** in, uint64_t* bit)
+{
+	uint16_t slot;
+	memcpy(&slot, id + 4, 2);
+	struct necp_chunk* chunk = __atomic_load_n(&necp_chunks[slot / 64], __ATOMIC_ACQUIRE);
+	*bit = 1ull << (slot % 64);
+	*in = chunk;
+	if (!chunk || !(__atomic_load_n(&chunk->ready, __ATOMIC_ACQUIRE) & *bit))
+		return 0;
+	struct necp_client* client = &chunk->clients[slot % 64];
+	return client->fd == fd && memcmp(client->id, id, 16) == 0 ? client : 0;
+}
+
+// Not ready first, then free: whoever takes it next fills it in unseen. False if another thread was first.
+static bool necp_free(struct necp_chunk* chunk, uint64_t bit)
+{
+	if (!(__atomic_fetch_and(&chunk->ready, ~bit, __ATOMIC_ACQ_REL) & bit))
+		return false;
+	__atomic_fetch_and(&chunk->taken, ~bit, __ATOMIC_RELEASE);
+	return true;
+}
+
+static struct necp_client* necp_take(uint16_t* slot, struct necp_chunk** in, uint64_t* bit)
+{
+	for (int i = 0; i < 1024; i++)
+	{
+		struct necp_chunk* chunk = __atomic_load_n(&necp_chunks[i], __ATOMIC_ACQUIRE);
+		if (!chunk)
+		{
+			long mapped = linux_syscall(0, sizeof(struct necp_chunk), 3 /* read, write */, 0x22 /* private, anonymous */, -1, 0, 222 /* mmap */);
+			if (mapped < 0 && mapped >= -4095)
+				return 0;
+			if (__atomic_compare_exchange_n(&necp_chunks[i], &chunk, (struct necp_chunk*) mapped, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+				chunk = (struct necp_chunk*) mapped;
+			else // (another thread's is there, now in `chunk`)
+				linux_syscall(mapped, sizeof(struct necp_chunk), 0, 0, 0, 0, 215 /* munmap */);
+		}
+		for (uint64_t taken; ~(taken = __atomic_load_n(&chunk->taken, __ATOMIC_RELAXED));)
+		{
+			int at = __builtin_ctzll(~taken);
+			*bit = 1ull << at;
+			if (__atomic_fetch_or(&chunk->taken, *bit, __ATOMIC_ACQUIRE) & *bit)
+				continue; // (another thread took it first)
+			*slot = (uint16_t) (i * 64 + at);
+			*in = chunk;
+			return &chunk->clients[at];
+		}
+	}
+	return 0;
+}
 
 static long necp_open_here(void)
 {
 	// (a descriptor of its own, which a kqueue can watch and which never becomes readable: nothing here changes)
 	long fd = linux_syscall(0, 02000000 /* close on exec */, 0, 0, 0, 0, 19 /* eventfd2 */);
-	return fd < 0 ? -24 /* EMFILE */ : fd;
+	if (fd < 0)
+		return -24; // EMFILE
+	// A descriptor's clients go when it is closed. That isn't seen here, but a client of this new descriptor's number
+	// can only be of a closed one.
+	for (int i = 0; i < 1024; i++)
+	{
+		struct necp_chunk* chunk = __atomic_load_n(&necp_chunks[i], __ATOMIC_ACQUIRE);
+		if (!chunk)
+			break;
+		for (int at = 0; at < 64; at++)
+			if ((__atomic_load_n(&chunk->ready, __ATOMIC_ACQUIRE) & (1ull << at)) && chunk->clients[at].fd == (int) fd)
+				necp_free(chunk, 1ull << at);
+	}
+	return fd;
 }
 
 static int necp_interface(uint32_t* index, char name[16], uint32_t* address, uint32_t* netmask, uint32_t* broadcast, uint32_t* mtu, bool loopback)
@@ -912,60 +1049,55 @@ static long necp_client_action_here(int fd, uint32_t action, uint8_t* id, size_t
 {
 	if (verbose)
 		LOG("applehost[%d]: necp_client_action %u on %d (id of %zu bytes, buffer of %zu)\n", trace_pid, action, fd, id_length, size);
-	int slot = -1;
-	if (id && id_length == 16 && action != 1)
-		for (int i = 0; i < 64; i++)
-			if (necp_clients[i].used && memcmp(necp_clients[i].id, id, 16) == 0)
-				slot = i;
+	struct necp_chunk* chunk = 0;
+	uint64_t bit = 0;
+	struct necp_client* client = id && id_length == 16 && action != 1 ? necp_find(fd, id, &chunk, &bit) : 0;
 	switch (action)
 	{
 	case 1: // add: the parameters in, the client's ID out
 	{
-		if (!id || id_length != 16 || size > sizeof(necp_clients[0].parameters))
+		uint16_t slot;
+		if (!id || id_length != 16 || !buffer || !size || size > sizeof(client->parameters))
 			return -22; // EINVAL
-		for (int i = 0; i < 64 && slot < 0; i++)
-			if (!__sync_lock_test_and_set(&necp_clients[i].used, 1))
-				slot = i;
-		if (slot < 0)
+		client = necp_take(&slot, &chunk, &bit);
+		if (!client)
 			return -12; // ENOMEM
 		uint32_t n = __sync_add_and_fetch(&necp_made, 1);
-		memset(necp_clients[slot].id, 0, 16);
-		memcpy(necp_clients[slot].id, "AGSM", 4);
-		necp_clients[slot].id[6] = 0x40, necp_clients[slot].id[8] = 0x80; // (a UUID of version 4, as far as its bits say)
+		memset(client->id, 0, 16);
+		memcpy(client->id, "AGSM", 4);
+		memcpy(client->id + 4, &slot, 2);
+		client->id[6] = 0x40, client->id[8] = 0x80; // (a UUID of version 4, as far as its bits say)
 		uint32_t pid = (uint32_t) linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */);
-		memcpy(necp_clients[slot].id + 9, &pid, 3);
-		memcpy(necp_clients[slot].id + 12, &n, 4);
-		necp_clients[slot].fd = fd;
-		necp_clients[slot].length = (uint16_t) size;
-		if (buffer && size)
-			memcpy(necp_clients[slot].parameters, buffer, size);
-		memcpy(id, necp_clients[slot].id, 16);
+		memcpy(client->id + 9, &pid, 3);
+		memcpy(client->id + 12, &n, 4);
+		client->fd = fd;
+		client->length = (uint16_t) size;
+		memcpy(client->parameters, buffer, size);
+		memcpy(id, client->id, 16);
+		__atomic_fetch_or(&chunk->ready, bit, __ATOMIC_RELEASE);
 		return 0;
 	}
 	case 2: // remove
-		if (slot < 0)
-			return -2; // ENOENT
-		necp_clients[slot].used = 0;
-		return 0;
+		return client && necp_free(chunk, bit) ? 0 : -2; // ENOENT
 	case 3: // copy the parameters
-		if (slot < 0)
+		if (!client)
 			return -2;
-		if (size < necp_clients[slot].length)
+		if (size < client->length)
 			return -22;
-		memcpy(buffer, necp_clients[slot].parameters, necp_clients[slot].length);
-		return necp_clients[slot].length;
+		memcpy(buffer, client->parameters, client->length);
+		return client->length;
 	case 4: // copy the result
 	{
-		if (slot < 0 || !buffer)
+		if (!client || !buffer)
 			return -2;
 		// where to: the remote address among the parameters, if there is one (type 13, a prefix's byte then a sockaddr)
 		bool loopback = false, six = false;
-		const uint8_t* p = necp_clients[slot].parameters;
-		for (size_t at = 0; at + 5 <= necp_clients[slot].length;)
+		const uint8_t* p = client->parameters;
+		for (size_t at = 0; at + 5 <= client->length;)
 		{
 			uint32_t length;
 			memcpy(&length, p + at + 1, 4);
-			if (at + 5 + length > necp_clients[slot].length)
+			if (at + 5 + length > client->length)
 				break;
 			if (p[at] == 13 && length >= 1 + 8)
 			{
@@ -986,7 +1118,7 @@ static long necp_client_action_here(int fd, uint32_t action, uint8_t* id, size_t
 		bool there = necp_interface(&index, name, &address, &netmask, &broadcast, &mtu, loopback) == 0;
 		bool satisfied = there && (loopback || !six); // (no IPv6 route out of a container here)
 		size_t at = 0;
-		at = necp_tlv(buffer, at, size, 1 /* the client's ID */, necp_clients[slot].id, 16);
+		at = necp_tlv(buffer, at, size, 1 /* the client's ID */, client->id, 16);
 		uint32_t policy = 1; // pass
 		at = necp_tlv(buffer, at, size, 2 /* the policy's result */, &policy, 4);
 		uint32_t flags = (satisfied ? 0x20 : 0) | 0x04 /* has IPv4 */ | (loopback ? 0x01 | 0x08 : 0);
@@ -1024,25 +1156,18 @@ static long necp_client_action_here(int fd, uint32_t action, uint8_t* id, size_t
 		// (What Network.framework asks before it opens a connection's socket, URLSession's among them: without it
 		// every such connection ended "No such file or directory". There is no nexus to give a flow here, so the
 		// framework goes on to a socket of its own, as it does on a Mac for a path without one.)
-		if (slot < 0)
+		if (!client)
 			return -2;
 		if (!buffer || size < 36)
 			return -22;
-		uint16_t flow_flags;
-		memcpy(&flow_flags, buffer + 32, 2);
-		if (flow_flags & 0x02) // the flow goes by the client's own ID
-			memcpy(buffer + 16, necp_clients[slot].id, 16);
-		else
-		{
-			uint32_t n = __sync_add_and_fetch(&necp_made, 1);
-			memcpy(buffer + 16, necp_clients[slot].id, 12);
-			buffer[16] = 'F';
-			memcpy(buffer + 28, &n, 4);
-		}
+		uint32_t n = __sync_add_and_fetch(&necp_made, 1);
+		memcpy(buffer + 16, client->id, 12);
+		buffer[16] = 'F';
+		memcpy(buffer + 28, &n, 4);
 		return 0;
 	}
-	case 18: // remove a flow
-		return slot < 0 ? -2 : 0;
+	case 18: // remove a flow: 0, whether or not there is one, as on a Mac
+		return 0;
 	case 16: // copy a client's result that has changed: none has
 	case 15:
 		return -2; // ENOENT
@@ -1067,8 +1192,29 @@ static long necp_client_action_here(int fd, uint32_t action, uint8_t* id, size_t
 // submission, the program's untouched zeros went over what the GPU had drawn a command buffer earlier, and an app
 // icon lost its highlights and its shadow. `seen` is what the program's pages held when last looked at.
 static struct { uint32_t connection; uint64_t from, to, length, seen; } own_buffers[512];
+static uint32_t own_buffers_lock; // (held while they are copied: a thread may free one, its memory with it, meanwhile)
 
-static void own_buffers_sync(uint32_t connection, int only)
+static void own_buffers_hold(void)
+{
+	while (__atomic_exchange_n(&own_buffers_lock, 1, __ATOMIC_ACQUIRE))
+		linux_syscall(0, 0, 0, 0, 0, 0, 124 /* sched_yield */);
+}
+
+static void own_buffers_let_go(void)
+{
+	__atomic_store_n(&own_buffers_lock, 0, __ATOMIC_RELEASE);
+}
+
+static void own_buffer_forget(int i)
+{
+	if (own_buffers[i].seen)
+		linux_syscall((long) own_buffers[i].seen, (long) own_buffers[i].length, 0, 0, 0, 0, 215 /* munmap */);
+	own_buffers[i].seen = 0;
+	own_buffers[i].length = 0;
+}
+
+// (with the lock held)
+static void own_buffers_sync_held(uint32_t connection, int only)
 {
 	enum { kPiece = 0x40000, kPage = 0x4000 };
 	long mem = -1;
@@ -1111,13 +1257,7 @@ static void own_buffers_sync(uint32_t connection, int only)
 				}
 			}
 			if (gone)
-			{
-				// (gone: the memory, or what it was copied to)
-				if (own_buffers[i].seen)
-					linux_syscall((long) own_buffers[i].seen, (long) own_buffers[i].length, 0, 0, 0, 0, 215 /* munmap */);
-				own_buffers[i].seen = 0;
-				own_buffers[i].length = 0;
-			}
+				own_buffer_forget(i); // (gone: the memory, or what it was copied to)
 		}
 		if (only >= 0)
 			break;
@@ -1126,6 +1266,13 @@ static void own_buffers_sync(uint32_t connection, int only)
 		linux_syscall((long) piece, kPiece, 0, 0, 0, 0, 215 /* munmap */);
 	if (mem >= 0)
 		linux_syscall(mem, 0, 0, 0, 0, 0, 57 /* close */);
+}
+
+static void own_buffers_sync(uint32_t connection)
+{
+	own_buffers_hold();
+	own_buffers_sync_held(connection, -1);
+	own_buffers_let_go();
 }
 
 // ... and the other way, once a submission's commands are done: what the GPU wrote into such a buffer (a copy from a
@@ -1138,6 +1285,7 @@ static void own_buffers_back(uint32_t connection)
 {
 	enum { kPage = 0x4000 };
 	long mem = -1;
+	own_buffers_hold();
 	for (int i = 0; i < (int) (sizeof(own_buffers) / sizeof(own_buffers[0])); i++)
 	{
 		if (!own_buffers[i].length || own_buffers[i].connection != connection || !own_buffers[i].seen)
@@ -1157,6 +1305,7 @@ static void own_buffers_back(uint32_t connection)
 			memcpy(seen + at, host + at, m);
 		}
 	}
+	own_buffers_let_go();
 	if (mem >= 0)
 		linux_syscall(mem, 0, 0, 0, 0, 0, 57 /* close */);
 }
@@ -1164,27 +1313,27 @@ static void own_buffers_back(uint32_t connection)
 static void own_buffer_made(uint32_t connection, uint64_t from, uint64_t to, uint64_t length)
 {
 	int slot = -1;
+	own_buffers_hold();
 	for (int i = 0; i < (int) (sizeof(own_buffers) / sizeof(own_buffers[0])); i++)
 	{
 		// (the same pages again: the buffer that was over them is gone)
 		if (own_buffers[i].length && own_buffers[i].connection == connection && own_buffers[i].from == from)
-		{
-			if (own_buffers[i].seen)
-				linux_syscall((long) own_buffers[i].seen, (long) own_buffers[i].length, 0, 0, 0, 0, 215 /* munmap */);
-			own_buffers[i].seen = 0;
-			own_buffers[i].length = 0;
-		}
+			own_buffer_forget(i);
 		if (slot < 0 && !own_buffers[i].length)
 			slot = i;
 	}
+	if (slot >= 0)
+	{
+		own_buffers[slot].connection = connection;
+		own_buffers[slot].from = from;
+		own_buffers[slot].to = to;
+		own_buffers[slot].length = length;
+		own_buffers[slot].seen = 0;
+		own_buffers_sync_held(connection, slot);
+	}
+	own_buffers_let_go();
 	if (slot < 0)
 		return;
-	own_buffers[slot].connection = connection;
-	own_buffers[slot].from = from;
-	own_buffers[slot].to = to;
-	own_buffers[slot].length = length;
-	own_buffers[slot].seen = 0;
-	own_buffers_sync(connection, slot);
 	if (verbose)
 		LOG("applehost[%d]: a GPU buffer over the program's memory at 0x%llx, 0x%llx bytes, is kept in step at 0x%llx\n", trace_pid,
 			(unsigned long long) from, (unsigned long long) length, (unsigned long long) to);
@@ -1200,7 +1349,25 @@ static long user_client_trap(long* a)
 {
 	uint32_t connection = (uint32_t) a[0], index = (uint32_t) a[1];
 	if (index == 0)
-		own_buffers_sync(connection, -1);
+		own_buffers_sync(connection);
+	// (IOSurfaceClientRelease: the client is gone, and its memory with it, below. Forgotten before iokitd hears of it,
+	// which may give the number to another surface.)
+	struct surface_memory released = {};
+	if (index == 4 && connection == surface_connection && a[2])
+		surface_open((uint32_t) a[2], -1, &released);
+	// (a resource of the GPU's is freed, by its number: the same)
+	struct resource_memory* resource = index == 1 && a[2] > 0 && a[2] < RESOURCE_LIMIT ? resource_memory(connection, RESOURCE_MEMORY + (uint32_t) a[2], false) : NULL;
+	if (resource && resource->address)
+	{
+		released.address[0] = resource->address;
+		released.size[0] = resource->size;
+		resource->address = 0;
+		own_buffers_hold();
+		for (int i = 0; i < (int) (sizeof(own_buffers) / sizeof(own_buffers[0])); i++)
+			if (own_buffers[i].length && own_buffers[i].connection == connection && own_buffers[i].to == released.address[0])
+				own_buffer_forget(i);
+		own_buffers_let_go();
+	}
 	long none[9] = { 0 };
 	uint32_t reply_port = (uint32_t) mach(26 /* mach_reply_port */, none);
 	uint32_t message[1200];
@@ -1270,8 +1437,12 @@ static long user_client_trap(long* a)
 	}
 	long drop[9] = { task_self_name, reply_port, 1 /* the receive right */, -1 };
 	mach(19 /* mach_port_mod_refs */, drop);
-	if (index == 4 && connection == surface_connection && a[2])
-		surface_open((uint32_t) a[2], -1); // (IOSurfaceClientRelease: the client is gone)
+	for (int k = 0; k < 3; k++)
+	{
+		long unmap[9] = { (long) released.address[k], (long) released.size[k] };
+		if (released.address[k])
+			bsd(73 /* munmap */, unmap);
+	}
 	if (verbose)
 		LOG("applehost[%d]: user client trap %u on 0x%x (%lx, %lx, %lx, %lx) = 0x%lx\n", trace_pid, index, connection, a[2], a[3], a[4], a[5], result);
 	if (index == 0)
@@ -1284,11 +1455,16 @@ static long user_client_trap(long* a)
 // takes its own record of the surface from its cache (IOSurfaceClientLookupFromMachPort). Given a whole record
 // again it made a second client for the surface and put that in the cache in place of the first, which others still
 // held: the simulator's render server, handed a surface by port that it had already, later used a client that had
-// been freed. A surface is open from its create or first lookup to the release of its client (trap 4).
+// been freed. A surface is open from its create or first lookup to the release of its client (trap 4). A kernel then
+// takes the surface's memory out of the task, so what was mapped here for it is kept with it, and unmapped then: left
+// mapped, the simulator's render server and its Metal host held every screen-sized surface they had ever been given.
 static uint32_t open_surfaces[4096];
+static struct surface_memory open_surfaces_memory[4096];
 static char open_surfaces_lock;
 
-static bool surface_open(uint32_t surface, int change)
+// Whether the surface is open; with change 1 it is from now on, with this memory, and with -1 no longer (its memory is
+// answered).
+static bool surface_open(uint32_t surface, int change, struct surface_memory* memory)
 {
 	while (__atomic_test_and_set(&open_surfaces_lock, __ATOMIC_ACQUIRE))
 		;
@@ -1300,14 +1476,20 @@ static bool surface_open(uint32_t surface, int change)
 		{
 			found = true;
 			if (change < 0)
+			{
 				open_surfaces[i] = 0;
+				*memory = open_surfaces_memory[i];
+			}
 			break;
 		}
 		if (!open_surfaces[i] && free_slot < 0)
 			free_slot = (int) i;
 	}
 	if (!found && change > 0 && free_slot >= 0)
+	{
 		open_surfaces[free_slot] = surface;
+		open_surfaces_memory[free_slot] = *memory;
+	}
 	__atomic_clear(&open_surfaces_lock, __ATOMIC_RELEASE);
 	return found;
 }
@@ -1494,7 +1676,7 @@ static long mach_msg2(long* a)
 	// program's memory are brought in step around it the same, see own_buffers)
 	bool submits = method_selector == 29;
 	if (submits)
-		own_buffers_sync(remote, -1);
+		own_buffers_sync(remote);
 	long ret = mach(MACH_TRAP_mach_msg_overwrite, args);
 	if (submits)
 		own_buffers_back(remote);
@@ -1597,7 +1779,7 @@ static long mach_msg2(long* a)
 			{
 				uint32_t surface = (uint32_t) record[0];
 				surface_connection = remote;
-				if ((method_selector == 4 || method_selector == 34) && surface_open(surface, 0))
+				if ((method_selector == 4 || method_selector == 34) && surface_open(surface, 0, NULL))
 				{
 					// (a lookup of a surface this process has: see open_surfaces)
 					record[0] = ~0ull;
@@ -1607,16 +1789,19 @@ static long mach_msg2(long* a)
 				}
 				else
 				{
-				surface_open(surface, 1);
+				struct surface_memory memory = {};
 				for (int k = 0; k < 3; k++)
 				{
 					uint64_t address = 0, size = 0;
 					long result = client_memory(remote, local, surface * 4 + k, &address, &size);
 					record[k] = result == 0 ? address : 0;
+					memory.address[k] = record[k];
+					memory.size[k] = size;
 					if (verbose)
 						LOG("applehost[%d]: surface %u, memory %d = 0x%lx: 0x%llx + 0x%llx\n", trace_pid, surface, k, result, address, size);
 				}
 				memcpy((char*) r + 40, record, sizeof(record));
+				surface_open(surface, 1, &memory);
 				}
 			}
 		}
