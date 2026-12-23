@@ -162,7 +162,8 @@ static uint32_t audit_port(int32_t session);
 static int32_t audit_session_of(uint32_t port);
 static void audit_enter(int32_t session);
 static long audit_spawn(long nr, long* args);
-static bool surface_open(uint32_t surface, int change);
+struct surface_memory { uint64_t address[3], size[3]; };
+static bool surface_open(uint32_t surface, int change, struct surface_memory* memory);
 static uint32_t surface_connection;
 
 // The root's mount flags as XNU gives them (f_flags of statfs): MNT_ROOTFS and MNT_LOCAL. The emulation's are Linux's
@@ -764,8 +765,9 @@ static long client_memory(uint32_t connection, uint32_t reply_port, uint32_t mem
 }
 
 // A surface's Mach port (IOSurfaceCreateMachPort; iokitd/AppleServices.mm, selector 35): iokitd answers a
-// word that names the surface ('APOR', the ID below), and the port is made here: a fileport of the small file of
-// iokitd's that names the surface, which goes to another program in a message as any port does.
+// word that names the surface ('APOR', the ID below), and the port is made here: a fileport of what iokitd gives for
+// it (one end of a socket pair that names the surface, whose last copy closing tells iokitd the port has no senders
+// left), which goes to another program in a message as any port does.
 static uint32_t surface_port(uint32_t connection, uint32_t reply_port, uint32_t surface)
 {
 	uint32_t ask[20] = { 0x1513, 36, connection, reply_port, 0, 3100, 0, 1, surface * 4 + 3 };
@@ -786,6 +788,13 @@ static uint32_t surface_of_port(uint32_t port)
 	uint64_t words[2] = { 0, 0 };
 	long read_args[9] = { fd, (long) words, sizeof(words), 0 };
 	long got = bsd(153 /* pread */, read_args);
+	if (got != sizeof(words))
+	{
+		// (iokitd's ports are sockets since its surfaces are freed: the name waits in the socket, read without taking
+		// it, MSG_PEEK | MSG_DONTWAIT, so that every lookup reads it; a file is read as before)
+		long peek_args[9] = { fd, (long) words, sizeof(words), 0x2 | 0x80, 0, 0 };
+		got = bsd(29 /* recvfrom */, peek_args);
+	}
 	long close_args[9] = { fd };
 	bsd(6 /* close */, close_args);
 	if (got != sizeof(words) || words[0] != 0x41535246504f5254ull)
@@ -799,8 +808,59 @@ static uint32_t surface_of_port(uint32_t port)
 // word becomes the address.
 static struct { uint32_t connection, type; uint64_t address; } client_maps[512];
 
+// The memory of a GPU connection's resources (types from 0x1000 on, by number: iokitd's kMemoryResources), a table for
+// each connection. A resource is named once, in the answer that makes it, so none is looked for here; its mapping is
+// kept to be undone when the program frees the resource (user_client_trap), as a Mac's kernel does.
+#define RESOURCE_MEMORY 0x1000
+#define RESOURCE_LIMIT 0x10000
+struct resource_memory { uint64_t address, size; };
+static struct { uint32_t connection; struct resource_memory* of; } resource_tables[64];
+static char resource_tables_lock;
+
+static struct resource_memory* resource_memory(uint32_t connection, uint32_t type, bool make)
+{
+	struct resource_memory* found = NULL;
+	if (type < RESOURCE_MEMORY || type >= RESOURCE_LIMIT)
+		return NULL;
+	while (__atomic_test_and_set(&resource_tables_lock, __ATOMIC_ACQUIRE))
+		;
+	for (unsigned i = 0; i < sizeof(resource_tables) / sizeof(resource_tables[0]); i++)
+	{
+		if (resource_tables[i].of && resource_tables[i].connection == connection)
+			found = &resource_tables[i].of[type];
+		else if (!resource_tables[i].of && make)
+		{
+			// (1 MB of addresses; a page of it is memory once written)
+			long table = linux_syscall(0, RESOURCE_LIMIT * sizeof(struct resource_memory), 3, 0x4022 /* private, anonymous, no reserve */, -1, 0, 222 /* mmap */);
+			if (table < 0 && table > -4096)
+				break;
+			resource_tables[i].connection = connection;
+			resource_tables[i].of = (struct resource_memory*) table;
+			found = &resource_tables[i].of[type];
+		}
+		if (found || !resource_tables[i].of)
+			break;
+	}
+	__atomic_clear(&resource_tables_lock, __ATOMIC_RELEASE);
+	return found;
+}
+
 static uint64_t client_memory_address(uint32_t connection, uint32_t reply_port, uint32_t type)
 {
+	if (type >= RESOURCE_MEMORY)
+	{
+		struct resource_memory made = { 0, 0 };
+		long result = client_memory(connection, reply_port, type, &made.address, &made.size);
+		if (verbose)
+			LOG("applehost[%d]: connection 0x%x, resource %u's memory = 0x%lx: 0x%llx + 0x%llx\n", trace_pid, connection, type - RESOURCE_MEMORY, result,
+				(unsigned long long) made.address, (unsigned long long) made.size);
+		if (result != 0)
+			return 0;
+		struct resource_memory* kept = resource_memory(connection, type, true);
+		if (kept)
+			*kept = made;
+		return made.address;
+	}
 	for (unsigned i = 0; i < sizeof(client_maps) / sizeof(client_maps[0]); i++)
 		if (client_maps[i].address && client_maps[i].connection == connection && client_maps[i].type == type)
 			return client_maps[i].address;
@@ -1132,8 +1192,29 @@ static long necp_client_action_here(int fd, uint32_t action, uint8_t* id, size_t
 // submission, the program's untouched zeros went over what the GPU had drawn a command buffer earlier, and an app
 // icon lost its highlights and its shadow. `seen` is what the program's pages held when last looked at.
 static struct { uint32_t connection; uint64_t from, to, length, seen; } own_buffers[512];
+static uint32_t own_buffers_lock; // (held while they are copied: a thread may free one, its memory with it, meanwhile)
 
-static void own_buffers_sync(uint32_t connection, int only)
+static void own_buffers_hold(void)
+{
+	while (__atomic_exchange_n(&own_buffers_lock, 1, __ATOMIC_ACQUIRE))
+		linux_syscall(0, 0, 0, 0, 0, 0, 124 /* sched_yield */);
+}
+
+static void own_buffers_let_go(void)
+{
+	__atomic_store_n(&own_buffers_lock, 0, __ATOMIC_RELEASE);
+}
+
+static void own_buffer_forget(int i)
+{
+	if (own_buffers[i].seen)
+		linux_syscall((long) own_buffers[i].seen, (long) own_buffers[i].length, 0, 0, 0, 0, 215 /* munmap */);
+	own_buffers[i].seen = 0;
+	own_buffers[i].length = 0;
+}
+
+// (with the lock held)
+static void own_buffers_sync_held(uint32_t connection, int only)
 {
 	enum { kPiece = 0x40000, kPage = 0x4000 };
 	long mem = -1;
@@ -1176,13 +1257,7 @@ static void own_buffers_sync(uint32_t connection, int only)
 				}
 			}
 			if (gone)
-			{
-				// (gone: the memory, or what it was copied to)
-				if (own_buffers[i].seen)
-					linux_syscall((long) own_buffers[i].seen, (long) own_buffers[i].length, 0, 0, 0, 0, 215 /* munmap */);
-				own_buffers[i].seen = 0;
-				own_buffers[i].length = 0;
-			}
+				own_buffer_forget(i); // (gone: the memory, or what it was copied to)
 		}
 		if (only >= 0)
 			break;
@@ -1191,6 +1266,13 @@ static void own_buffers_sync(uint32_t connection, int only)
 		linux_syscall((long) piece, kPiece, 0, 0, 0, 0, 215 /* munmap */);
 	if (mem >= 0)
 		linux_syscall(mem, 0, 0, 0, 0, 0, 57 /* close */);
+}
+
+static void own_buffers_sync(uint32_t connection)
+{
+	own_buffers_hold();
+	own_buffers_sync_held(connection, -1);
+	own_buffers_let_go();
 }
 
 // ... and the other way, once a submission's commands are done: what the GPU wrote into such a buffer (a copy from a
@@ -1203,6 +1285,7 @@ static void own_buffers_back(uint32_t connection)
 {
 	enum { kPage = 0x4000 };
 	long mem = -1;
+	own_buffers_hold();
 	for (int i = 0; i < (int) (sizeof(own_buffers) / sizeof(own_buffers[0])); i++)
 	{
 		if (!own_buffers[i].length || own_buffers[i].connection != connection || !own_buffers[i].seen)
@@ -1222,6 +1305,7 @@ static void own_buffers_back(uint32_t connection)
 			memcpy(seen + at, host + at, m);
 		}
 	}
+	own_buffers_let_go();
 	if (mem >= 0)
 		linux_syscall(mem, 0, 0, 0, 0, 0, 57 /* close */);
 }
@@ -1229,27 +1313,27 @@ static void own_buffers_back(uint32_t connection)
 static void own_buffer_made(uint32_t connection, uint64_t from, uint64_t to, uint64_t length)
 {
 	int slot = -1;
+	own_buffers_hold();
 	for (int i = 0; i < (int) (sizeof(own_buffers) / sizeof(own_buffers[0])); i++)
 	{
 		// (the same pages again: the buffer that was over them is gone)
 		if (own_buffers[i].length && own_buffers[i].connection == connection && own_buffers[i].from == from)
-		{
-			if (own_buffers[i].seen)
-				linux_syscall((long) own_buffers[i].seen, (long) own_buffers[i].length, 0, 0, 0, 0, 215 /* munmap */);
-			own_buffers[i].seen = 0;
-			own_buffers[i].length = 0;
-		}
+			own_buffer_forget(i);
 		if (slot < 0 && !own_buffers[i].length)
 			slot = i;
 	}
+	if (slot >= 0)
+	{
+		own_buffers[slot].connection = connection;
+		own_buffers[slot].from = from;
+		own_buffers[slot].to = to;
+		own_buffers[slot].length = length;
+		own_buffers[slot].seen = 0;
+		own_buffers_sync_held(connection, slot);
+	}
+	own_buffers_let_go();
 	if (slot < 0)
 		return;
-	own_buffers[slot].connection = connection;
-	own_buffers[slot].from = from;
-	own_buffers[slot].to = to;
-	own_buffers[slot].length = length;
-	own_buffers[slot].seen = 0;
-	own_buffers_sync(connection, slot);
 	if (verbose)
 		LOG("applehost[%d]: a GPU buffer over the program's memory at 0x%llx, 0x%llx bytes, is kept in step at 0x%llx\n", trace_pid,
 			(unsigned long long) from, (unsigned long long) length, (unsigned long long) to);
@@ -1265,7 +1349,25 @@ static long user_client_trap(long* a)
 {
 	uint32_t connection = (uint32_t) a[0], index = (uint32_t) a[1];
 	if (index == 0)
-		own_buffers_sync(connection, -1);
+		own_buffers_sync(connection);
+	// (IOSurfaceClientRelease: the client is gone, and its memory with it, below. Forgotten before iokitd hears of it,
+	// which may give the number to another surface.)
+	struct surface_memory released = {};
+	if (index == 4 && connection == surface_connection && a[2])
+		surface_open((uint32_t) a[2], -1, &released);
+	// (a resource of the GPU's is freed, by its number: the same)
+	struct resource_memory* resource = index == 1 && a[2] > 0 && a[2] < RESOURCE_LIMIT ? resource_memory(connection, RESOURCE_MEMORY + (uint32_t) a[2], false) : NULL;
+	if (resource && resource->address)
+	{
+		released.address[0] = resource->address;
+		released.size[0] = resource->size;
+		resource->address = 0;
+		own_buffers_hold();
+		for (int i = 0; i < (int) (sizeof(own_buffers) / sizeof(own_buffers[0])); i++)
+			if (own_buffers[i].length && own_buffers[i].connection == connection && own_buffers[i].to == released.address[0])
+				own_buffer_forget(i);
+		own_buffers_let_go();
+	}
 	long none[9] = { 0 };
 	uint32_t reply_port = (uint32_t) mach(26 /* mach_reply_port */, none);
 	uint32_t message[1200];
@@ -1335,8 +1437,12 @@ static long user_client_trap(long* a)
 	}
 	long drop[9] = { task_self_name, reply_port, 1 /* the receive right */, -1 };
 	mach(19 /* mach_port_mod_refs */, drop);
-	if (index == 4 && connection == surface_connection && a[2])
-		surface_open((uint32_t) a[2], -1); // (IOSurfaceClientRelease: the client is gone)
+	for (int k = 0; k < 3; k++)
+	{
+		long unmap[9] = { (long) released.address[k], (long) released.size[k] };
+		if (released.address[k])
+			bsd(73 /* munmap */, unmap);
+	}
 	if (verbose)
 		LOG("applehost[%d]: user client trap %u on 0x%x (%lx, %lx, %lx, %lx) = 0x%lx\n", trace_pid, index, connection, a[2], a[3], a[4], a[5], result);
 	if (index == 0)
@@ -1349,11 +1455,16 @@ static long user_client_trap(long* a)
 // takes its own record of the surface from its cache (IOSurfaceClientLookupFromMachPort). Given a whole record
 // again it made a second client for the surface and put that in the cache in place of the first, which others still
 // held: the simulator's render server, handed a surface by port that it had already, later used a client that had
-// been freed. A surface is open from its create or first lookup to the release of its client (trap 4).
+// been freed. A surface is open from its create or first lookup to the release of its client (trap 4). A kernel then
+// takes the surface's memory out of the task, so what was mapped here for it is kept with it, and unmapped then: left
+// mapped, the simulator's render server and its Metal host held every screen-sized surface they had ever been given.
 static uint32_t open_surfaces[4096];
+static struct surface_memory open_surfaces_memory[4096];
 static char open_surfaces_lock;
 
-static bool surface_open(uint32_t surface, int change)
+// Whether the surface is open; with change 1 it is from now on, with this memory, and with -1 no longer (its memory is
+// answered).
+static bool surface_open(uint32_t surface, int change, struct surface_memory* memory)
 {
 	while (__atomic_test_and_set(&open_surfaces_lock, __ATOMIC_ACQUIRE))
 		;
@@ -1365,14 +1476,20 @@ static bool surface_open(uint32_t surface, int change)
 		{
 			found = true;
 			if (change < 0)
+			{
 				open_surfaces[i] = 0;
+				*memory = open_surfaces_memory[i];
+			}
 			break;
 		}
 		if (!open_surfaces[i] && free_slot < 0)
 			free_slot = (int) i;
 	}
 	if (!found && change > 0 && free_slot >= 0)
+	{
 		open_surfaces[free_slot] = surface;
+		open_surfaces_memory[free_slot] = *memory;
+	}
 	__atomic_clear(&open_surfaces_lock, __ATOMIC_RELEASE);
 	return found;
 }
@@ -1559,7 +1676,7 @@ static long mach_msg2(long* a)
 	// program's memory are brought in step around it the same, see own_buffers)
 	bool submits = method_selector == 29;
 	if (submits)
-		own_buffers_sync(remote, -1);
+		own_buffers_sync(remote);
 	long ret = mach(MACH_TRAP_mach_msg_overwrite, args);
 	if (submits)
 		own_buffers_back(remote);
@@ -1662,7 +1779,7 @@ static long mach_msg2(long* a)
 			{
 				uint32_t surface = (uint32_t) record[0];
 				surface_connection = remote;
-				if ((method_selector == 4 || method_selector == 34) && surface_open(surface, 0))
+				if ((method_selector == 4 || method_selector == 34) && surface_open(surface, 0, NULL))
 				{
 					// (a lookup of a surface this process has: see open_surfaces)
 					record[0] = ~0ull;
@@ -1672,16 +1789,19 @@ static long mach_msg2(long* a)
 				}
 				else
 				{
-				surface_open(surface, 1);
+				struct surface_memory memory = {};
 				for (int k = 0; k < 3; k++)
 				{
 					uint64_t address = 0, size = 0;
 					long result = client_memory(remote, local, surface * 4 + k, &address, &size);
 					record[k] = result == 0 ? address : 0;
+					memory.address[k] = record[k];
+					memory.size[k] = size;
 					if (verbose)
 						LOG("applehost[%d]: surface %u, memory %d = 0x%lx: 0x%llx + 0x%llx\n", trace_pid, surface, k, result, address, size);
 				}
 				memcpy((char*) r + 40, record, sizeof(record));
+				surface_open(surface, 1, &memory);
 				}
 			}
 		}
