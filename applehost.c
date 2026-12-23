@@ -481,6 +481,38 @@ static struct thread_entry* thread_entry(long tid, bool make)
 
 typedef long (*call9)(long, long, long, long, long, long, long, long, long);
 
+// Permission bits. Every Mac process is Linux's root, which may do anything to any file. The calls that open, make,
+// remove and change files are made as the Mac's effective user, for people's accounts (501 on: the emulation's
+// __files_have_owners, which says why not the services'), and only those: what the emulation does for itself (its
+// memory through /proc/self/mem, its server's socket) stays root's.
+static bool as_the_user(long nr)
+{
+	switch (nr)
+	{
+	case 5: case 277: case 398: case 463: case 464: // open, open_extended, open_nocancel, openat, openat_nocancel
+	case 9: case 471: case 10: case 472: // link, linkat, unlink, unlinkat
+	case 128: case 465: case 488: // rename, renameat, renameatx_np
+	case 136: case 292: case 475: case 137: // mkdir, mkdir_extended, mkdirat, rmdir
+	case 57: case 474: case 58: case 473: // symlink, symlinkat, readlink, readlinkat
+	case 15: case 124: case 279: case 283: case 467: // chmod, fchmod, chmod_extended, fchmod_extended, fchmodat
+	case 16: case 123: case 364: case 468: // chown, fchown, lchown, fchownat
+	case 200: case 138: case 139: // truncate, utimes, futimes
+	case 14: case 132: case 104: // mknod, mkfifo, bind (a socket's file)
+	case 33: case 466: case 284: // access, faccessat, access_extended
+	case 338: case 340: case 470: case 341: case 342: // stat64, lstat64, fstatat64, stat64_extended, lstat64_extended
+	case 220: case 476: case 221: case 222: case 524: // getattrlist, getattrlistat, setattrlist, fsetattrlist, setattrlistat
+	case 234: case 236: case 238: case 240: // getxattr, setxattr, removexattr, listxattr
+	case 237: case 239: // fsetxattr, fremovexattr
+	case 462: case 517: case 223: // clonefileat, fclonefileat, exchangedata
+	case 12: // chdir
+		return true;
+	}
+	return false;
+}
+
+#define LINUX_NR_setfsuid 151
+#define LINUX_NR_setfsgid 152
+#define LINUX_NR_setgroups 159
 static long bsd(long nr, long* a)
 {
 	if (nr <= 0 || nr >= (long) kernel->bsd_count || !kernel->bsd_table[nr])
@@ -488,7 +520,27 @@ static long bsd(long nr, long* a)
 		LOG("applehost: BSD system call %ld is not emulated\n", nr);
 		return -78; // ENOSYS
 	}
-	return ((call9) kernel->bsd_table[nr])(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]);
+	call9 call = (call9) kernel->bsd_table[nr];
+	if (as_the_user(nr))
+	{
+		const long uid = ((call9) kernel->bsd_table[25 /* geteuid */])(0, 0, 0, 0, 0, 0, 0, 0, 0);
+		if (uid >= 501 && uid < 0x7fffffff)
+		{
+			const long gid = ((call9) kernel->bsd_table[43 /* getegid */])(0, 0, 0, 0, 0, 0, 0, 0, 0);
+			int groups[16];
+			const long count = ((call9) kernel->bsd_table[79 /* getgroups */])(16, (long) groups, 0, 0, 0, 0, 0, 0, 0);
+			if (count >= 0)
+				linux_syscall(count, (long) groups, 0, 0, 0, 0, LINUX_NR_setgroups);
+			// (each answers the one before: root, or the user, when a signal's handler makes a call inside another)
+			const long old_gid = linux_syscall(gid, 0, 0, 0, 0, 0, LINUX_NR_setfsgid);
+			const long old_uid = linux_syscall(uid, 0, 0, 0, 0, 0, LINUX_NR_setfsuid);
+			const long ret = call(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]);
+			linux_syscall(old_uid, 0, 0, 0, 0, 0, LINUX_NR_setfsuid);
+			linux_syscall(old_gid, 0, 0, 0, 0, 0, LINUX_NR_setfsgid);
+			return ret;
+		}
+	}
+	return call(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]);
 }
 
 static long mach(long nr, long* a)
