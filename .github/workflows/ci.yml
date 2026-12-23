@@ -71,7 +71,7 @@ jobs:
             echo "== $source"
             juicebox-ci run --timeout "$limit" -- /bin/bash -c 't=/tmp/$(basename "$1"); s=$1; shift; xcrun clang -O1 -fobjc-arc -o "$t" "$s" "$@" && cd /tmp && "$t"' check "$source" "$@"
           }
-          for t in many-events abort-group proc-exit-race timer-due-now signal-during-exec close-unread close-wakes close-reuse spawn-fileport first-wait-during-fork message-order workloop-messages host-side-links large-signature session-inheritance descriptor-limit; do
+          for t in many-events abort-group proc-exit-race timer-due-now signal-during-exec close-unread close-wakes close-reuse spawn-fileport first-wait-during-fork message-order workloop-messages host-side-links large-signature session-inheritance descriptor-limit machdup; do
             check 240 "tools/calls/$t.c"
           done
           check 60 tools/surfaces/surface-unmap.c -framework IOSurface -framework CoreFoundation
