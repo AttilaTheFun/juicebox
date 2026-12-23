@@ -531,11 +531,12 @@ static long bsd(long nr, long* a)
 			const long count = ((call9) kernel->bsd_table[79 /* getgroups */])(16, (long) groups, 0, 0, 0, 0, 0, 0, 0);
 			if (count >= 0)
 				linux_syscall(count, (long) groups, 0, 0, 0, 0, LINUX_NR_setgroups);
-			linux_syscall(gid, 0, 0, 0, 0, 0, LINUX_NR_setfsgid);
-			linux_syscall(uid, 0, 0, 0, 0, 0, LINUX_NR_setfsuid);
+			// (each answers the one before: root, or the user, when a signal's handler makes a call inside another)
+			const long old_gid = linux_syscall(gid, 0, 0, 0, 0, 0, LINUX_NR_setfsgid);
+			const long old_uid = linux_syscall(uid, 0, 0, 0, 0, 0, LINUX_NR_setfsuid);
 			const long ret = call(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]);
-			linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_setfsuid);
-			linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_setfsgid);
+			linux_syscall(old_uid, 0, 0, 0, 0, 0, LINUX_NR_setfsuid);
+			linux_syscall(old_gid, 0, 0, 0, 0, 0, LINUX_NR_setfsgid);
 			return ret;
 		}
 	}
