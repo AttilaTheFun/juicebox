@@ -8,6 +8,7 @@ builds with Xcode's clang inside a booted system, for the Mac side and (the firs
 | `readback.m` | a texture cleared to red by the GPU, read back ten ways: `getBytes`, a copy to a buffer, a copy to another texture, with mipmap levels, after a multisample resolve, over a buffer; with `READBACK_ALL=1` also heaps and an IOSurface (Mac side only) |
 | `surf.m` | a texture over an IOSurface, cleared to red: the surface's own bytes, and `getBytes` |
 | `metallayer.m` (+ `MetalLayer.app/Info.plist`) | an app for the simulator whose window is a Metal layer presenting green frames, under a red UIKit bar on blue: whether another process's Metal layer is composited (and whether an app installs and launches at all) |
+| `buffers-freed.m` | whether freed buffers' and textures' memory leaves the process (thousands made and freed), and that copies are still right after |
 | `heap.m` | what the device says a texture takes in a heap, and heaps of every kind with a texture and a buffer in each |
 
 ```sh
