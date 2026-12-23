@@ -27,11 +27,16 @@ concurrency:
 jobs:
   ci:
     runs-on: [self-hosted, ci]
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       JOBS: "8"
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      # (a script that lost its execute bit is passed over on PATH for the image's older copy: #193)
+      - name: CI's scripts are executable
+        run: |
+          lost=$(git grep -lI '^#!' -- tools/ci | xargs git ls-files -s -- | grep -v '^100755' || true)
+          [ -z "$lost" ] || { echo "::error::not executable: $lost"; exit 1; }
       - name: Build and install this checkout (Darling at DARLING_PIN, mtlvk, applehost)
         run: |
           bash install.sh "$RUNNER_TEMP/darling" > "$RUNNER_TEMP/install.log" 2>&1 || { tail -40 "$RUNNER_TEMP/install.log"; exit 1; }
@@ -50,14 +55,27 @@ jobs:
             export BOOT_START=$(date +%s)
             juicebox-ci up
             sleep 45
-            juicebox-ci run -e BOOT_START -- /bin/bash -c 'log show --start "$(date -j -f %s "$BOOT_START" "+%Y-%m-%d %H:%M:%S")" --predicate "eventMessage CONTAINS \"oot windows\"" | grep "No boot windows available"'
+            juicebox-ci run --timeout 120 -e BOOT_START -- /bin/bash -c 'log show --start "$(date -j -f %s "$BOOT_START" "+%Y-%m-%d %H:%M:%S")" --predicate "eventMessage CONTAINS \"oot windows\"" | grep "No boot windows available"'
           done
       - name: Apple's programs (processor features, clock, text and QR)
         run: |
-          juicebox-ci run -- /bin/bash -c 'cd tools/calls && xcrun clang -O1 -o /tmp/hw-optional hw-optional.c && /tmp/hw-optional && xcrun clang -O1 -o /tmp/kernel-clock kernel-clock.c && /tmp/kernel-clock'
-          juicebox-ci run -- /bin/bash -c 'xcrun swiftc -O -o /tmp/text-and-qr tools/vision/text-and-qr.swift && /tmp/text-and-qr'
-          juicebox-ci run -- /bin/bash -c 'xcrun clang -O1 -o /tmp/except-closed-fd tools/kqueue/except-closed-fd.c && /tmp/except-closed-fd'
-          juicebox-ci run -- /bin/bash -c 'xcrun clang -O1 -o /tmp/sock-connect-race tools/network/sock-connect-race.c && /tmp/sock-connect-race 2000'
+          juicebox-ci run --timeout 300 -- /bin/bash -c 'cd tools/calls && xcrun clang -O1 -o /tmp/hw-optional hw-optional.c && /tmp/hw-optional && xcrun clang -O1 -o /tmp/kernel-clock kernel-clock.c && /tmp/kernel-clock'
+          juicebox-ci run --timeout 300 -- /bin/bash -c 'xcrun swiftc -O -o /tmp/text-and-qr tools/vision/text-and-qr.swift && /tmp/text-and-qr'
+          juicebox-ci run --timeout 300 -- /bin/bash -c 'xcrun clang -O1 -o /tmp/except-closed-fd tools/kqueue/except-closed-fd.c && /tmp/except-closed-fd'
+          juicebox-ci run --timeout 300 -- /bin/bash -c 'xcrun clang -O1 -o /tmp/sock-connect-race tools/network/sock-connect-race.c && /tmp/sock-connect-race 2000'
+      # Tests of what went wrong before; each exits 0 as on a Mac.
+      - name: Kernel, files and graphics (tools/calls, tools/surfaces, tools/metal)
+        run: |
+          check() { # <time limit> <source> [clang's arguments]
+            local limit=$1 source=$2; shift 2
+            echo "== $source"
+            juicebox-ci run --timeout "$limit" -- /bin/bash -c 't=/tmp/$(basename "$1"); s=$1; shift; xcrun clang -O1 -fobjc-arc -o "$t" "$s" "$@" && cd /tmp && "$t"' check "$source" "$@"
+          }
+          for t in many-events abort-group proc-exit-race timer-due-now signal-during-exec close-unread close-wakes close-reuse; do
+            check 240 "tools/calls/$t.c"
+          done
+          check 60 tools/surfaces/surface-unmap.c -framework IOSurface -framework CoreFoundation
+          check 120 tools/metal/buffers-freed.m -framework Foundation -framework Metal
       - name: Swift packages in macOS (build_tools, server_kit, swift_sql)
         env:
           DARLING_FDCHECK: log
