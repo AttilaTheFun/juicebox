@@ -58,6 +58,19 @@ A fix that upstream should have goes from a branch of its own, one commit on the
 default branch with a test where one fits; the Upstream session files it as Logan (darlinghq for Darling's own code,
 x86Sim for code only x86Sim's fork has; steelbrain/metal2vulkan for metal2vulkan's).
 
+## Linux signals juicebox keeps for itself
+
+A Mac program never sees these. Nothing outside may send them to a Mac process, and nothing new in the forks may take
+one of them (`sigexc.h` in darling-xnu names the first four).
+
+| signal | what for |
+|---|---|
+| SIGRTMIN | darlingserver suspends a thread, or interrupts its wait to cancel it |
+| SIGRTMIN+1 | darlingserver has the process make a call for it (S2C) |
+| SIGRTMIN+2 | a debugger's stop (PT_ATTACHEXC) |
+| SIGRTMIN+3 | another thread closes the descriptor this one waits on (`fd_wait.c`) |
+| SIGSYS | a program's own system calls (`svc #0x80`), from the seccomp filter to applehost |
+
 ## What became of the patch scripts
 
 Each step that install.sh took at 698e03a004b9 is one commit in each fork it changed. Why each change is there is said in
