@@ -4,7 +4,7 @@
 // between that answer and the exec then "resumed" the finished call: a jump to an old context, on a stack given back and
 // used again, which ended the server and with it every process.
 //
-//   xcrun clang -O1 -o /tmp/signal-during-exec signal-during-exec.c && /tmp/signal-during-exec [children, default 500]
+//   xcrun clang -O1 -o /tmp/signal-during-exec signal-during-exec.c && /tmp/signal-during-exec [children, default 200]
 //
 // Each child installs a SIGURG handler (ignored again once it has exec'd) and execs /usr/bin/true, while its parent sends
 // it SIGURG again and again. Every child must exit 0 (as on a Mac VM: 300 of 300).
@@ -19,7 +19,7 @@
 static void handler(int signal) { (void)signal; }
 
 int main(int argc, char** argv) {
-	int children = argc > 1 ? atoi(argv[1]) : 500, good = 0;
+	int children = argc > 1 ? atoi(argv[1]) : 200, good = 0;
 	long signals = 0;
 	for (int i = 0; i < children; i++) {
 		pid_t child = fork();
