@@ -160,7 +160,8 @@ run() {
 	local began=$SECONDS
 	while [ ! -f "$Q/$id.rc" ]; do
 		kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null || { kill $tailer; die "the boot ended under the command"; }
-		if ! pgrep -x darlingserver > /dev/null; then
+		# (a zombie has ended too: where nothing reaps it, it stayed and this waited for the whole limit)
+		if ! ps -o stat= -C darlingserver | grep -qv '^Z'; then
 			sleep 1; kill $tailer 2>/dev/null
 			echo "juicebox-ci: darlingserver ended under the command: every call fails from here (juicebox#175); failing now" >&2
 			exit 125
