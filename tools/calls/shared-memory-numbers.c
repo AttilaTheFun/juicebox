@@ -105,6 +105,52 @@ static void check(int file, bool darling)
 	munmap(memory, size);
 }
 
+static int* map_of(mach_port_t entry)
+{
+	mach_vm_address_t address = 0;
+	kern_return_t kr = mach_vm_map(mach_task_self(), &address, size, 0, VM_FLAGS_ANYWHERE, entry, 0, FALSE, VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE);
+	return kr == KERN_SUCCESS ? (int*) address : NULL;
+}
+
+// The opposite: memory that is shared stays shared. A write to any of these is seen in all the others: the memory, its
+// entry's mapping, the mapping of a second entry made of the memory (shared by then), and that of one made of a mapping.
+static int not_shared(int* memory, const char* what, bool darling)
+{
+	enum { ALL = 4 };
+	int* seen[ALL] = { memory };
+	int wrong = 0;
+	size_t last = size / sizeof(int) - 1;
+	memory[0] = memory[last] = 1;
+	seen[1] = map_of(entry_of(memory, size));
+	seen[2] = map_of(entry_of(memory, size));
+	seen[3] = seen[1] ? map_of(entry_of(seen[1], size)) : NULL;
+	for (int i = 0; i < ALL; i++)
+		for (int j = 0; j < ALL; j++)
+		{
+			if (!seen[i] || !seen[j])
+			{
+				wrong++;
+				continue;
+			}
+			int mark = 1000 + 10 * i + j;
+			((volatile int*) seen[i])[0] = mark;
+			((volatile int*) seen[i])[last] = -mark;
+			wrong += ((volatile int*) seen[j])[0] != mark || ((volatile int*) seen[j])[last] != -mark;
+		}
+	if (darling)
+	{
+		// (and the descriptor is said to be the memory itself, and is)
+		uint64_t offset = 0;
+		uint32_t same = 0;
+		int mark = 0, descriptor = (int) syscall(599, memory, (uint64_t) size, &offset, &same);
+		((volatile int*) memory)[0] = 77;
+		wrong += descriptor < 0 || !same || pread(descriptor, &mark, sizeof(mark), (off_t) offset) != sizeof(mark) || mark != 77;
+		close(descriptor);
+	}
+	printf("%s: %s\n", what, wrong ? "NOT SHARED" : "shared");
+	return wrong;
+}
+
 int main(int argc, char** argv)
 {
 	int seconds = argc > 1 ? atoi(argv[1]) : 120, met = 0;
@@ -114,6 +160,17 @@ int main(int argc, char** argv)
 	size = 4 * (size_t) getpagesize();
 	signal(SIGBUS, faulted);
 	signal(SIGSEGV, faulted);
+	int apart = 0;
+	vm_address_t allocated = 0;
+	vm_allocate(mach_task_self(), &allocated, size, VM_FLAGS_ANYWHERE);
+	apart += not_shared((int*) allocated, "allocated memory", darling);
+	apart += not_shared(mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0), "anonymous shared memory", darling);
+	int posix = object();
+	ftruncate(posix, (off_t) size);
+	// (juicebox: the entry of one is a copy, see docs/burndown.md, S37: said, not counted)
+	int copied = not_shared(mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, posix, 0), "a POSIX shared memory object", darling);
+	if (!darling)
+		apart += copied;
 	if (!darling)
 		for (int i = 0; i < 20000; i++)
 		{
@@ -153,5 +210,5 @@ int main(int argc, char** argv)
 		printf("%d of %d numbers met, up to %llu of %llu\n", met, MINE, at, last);
 	}
 	printf("%d objects: %d mapped as other memory, %d died reading, %d not shared, %d handed over as other memory\n", checked, other, died, failed, handed);
-	return checked < MINE / 2 || other || died || failed || handed;
+	return checked < MINE / 2 || apart || other || died || failed || handed;
 }
