@@ -54,6 +54,11 @@ as a Mac's GPU does (measured black-box, tools/gpu-precision/FINDINGS.md):
     - Visor's icon: 9,137 differing pixels (10,000 before); rendering took 19 s against 17 s (one run each).
     It isn't exact because the Mac's reciprocal of the area is one 25-bit unit off for about one triangle in ten.
 
+  - a compute shader may use 128 KiB of shared memory, where llvmpipe says 32 KiB. A Mac's limit is 32 KiB too, and
+    mtlvk still tells apps that, but metal2vulkan keeps the scratch of the simdgroups it emulates in the same memory.
+    macOS's own blur (32 × 32 threads, 32 simdgroups) had room for 31 and was refused, so the shadow of a text or an
+    image, and `.blur()`, were missing from every window (docs/burndown.md, S44).
+
   Every case above but the interpolation now matches a Mac in all of the measured values (tools/gpu-precision:
   exact.swift, sample8.swift, half1d/half2d/r16f2d.swift); before the patch, for example, 32,668–41,107 of 65,536 blended RGBA16Float values did.
 

@@ -1951,7 +1951,18 @@
  
  #include "frontend/sw_winsys.h"
  
-@@ -902,6 +904,16 @@ lp_disk_cache_create(struct llvmpipe_screen *screen)
+@@ -174,7 +176,9 @@ llvmpipe_init_compute_caps(struct pipe_screen *screen)
+ 
+    caps->max_threads_per_block = 1024;
+ 
+-   caps->max_local_size = 32768;
++   /* juicebox: more than an Apple GPU's 32 KiB; a kernel whose simdgroups metal2vulkan emulates keeps
++    * their scratch here, beside its own memory. lp_state_cs.c allocates only what a shader asks. */
++   caps->max_local_size = 131072;
+    caps->grid_dimension = 3;
+    caps->max_global_size = 1ull << 31;
+    caps->max_mem_alloc_size = 1ull << 31;
+@@ -902,6 +906,16 @@ lp_disk_cache_create(struct llvmpipe_screen *screen)
        return;
  
     _mesa_blake3_update(&ctx, &gallivm_perf, sizeof(gallivm_perf));
