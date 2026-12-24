@@ -2648,15 +2648,15 @@ static void drop_container(void)
 		linux_syscall(-100, (long) file, 0, 0, 0, 0, 35 /* unlinkat */);
 }
 
-// its length without the 0 at its end; 0 when the process has none
-static size_t container_of(long pid, char* container, size_t room)
+// its length without the 0 at its end; 0 when the process has none, -1 when it is in no sandbox at all
+static long container_of(long pid, char* container, size_t room)
 {
 	for (int up = 0; up < 16 && pid > 1; up++)
 	{
 		char file[96];
 		long parent;
 		if (!container_file(pid, file, sizeof(file), &parent))
-			return 0;
+			return -1;
 		long fd = linux_syscall(-100, (long) file, 02000000 /* read, close on exec */, 0, 0, 0, 56 /* openat */);
 		if (fd >= 0)
 		{
@@ -2667,7 +2667,7 @@ static size_t container_of(long pid, char* container, size_t room)
 		}
 		pid = parent;
 	}
-	return 0;
+	return -1;
 }
 
 static int event_sockets[8], event_socket_count;
@@ -3857,8 +3857,30 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 					bool named = args[1] == 0 && given && given[2] && given[3] && given[3] < 1024 && *(const char*) given[2] == '/';
 					keep_container(named ? (const char*) given[2] : NULL, named ? strnlen((const char*) given[2], given[3]) : 0);
 				}
-				else if (args[1] == 2 && check && check[0] && !check[2] && applied && (check[1] == 0 || (pid_t) check[1] == getpid()))
-					*(uint64_t*) check[0] = 1; // (the answer goes where the first word points; the call itself returns 0)
+				else if (args[1] == 2 && check && check[0] && !check[2])
+				{
+					// (another process is asked about too: cfprefsd keeps the settings of one in a sandbox in its container)
+					char container[1024];
+					bool itself = check[1] == 0 || (pid_t) check[1] == getpid();
+					if ((itself && applied) || container_of(itself ? getpid() : (long) (int) check[1], container, sizeof(container)) >= 0)
+						*(uint64_t*) check[0] = 1; // (the answer goes where the first word points; the call itself returns 0)
+				}
+				else if (args[1] == 2 && check && check[0] && check[2] && check[4] && strncmp((const char*) check[2], "user-preference-", 16) == 0)
+				{
+					// May it use the user's own settings of a domain (the fifth word)? cfprefsd asks before each use, and
+					// where the answer is no (1), as a Mac's is for a sandboxed app's own settings, keeps them in its
+					// container. Told yes, it kept them in ~/Library/Preferences. (No for those alone: what else a
+					// profile allows isn't read here. A container's name is its app's bundle identifier.)
+					char container[1024];
+					const char* domain = (const char*) check[4];
+					size_t length = strnlen(domain, sizeof(container));
+					if (length && container_of(check[1] ? (long) (int) check[1] : getpid(), container, sizeof(container)) > 0)
+					{
+						const char* in = strstr(container, "/Library/Containers/");
+						if (in && strncmp(in + 20, domain, length) == 0 && in[20 + length] == '/')
+							*(uint64_t*) check[0] = 1;
+					}
+				}
 				// (its call 5 issues an extension: a token, a string that lets another process past its sandbox for
 				// one path or service. What is asked: the class, the type, the path or name, flags, then the buffer
 				// (0x3ff0 bytes, not cleared) for the token. With no sandbox a token opens nothing and needs to
@@ -3880,12 +3902,12 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			if (args[0] && strcmp((const char*) args[0], "Sandbox") == 0 && args[1] == 4 && whose && whose[2])
 			{
 				char container[1024];
-				size_t length = container_of(whose[0] ? (long) (int) whose[0] : getpid(), container, sizeof(container));
-				if (length)
+				long length = container_of(whose[0] ? (long) (int) whose[0] : getpid(), container, sizeof(container));
+				if (length > 0)
 				{
-					if (whose[3] > length)
+					if (whose[3] > (uint64_t) length)
 						memcpy((void*) whose[2], container, length + 1);
-					ret = whose[3] > length ? 0 : -34 /* ERANGE */;
+					ret = whose[3] > (uint64_t) length ? 0 : -34 /* ERANGE */;
 				}
 			}
 			// Quarantine (the policy behind downloaded files' flags): not a policy that Darling has; nothing is

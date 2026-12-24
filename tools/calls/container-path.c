@@ -35,7 +35,8 @@ int main(int argc, char** argv)
 	}
 	int status = 1;
 	waitpid(child, &status, 0);
-	CFPreferencesSetAppValue(CFSTR("kept"), CFSTR("here"), kCFPreferencesCurrentApplication);
+	CFStringRef kept = CFStringCreateWithCString(NULL, argc > 2 ? argv[2] : "here", kCFStringEncodingUTF8); // (new each time)
+	CFPreferencesSetAppValue(CFSTR("kept"), kept, kCFPreferencesCurrentApplication);
 	CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
 	fflush(stdout);
 	if (argc > 1)
