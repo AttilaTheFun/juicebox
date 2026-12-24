@@ -55,7 +55,7 @@ int main(int c, char **v) {
 	lg = fopen("/private/tmp/interrupted-sim.log", "w"); fclose(lg); lg = fopen("/private/tmp/interrupted-sim.log", "a"); setvbuf(stdout, 0, _IONBF, 0); int bad = 0;
 	mach_port_t p = 0; bootstrap_look_up(bootstrap_port, NAME, &p);
 	xpc_object_t (*mk)(mach_port_t) = dlsym(RTLD_DEFAULT, "xpc_endpoint_create_mach_port_4sim"); printf("service port %#x, 4sim %d\n", p, mk != 0);
-	enum { N = 6 }; int rounds = c > 1 ? atoi(v[1]) : 12, first = 0, dead = 0, deadfirst = 0, total = 0; static xpc_connection_t cs[N]; static double heard[N], reply[N];
+	enum { N = 6 }; int rounds = c > 1 ? atoi(v[1]) : 12, first = 0, dead = 0, deadfirst = 0, total = 0, failed = 0; static xpc_connection_t cs[N]; static double heard[N], reply[N];
 	for (int i = 0; i < N; i++) cs[i] = 0;
 	for (int round = 0; round < rounds; round++) {
 		__block int pid = 0; static int prev[N];
@@ -63,11 +63,12 @@ int main(int c, char **v) {
 			if (!cs[i]) { cs[i] = xpc_connection_create_from_endpoint(mk(p)); xpc_connection_set_event_handler(cs[i], ^(xpc_object_t e) { heard[i] = now(); LG("C conn %d heard %s\n", i, e == XPC_ERROR_CONNECTION_INTERRUPTED ? "interrupted" : "other"); }); xpc_connection_resume(cs[i]); prev[i] = 0; }
 			__block int ok = 0; dispatch_semaphore_t s = dispatch_semaphore_create(0); xpc_object_t m = xpc_dictionary_create(0, 0, 0); xpc_dictionary_set_int64(m, "conn", i); xpc_dictionary_set_int64(m, "round", round);
 			xpc_connection_send_message_with_reply(cs[i], m, dispatch_get_global_queue(0, 0), ^(xpc_object_t r) { if (xpc_get_type(r) == XPC_TYPE_DICTIONARY) { ok = 1; pid = (int) xpc_dictionary_get_int64(r, "pid"); } dispatch_semaphore_signal(s); });
-			if (dispatch_semaphore_wait(s, dispatch_time(0, i ? 1e9 : 12e9)) || !ok) { dead++; LG("C round %d conn %d DEAD\n", round, i); if (deadlog++ < 2) { ports("C"); kill(pid ? pid : lastpid, SIGUSR1); } deadfirst += prev[i] == 1; printf("round %d: connection %d is dead (its reply came %s)\n", round, i, prev[i] == 1 ? "first" : "second"); xpc_connection_cancel(cs[i]); cs[i] = 0; }
+			if (dispatch_semaphore_wait(s, dispatch_time(0, i ? 1e9 : 12e9)) || !ok) { dead++; LG("C round %d conn %d DEAD\n", round, i); if (deadlog++ < 2) { ports("C"); int ask = pid > 0 ? pid : lastpid; if (ask > 0) kill(ask, SIGUSR1); } deadfirst += prev[i] == 1; printf("round %d: connection %d is dead (its reply came %s)\n", round, i, prev[i] == 1 ? "first" : "second"); xpc_connection_cancel(cs[i]); cs[i] = 0; }
 		}
+		if (pid <= 0) { failed++; printf("round %d: no connection was answered, so there is no service to kill\n", round); continue; } // (never kill(0): that is this test's own group)
 		for (int i = 0; i < N; i++) { heard[i] = reply[i] = 0; if (!cs[i]) continue; xpc_object_t m = xpc_dictionary_create(0, 0, 0); xpc_dictionary_set_int64(m, "conn", i); xpc_dictionary_set_int64(m, "round", round); xpc_dictionary_set_bool(m, "keep", 1); xpc_connection_send_message_with_reply(cs[i], m, 0, ^(xpc_object_t r) { reply[i] = now(); }); }
 		usleep(100000); lastpid = pid; LG("C kills %d\n", pid); kill(pid, SIGKILL); usleep(20000); ports("C after 20 ms"); usleep(380000); ports("C after 400 ms");
 		for (int i = 0; i < N; i++) if (cs[i]) { total++; prev[i] = reply[i] && (!heard[i] || reply[i] < heard[i]) ? 1 : 2; first += prev[i] == 1; }
 	}
-	printf("%d deaths: the reply came first %d times; %d connections went dead, %d of them with the reply first\n", total, first, dead, deadfirst); return dead != 0;
+	printf("%d deaths: the reply came first %d times; %d connections went dead, %d of them with the reply first; %d rounds without an answer\n", total, first, dead, deadfirst, failed); return dead || failed;
 }

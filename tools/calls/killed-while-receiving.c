@@ -60,7 +60,9 @@ int main(int argc, char **argv) {
 	long kills = 0, failed = 0;
 	time_t start = time(NULL);
 	for (int i = 0; i < atOnce; i++) {
-		if (fork() != 0) continue;
+		pid_t killer = fork();
+		if (killer < 0) failed++;
+		if (killer != 0) continue;
 		long mine = 0;
 		srandom((unsigned)getpid());
 		volatile long *count = taken + 8 * (i + 1), *result = taken + 8 * (i + 1) + 1;
@@ -68,11 +70,17 @@ int main(int argc, char **argv) {
 			long before = *count;
 			pid_t child = fork();
 			if (child == 0) receives(count);
+			if (child < 0) { // (and never kill(-1): that is every process there is)
+				result[1]++;
+				usleep(10000);
+				continue;
+			}
 			int status = 0;
+			pid_t ended = 0;
 			// (busy: a hundred messages in, and then a little longer)
-			while (*count - before < 100 && waitpid(child, &status, WNOHANG) == 0) usleep(200);
+			while (*count - before < 100 && (ended = waitpid(child, &status, WNOHANG)) == 0) usleep(200);
 			usleep((useconds_t)(random() % 2000));
-			if (kill(child, SIGKILL) == 0) waitpid(child, &status, 0);
+			if (ended == 0 && kill(child, SIGKILL) == 0) waitpid(child, &status, 0);
 			if (!WIFSIGNALED(status)) result[1]++;
 			else mine++;
 			*result = mine;
