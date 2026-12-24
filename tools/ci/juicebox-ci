@@ -16,6 +16,9 @@
 #                                are killed then, unless JUICEBOX_CI_KEEP is set (to look at what hung).
 #   juicebox-ci down             end the boot.
 #   juicebox-ci status           up or down, and the boot's age.
+#   juicebox-ci unlocked         succeeds only if there is a desktop session and its screen isn't locked. Ask before
+#                                picturing the screen: behind a lock, `screencapture` of all of it pictures the lock
+#                                screen and still succeeds.
 # Paths: ROOT (Apple's root, default /root/macos2/root), DPREFIX (Darling's prefix, as boot.sh's), JUICEBOX (default the checkout this is in).
 # Prototype (2026-12-11): to become a Swift executable once its shape settles (Logan's tooling rule).
 set -uo pipefail
@@ -232,11 +235,23 @@ status() {
 	fi
 }
 
+# (macOS' own answer, which a script on a Mac can ask for the same way)
+unlocked() {
+	local said
+	said=$(run --timeout 60 -- /usr/bin/osascript -l JavaScript -e 'ObjC.import("CoreGraphics"); ObjC.import("Foundation")
+		const session = $.CGSessionCopyCurrentDictionary()
+		const says = session ? ObjC.deepUnwrap(ObjC.castRefToObject(session)) : null
+		!says ? "no session" : says.CGSSessionScreenIsLocked ? "locked" : "unlocked"' 2> /dev/null | tail -n 1)
+	echo "juicebox-ci: the screen: ${said:-no answer}"
+	[ "$said" = unlocked ]
+}
+
 cmd=${1:-}; shift || true
 case "$cmd" in
 	up) up "$@" ;;
 	run) run "$@" ;;
 	down) down ;;
 	status) status ;;
-	*) die "usage: juicebox-ci up [seconds] | run [--root] [-e NAME]... -- <command> | down | status" ;;
+	unlocked) unlocked ;;
+	*) die "usage: juicebox-ci up [seconds] | run [--root] [-e NAME]... -- <command> | down | status | unlocked" ;;
 esac
