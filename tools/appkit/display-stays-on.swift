@@ -26,13 +26,25 @@ func screen(_ name: String) -> (width: Int, levels: [UInt8]) {
         .draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
     return (image.width, levels)
 }
-let before = screen("display-before.png")
-guard before.levels.contains(where: { $0 > 40 }) else { print("display-stays-on: black to begin with: WRONG"); exit(1) }
+func changed(_ a: (width: Int, levels: [UInt8]), _ b: (width: Int, levels: [UInt8])) -> Double {
+    guard a.levels.count == b.levels.count else { return 1 }
+    return Double(zip(a.levels, b.levels).lazy.filter { abs(Int($0) - Int($1)) > 16 }.count) / Double(a.levels.count)
+}
+// The desktop as it stays: just after `up` the screen is still without its wallpaper (2026-12-24: that picture, beside
+// the desktop 25 minutes on, made this test fail with the fix).
+var before = screen("display-before.png")
+var settled = false
+for _ in 0..<12 where !settled {
+    Thread.sleep(forTimeInterval: 10)
+    let next = screen("display-before.png")
+    settled = changed(before, next) <= 0.001 && next.levels.lazy.filter { $0 > 40 }.count > next.levels.count / 4
+    before = next
+}
+guard settled else { print("display-stays-on: the desktop didn't settle in 2 minutes: WRONG"); exit(1) }
 let seconds = 1500
 Thread.sleep(forTimeInterval: Double(seconds))
 let after = screen("display-after.png")
-let changed = before.levels.count == after.levels.count
-    ? Double(zip(before.levels, after.levels).lazy.filter { abs(Int($0) - Int($1)) > 16 }.count) / Double(before.levels.count) : 1
-let ok = changed <= 0.05
-print(String(format: "display-stays-on: %.1f%% of the screen changed in %d s: %@", changed * 100, seconds, ok ? "right" : "WRONG"))
+let share = changed(before, after)
+let ok = share <= 0.05
+print(String(format: "display-stays-on: %.1f%% of the screen changed in %d s: %@", share * 100, seconds, ok ? "right" : "WRONG"))
 exit(ok ? 0 : 1)
