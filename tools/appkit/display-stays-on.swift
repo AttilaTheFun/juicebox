@@ -3,9 +3,10 @@
 //
 //   swiftc -O -o display-stays-on display-stays-on.swift
 //   ./display-stays-on             the screen now and after 25 minutes (macOS' own screen saver starts after 20)
-//   ./display-stays-on --quick     the screen saver set to 1 minute for the test: 2 minutes and a quarter
 //
-// Exits with 1 when more than 5% of the screen changed. The desktop must be left alone meanwhile.
+// Exits with 1 when more than 5% of the screen changed. The desktop must be left alone meanwhile. There's no short form:
+// with the screen saver set to 1 minute, a macOS that has just started still kept its screen for over 2.5 minutes, so a
+// short test couldn't fail.
 import AppKit
 
 func run(_ program: String, _ arguments: [String]) -> Int32 {
@@ -25,15 +26,11 @@ func screen(_ name: String) -> (width: Int, levels: [UInt8]) {
         .draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
     return (image.width, levels)
 }
-let quick = CommandLine.arguments.contains("--quick")
-let saver = ["-currentHost", "write", "com.apple.screensaver", "idleTime", "-int"]
-if quick { _ = run("/usr/bin/defaults", saver + ["60"]) }
 let before = screen("display-before.png")
 guard before.levels.contains(where: { $0 > 40 }) else { print("display-stays-on: black to begin with: WRONG"); exit(1) }
-let seconds = quick ? 135 : 1500
+let seconds = 1500
 Thread.sleep(forTimeInterval: Double(seconds))
 let after = screen("display-after.png")
-if quick { _ = run("/usr/bin/defaults", ["-currentHost", "delete", "com.apple.screensaver", "idleTime"]) }
 let changed = before.levels.count == after.levels.count
     ? Double(zip(before.levels, after.levels).lazy.filter { abs(Int($0) - Int($1)) > 16 }.count) / Double(before.levels.count) : 1
 let ok = changed <= 0.05
