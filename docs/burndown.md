@@ -88,7 +88,7 @@ anything. They stay on the two VM slots.
 |---|---|---|
 | D1 | Gatekeeper and notarization verdicts (`spctl -a`, `stapler validate`), and AMFI killing an app at launch | nimbus and shireworks `sign-parity` |
 | D2 | Mounting disk images (`hdiutil attach`) | `sign-parity` |
-| D3 | Quarantine and syspolicyd as a Mac applies them to a downloaded update, with LaunchServices and the App Sandbox | shireworks' install check |
+| D3 | The App Sandbox, quarantine, and syspolicyd as a Mac applies them to a downloaded update. applehost has none of them: a program that applies a sandbox profile is told it has, and may then do anything a person's process may; every quarantine call answers 0; nothing refuses to open an app | shireworks' install check. It passed in juicebox on 2026-12-24, which proved nothing: a sandboxed updater that unzips over the app by itself (0.20.1's fault, whose app a Mac wouldn't open) would pass too. The check stays in a VM and refuses to run here (shireworks#730). Any test that something is *refused* belongs here too |
 | D4 | Virtualization.framework and vmnet | nimbus' `network-check` |
 
 Tried on 2026-12-24 and possible: opening a sandboxed GUI app in the login session, which gets its container, and
