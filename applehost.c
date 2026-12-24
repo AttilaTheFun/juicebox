@@ -2623,8 +2623,6 @@ static bool container_file(long pid, char* file, size_t room, long* parent)
 	return true;
 }
 
-static bool has_container_file;
-
 static void keep_container(const char* container, size_t length)
 {
 	char file[96];
@@ -2637,7 +2635,6 @@ static void keep_container(const char* container, size_t length)
 	if (container && length)
 		linux_syscall(fd, (long) container, length, 0, 0, 0, 64 /* write */);
 	linux_syscall(fd, 0, 0, 0, 0, 0, 57 /* close */);
-	has_container_file = true;
 }
 
 static void drop_container(void)
@@ -2681,8 +2678,8 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 	// (asked of Linux once a thread, not at every call: 400 of the 6,700 Linux calls of a process's start)
 	if (!t->pid)
 		t->pid = linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */);
-	if (nr == 1 && has_container_file)
-		drop_container();
+	if (nr == 1)
+		drop_container(); // (whether or not this program kept it: one it was before an exec may have)
 	bool process_one = t->pid == 1;
 	if (process_one && nr != 2 && nr != 66 && nr != 244)
 		reap_orphans();
