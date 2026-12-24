@@ -34,6 +34,9 @@ agent_script() {
 	cat <<EOF
 #!/bin/bash
 Q=$QM
+# The display stays on, as a CI Mac's does: with no input, macOS starts its screen saver over the windows after 20
+# minutes and then turns the display off, and a job's pictures were of those.
+/usr/bin/caffeinate -d &
 echo "\$(date -u +%T) agent up" > \$Q/ready
 while true; do
 	# A command that ran past its --timeout: it and every process under it end

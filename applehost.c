@@ -2576,6 +2576,100 @@ static void reap_orphans(void)
 	__atomic_store_n(&busy, 0, __ATOMIC_RELEASE);
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// The container of a process in a sandbox: its path, which it gives with its profile (the Sandbox policy's calls 0 and
+// 1) and which others ask for (call 4: cfprefsd, to know whose container an app's settings belong in, and the process
+// itself). Kept in a file for each such process, named by its number and its start, so that a number used again
+// is not taken for it; it goes when the process exits. As on a Mac, a process's children are in its sandbox too.
+
+// a process's start and its parent, from the container's /proc (bsd: Linux's own is the one outside, see reap_orphans)
+static bool process_start(long pid, unsigned long long* start, long* parent)
+{
+	char path[40], stat[1024];
+	snprintf(path, sizeof(path), "/proc/%ld/stat", pid);
+	long open_stat[9] = { (long) path, 0 /* O_RDONLY */ };
+	long fd = bsd(5, open_stat);
+	if (fd < 0)
+		return false;
+	long got = linux_syscall(fd, (long) stat, sizeof(stat) - 1, 0, 0, 0, 63 /* read */);
+	long close_stat[9] = { fd };
+	bsd(6, close_stat);
+	if (got <= 0)
+		return false;
+	stat[got] = 0;
+	// ("ID (name) state parent ...", the start the 20th word after the name, which may hold parentheses and spaces)
+	const char* at = strrchr(stat, ')');
+	unsigned long long words[21] = { 0 };
+	int n = 0;
+	for (at = at ? at + 1 : ""; *at && n < 21; n++)
+	{
+		while (*at == ' ')
+			at++;
+		for (; *at && *at != ' '; at++)
+			if (*at >= '0' && *at <= '9')
+				words[n] = words[n] * 10 + (*at - '0');
+	}
+	*parent = (long) words[1];
+	*start = words[19];
+	return n > 19;
+}
+
+static bool container_file(long pid, char* file, size_t room, long* parent)
+{
+	unsigned long long start;
+	if (!process_start(pid, &start, parent))
+		return false;
+	snprintf(file, room, "/dev/shm/applehost-container-%ld-%llu", pid, start);
+	return true;
+}
+
+static bool has_container_file;
+
+static void keep_container(const char* container, size_t length)
+{
+	char file[96];
+	long parent;
+	if (!container_file(getpid(), file, sizeof(file), &parent))
+		return;
+	long fd = linux_syscall(-100, (long) file, 02001101 /* write, create, truncate, close on exec */, 0644, 0, 0, 56 /* openat */);
+	if (fd < 0)
+		return;
+	if (container && length)
+		linux_syscall(fd, (long) container, length, 0, 0, 0, 64 /* write */);
+	linux_syscall(fd, 0, 0, 0, 0, 0, 57 /* close */);
+	has_container_file = true;
+}
+
+static void drop_container(void)
+{
+	char file[96];
+	long parent;
+	if (container_file(getpid(), file, sizeof(file), &parent))
+		linux_syscall(-100, (long) file, 0, 0, 0, 0, 35 /* unlinkat */);
+}
+
+// its length without the 0 at its end; 0 when the process has none
+static size_t container_of(long pid, char* container, size_t room)
+{
+	for (int up = 0; up < 16 && pid > 1; up++)
+	{
+		char file[96];
+		long parent;
+		if (!container_file(pid, file, sizeof(file), &parent))
+			return 0;
+		long fd = linux_syscall(-100, (long) file, 02000000 /* read, close on exec */, 0, 0, 0, 56 /* openat */);
+		if (fd >= 0)
+		{
+			long got = linux_syscall(fd, (long) container, room - 1, 0, 0, 0, 63 /* read */);
+			linux_syscall(fd, 0, 0, 0, 0, 0, 57 /* close */);
+			container[got > 0 ? got : 0] = 0;
+			return got > 0 ? got : 0; // (a profile without a container: none)
+		}
+		pid = parent;
+	}
+	return 0;
+}
+
 static int event_sockets[8], event_socket_count;
 
 static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
@@ -2587,6 +2681,8 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 	// (asked of Linux once a thread, not at every call: 400 of the 6,700 Linux calls of a process's start)
 	if (!t->pid)
 		t->pid = linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */);
+	if (nr == 1 && has_container_file)
+		drop_container();
 	bool process_one = t->pid == 1;
 	if (process_one && nr != 2 && nr != 66 && nr != 244)
 		reap_orphans();
@@ -3754,7 +3850,13 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				static bool applied;
 				const uint64_t* check = (const uint64_t*) args[2];
 				if (args[1] == 0 || args[1] == 1)
+				{
 					applied = true;
+					// (what is given: the profile, its length, the container's path, its length)
+					const uint64_t* given = (const uint64_t*) args[2];
+					bool named = args[1] == 0 && given && given[2] && given[3] && given[3] < 1024 && *(const char*) given[2] == '/';
+					keep_container(named ? (const char*) given[2] : NULL, named ? strnlen((const char*) given[2], given[3]) : 0);
+				}
 				else if (args[1] == 2 && check && check[0] && !check[2] && applied && (check[1] == 0 || (pid_t) check[1] == getpid()))
 					*(uint64_t*) check[0] = 1; // (the answer goes where the first word points; the call itself returns 0)
 				// (its call 5 issues an extension: a token, a string that lets another process past its sandbox for
@@ -3770,6 +3872,20 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 					snprintf((char*) asked[4], 0x3ff0,
 						"%064d;00;00000000;00000000;00000000;%016zx;%s;01;01000004;0000000000000002;01;%s",
 						0, strlen(class), class, what);
+				}
+			}
+			// Its call 4: a process's container. What is asked: the process, its version (for an audit token; else 0),
+			// the buffer, its size. ENOTSUP stays the answer for a process without one (see above).
+			const uint64_t* whose = (const uint64_t*) args[2];
+			if (args[0] && strcmp((const char*) args[0], "Sandbox") == 0 && args[1] == 4 && whose && whose[2])
+			{
+				char container[1024];
+				size_t length = container_of(whose[0] ? (long) (int) whose[0] : getpid(), container, sizeof(container));
+				if (length)
+				{
+					if (whose[3] > length)
+						memcpy((void*) whose[2], container, length + 1);
+					ret = whose[3] > length ? 0 : -34 /* ERANGE */;
 				}
 			}
 			// Quarantine (the policy behind downloaded files' flags): not a policy that Darling has; nothing is
