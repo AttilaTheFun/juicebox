@@ -69,7 +69,7 @@ def name(addr):
 out = subprocess.run(["gdb", "-p", str(pid), "-batch", "-ex", "set pagination off", "-ex", "thread apply all info registers x29 x30 sp pc"], capture_output=True, text=True).stdout
 cur = None; regs = {}
 for l in out.splitlines():
-    m = re.match(r"Thread \d+ \(.*LWP (\d+)\)", l)
+    m = re.match(r"Thread \d+ \(.*LWP (\d+)", l)
     if m: cur = int(m.group(1)); regs[cur] = {}
     m = re.match(r"(x29|x30|sp|pc)\s+(0x[0-9a-f]+)", l)
     if m and cur: regs[cur][m.group(1)] = int(m.group(2), 16)
