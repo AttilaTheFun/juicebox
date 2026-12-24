@@ -374,6 +374,8 @@ clean() {
 	# job's first boot then finds)
 	[ ! -d /root/.cache ] || find /root/.cache -mindepth 1 -maxdepth 1 ! -name metal2vulkan-rt ! -name 'mesa_shader_cache*' -exec rm -rf {} +
 	rm -f "$T/.netrc" "$T/.bazelrc" /root/.bash_history "$T/.bash_history" "$T/.zsh_history"
+	# (the file IDs of what the build saw: a boot starts its own table; the first name is ci:18's and before)
+	rm -f /root/.macos-prefix/private/var/db/x86sim-fileids /root/.macos-prefix/private/var/db/x86sim-fileids-2
 	rm -rf /root/.ssh /root/.git-credentials /root/.config/gh
 	# (Gradle's daemon registry: check's run of isomer's job tools makes one in /root/.gradle; ci:12 had it)
 	rm -rf /root/.gradle
@@ -451,6 +453,8 @@ check() {
 	# login draws, 18 MB against ci:16's 31, and a job's first picture of the desktop took 31 s instead of 22)
 	juicebox-ci run --timeout 240 -- /bin/bash -c 'until screencapture -x /tmp/warm.png && [ $(stat -f %z /tmp/warm.png) -gt 2000000 ]; do sleep 1; done; rm /tmp/warm.png'
 	(cd /root/juicebox && juicebox-ci run --timeout 240 -- /bin/bash -c 'xcrun swiftc -O -o /tmp/window-shadows tools/appkit/window-shadows.swift && /tmp/window-shadows; r=$?; rm -f /tmp/window-shadows; exit $r')
+	# (the session unlocked and the screen as it is, by now a minute into the boot: ci:18 was saved locked)
+	(cd /root/juicebox && juicebox-ci run --timeout 240 -- /bin/bash -c 'xcrun swiftc -O -o /tmp/screen-capture tools/appkit/screen-capture.swift && /tmp/screen-capture; r=$?; rm -f /tmp/screen-capture; exit $r')
 	for i in $(seq 1 60); do grep -q "android: ready" /tmp/android-start.log && break; sleep 5; done
 	grep "android: ready" /tmp/android-start.log
 	[ "$(adb devices | grep -cw device)" = 1 ]

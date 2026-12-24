@@ -207,6 +207,15 @@ if not settings.get("DADisableUnreadableNotification"):
 	os.makedirs(os.path.dirname(path), exist_ok=True)
 	with open(path, "wb") as f: plistlib.dump(settings, f)
 PY
+# The session does not start locked. macOS notes when an automatic login's screen locks, and locks it again at the next
+# login, so a prefix (an image, too) whose screen locked once starts locked for ever: windows are drawn, but
+# `screencapture -R` makes no picture once the lock's shield is up, some 10 s in (ci:18 was saved so, 2026-12-24).
+[ -f "$DPREFIX/Library/Preferences/com.apple.loginwindow.plist" ] && python3 - "$DPREFIX/Library/Preferences/com.apple.loginwindow.plist" <<'PY'
+import plistlib, sys
+with open(sys.argv[1], "rb") as f: settings = plistlib.load(f)
+if settings.pop("autoLoginUserScreenLocked", None):
+	with open(sys.argv[1], "wb") as f: plistlib.dump(settings, f, fmt=plistlib.FMT_BINARY)
+PY
 # No XProtect scan at every start. XProtect's "startup" jobs (a daemon's and each user's agent's, RunAtLoad) scan for
 # known malware when a Mac boots: its remediators one after another, each a full core for a while, some six minutes
 # in all. A Mac that stays up pays that once; a container is booted for every job, and the job's first minutes ran
