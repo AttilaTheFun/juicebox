@@ -447,6 +447,10 @@ check() {
 	# (a login within 45 s with like-a-mac on, juicebox CI's boot check; the boot also warms the caches clean keeps)
 	sleep 45
 	juicebox-ci run -e BOOT_START -- /bin/bash -c 'log show --start "$(date -j -f %s "$BOOT_START" "+%Y-%m-%d %H:%M:%S")" --predicate "eventMessage CONTAINS \"oot windows\"" | grep "No boot windows available"'
+	# (and what a job draws first: the desktop with its wallpaper, blurs and shadows. ci:18's caches held only what the
+	# login draws, 18 MB against ci:16's 31, and a job's first picture of the desktop took 31 s instead of 22)
+	juicebox-ci run --timeout 240 -- /bin/bash -c 'until screencapture -x /tmp/warm.png && [ $(stat -f %z /tmp/warm.png) -gt 2000000 ]; do sleep 1; done; rm /tmp/warm.png'
+	(cd /root/juicebox && juicebox-ci run --timeout 240 -- /bin/bash -c 'xcrun swiftc -O -o /tmp/window-shadows tools/appkit/window-shadows.swift && /tmp/window-shadows; r=$?; rm -f /tmp/window-shadows; exit $r')
 	for i in $(seq 1 60); do grep -q "android: ready" /tmp/android-start.log && break; sleep 5; done
 	grep "android: ready" /tmp/android-start.log
 	[ "$(adb devices | grep -cw device)" = 1 ]
