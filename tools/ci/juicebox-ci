@@ -92,6 +92,14 @@ up() {
 	for f in .bazelrc .netrc; do
 		[ -f "$HOME/$f" ] && cp "$HOME/$f" "$th/$f" && chown 501:20 "$th/$f" && chmod 600 "$th/$f"
 	done
+	# Its caches under /var/cache (--repository_cache, --repo_contents_cache): a macOS has no /var/cache, and only root
+	# can make it, so Bazel would end with "could not acquire lock on repo contents cache"
+	if [ -f "$th/.bazelrc" ]; then
+		grep -oE -- '--rep[a-z_]*_cache=/var/cache/[A-Za-z0-9._/-]+' "$th/.bazelrc" | sed 's/^[^=]*=//' | while read -r cache; do
+			case $cache in *..*) continue ;; esac
+			mkdir -p "$DPREFIX/private$cache" && chown 501:20 "$DPREFIX/private$cache"
+		done
+	fi
 	chmod 755 "$ROOT/private/var/db/agent-sim-run.sh"
 	# (boot.sh ends the boot after its seconds: a day, which no job outlasts)
 	setsid bash "$JUICEBOX/boot.sh" "$ROOT" /sbin/launchd 86400 > "$Q/boot.log" 2>&1 < /dev/null &
