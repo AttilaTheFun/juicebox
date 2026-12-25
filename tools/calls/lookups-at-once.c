@@ -4,9 +4,10 @@
 // the others theirs. In juicebox one of Bazel's first lookups once ended with "Unknown host" although mDNSResponder had
 // answered it (2026-12-25, ci:21's checks), as another was under way.
 //
-//   xcrun clang -O1 -o /tmp/lookups-at-once lookups-at-once.c && /tmp/lookups-at-once [seconds, default 10] [threads, default 8]
+//   xcrun clang -O1 -o /tmp/lookups-at-once lookups-at-once.c && /tmp/lookups-at-once [lookups, default 3000] [threads, default 2]
 //
 // Needs a network. Each thread asks for one name after the other; every one of them exists, so every call must succeed.
+// How often a Mac fails here isn't measured yet (docs/burndown.md, S57). It gives up after three minutes.
 #include <netdb.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -23,7 +24,8 @@ static const char* const names[] = {
 };
 enum { name_count = sizeof(names) / sizeof(names[0]) };
 static atomic_bool stop;
-static atomic_long lookups, failures, slow;
+static long wanted = 3000;
+static atomic_long started, lookups, failures, slow;
 
 static double now(void) {
 	struct timespec t;
@@ -32,7 +34,7 @@ static double now(void) {
 }
 
 static void* ask(void* argument) {
-	for (long i = (long)argument; !atomic_load(&stop); i++) {
+	for (long i = (long)argument; !atomic_load(&stop) && atomic_fetch_add(&started, 1) < wanted; i++) {
 		struct addrinfo hints = {.ai_flags = AI_CANONNAME, .ai_family = AF_UNSPEC};
 		struct addrinfo* found = NULL;
 		double began = now();
@@ -53,8 +55,10 @@ static void* ask(void* argument) {
 }
 
 int main(int argc, char** argv) {
-	int seconds = argc > 1 ? atoi(argv[1]) : 10;
-	int threads = argc > 2 ? atoi(argv[2]) : 8;
+	if (argc > 1) {
+		wanted = atol(argv[1]);
+	}
+	int threads = argc > 2 ? atoi(argv[2]) : 2;
 	pthread_t thread[64];
 	if (threads > 64) {
 		threads = 64;
@@ -62,8 +66,11 @@ int main(int argc, char** argv) {
 	for (long i = 0; i < threads; i++) {
 		pthread_create(&thread[i], NULL, ask, (void*)i);
 	}
-	struct timespec nap = {.tv_sec = seconds};
-	nanosleep(&nap, NULL);
+	double began = now();
+	while (atomic_load(&lookups) < wanted && now() - began < 180) {
+		struct timespec nap = {.tv_nsec = 100000000};
+		nanosleep(&nap, NULL);
+	}
 	atomic_store(&stop, true);
 	for (int i = 0; i < threads; i++) {
 		pthread_join(thread[i], NULL);
