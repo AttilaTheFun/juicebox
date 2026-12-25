@@ -376,6 +376,9 @@ clean() {
 	rm -f "$T/.netrc" "$T/.bazelrc" /root/.bash_history "$T/.bash_history" "$T/.zsh_history"
 	# (the file IDs of what the build saw: a boot starts its own table; the first name is ci:18's and before)
 	rm -f /root/.macos-prefix/private/var/db/x86sim-fileids /root/.macos-prefix/private/var/db/x86sim-fileids-2
+	# (root's, from a simulator that ran as root while the image was made. A Mac has no /var/mobile: a simulator's dasd
+	# finds a database there that it can't use, and writes 22,000 log entries about it as the simulator starts)
+	rm -rf /root/.macos-prefix/private/var/mobile
 	rm -rf /root/.ssh /root/.git-credentials /root/.config/gh
 	# (Gradle's daemon registry: check's run of isomer's job tools makes one in /root/.gradle; ci:12 had it)
 	rm -rf /root/.gradle

@@ -71,7 +71,7 @@ jobs:
             echo "== $source"
             juicebox-ci run --timeout "$limit" -- /bin/bash -c 't=/tmp/$(basename "$1"); s=$1; shift; xcrun clang -O1 -fobjc-arc -o "$t" "$s" "$@" && cd /tmp && "$t"' check "$source" "$@"
           }
-          for t in many-events abort-group proc-exit-race timer-due-now signal-during-exec close-unread close-wakes close-reuse spawn-fileport first-wait-during-fork message-order workloop-messages host-side-links large-signature session-inheritance descriptor-limit machdup workloop-sync shared-memory-numbers cpu-usage cancel-rounds killed-while-receiving many-file-ids; do
+          for t in many-events abort-group proc-exit-race timer-due-now signal-during-exec close-unread close-wakes close-reuse spawn-fileport first-wait-during-fork message-order workloop-messages host-side-links large-signature session-inheritance descriptor-limit machdup workloop-sync shared-memory-numbers cpu-usage cancel-rounds killed-while-receiving many-file-ids dirty-flag; do
             check 240 "tools/calls/$t.c"
           done
           juicebox-ci run --timeout 60 -- tools/calls/ps-cpu.sh

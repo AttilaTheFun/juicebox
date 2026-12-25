@@ -602,6 +602,10 @@ __asm__(".globl __tlv_bootstrap\n"
 // execs without coming back here), and a lock held by an earlier generation is free for the taking.
 // pthread's structures begin with a signature word that their static initializers set: the lock is the word after.
 
+// The top bit of a held lock says that someone waits for it. Only then does whoever unlocks it make the system call that
+// wakes one: with the call at every unlock, nearly half of all the futex calls of a busy program woke no one.
+#define LOCK_WAITED_FOR 0x80000000u
+
 static uint32_t lock_generation = 1;
 static int lock_process;
 
@@ -613,15 +617,17 @@ void lock_forked(void)
 
 static void lock_take(uint32_t* word)
 {
+	// (once this thread has waited it takes the lock with the bit set, as others may be waiting still)
+	uint32_t waited = 0;
 	for (int spins = 0;; spins++)
 	{
 		uint32_t held = 0, generation = __atomic_load_n(&lock_generation, __ATOMIC_RELAXED);
-		if (__atomic_compare_exchange_n(word, &held, generation, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+		if (__atomic_compare_exchange_n(word, &held, generation | waited, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
 			return;
-		if (held != generation)
+		if ((held & ~LOCK_WAITED_FOR) != generation)
 		{
 			// held since before a fork, by a thread this process does not have
-			if (__atomic_compare_exchange_n(word, &held, generation, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+			if (held && __atomic_compare_exchange_n(word, &held, generation | waited, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
 				return;
 			continue;
 		}
@@ -632,16 +638,20 @@ static void lock_take(uint32_t* word)
 			lock_forked();
 			continue;
 		}
-		// (no count of waiters: a wait ends by itself after 2 ms, and whoever unlocks wakes one)
+		if (!(held & LOCK_WAITED_FOR)
+			&& !__atomic_compare_exchange_n(word, &held, held | LOCK_WAITED_FOR, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+			continue;
+		waited = LOCK_WAITED_FOR;
+		// (and a wait ends by itself after 2 ms)
 		struct { long seconds, nanoseconds; } wait = { 0, 2000000 };
-		linux_call((long) word, 0x80 /* FUTEX_WAIT | FUTEX_PRIVATE_FLAG */, held, (long) &wait, 0, 0, LINUX_NR_futex);
+		linux_call((long) word, 0x80 /* FUTEX_WAIT | FUTEX_PRIVATE_FLAG */, held | LOCK_WAITED_FOR, (long) &wait, 0, 0, LINUX_NR_futex);
 	}
 }
 
-static void lock_give(uint32_t* word, uint32_t* waiting)
+static void lock_give(uint32_t* word)
 {
-	__atomic_store_n(word, 0, __ATOMIC_RELEASE);
-	linux_call((long) word, 0x81 /* FUTEX_WAKE | FUTEX_PRIVATE_FLAG */, 1, 0, 0, 0, LINUX_NR_futex);
+	if (__atomic_exchange_n(word, 0, __ATOMIC_RELEASE) & LOCK_WAITED_FOR)
+		linux_call((long) word, 0x81 /* FUTEX_WAKE | FUTEX_PRIVATE_FLAG */, 1, 0, 0, 0, LINUX_NR_futex);
 }
 
 struct opaque_lock
@@ -674,7 +684,7 @@ int pthread_mutex_lock(void* mutex)
 {
 	struct opaque_lock* lock = mutex;
 	uint64_t self = me();
-	if (__atomic_load_n(&lock->owner, __ATOMIC_RELAXED) == self && __atomic_load_n(&lock->word, __ATOMIC_RELAXED) == lock_generation)
+	if (__atomic_load_n(&lock->owner, __ATOMIC_RELAXED) == self && (__atomic_load_n(&lock->word, __ATOMIC_RELAXED) & ~LOCK_WAITED_FOR) == lock_generation)
 	{
 		lock->depth++;
 		return 0;
@@ -694,7 +704,7 @@ int pthread_mutex_unlock(void* mutex)
 		return 0;
 	}
 	__atomic_store_n(&lock->owner, 0, __ATOMIC_RELAXED);
-	lock_give(&lock->word, NULL);
+	lock_give(&lock->word);
 	return 0;
 }
 
@@ -706,7 +716,7 @@ struct opaque_rwlock
 {
 	long signature;
 	int state;
-	uint32_t generation, starting;
+	uint32_t generation, starting, waiting; // waiting: how many threads wait for a change of the state
 };
 
 static struct opaque_rwlock* current(void* lock)
@@ -718,9 +728,10 @@ static struct opaque_rwlock* current(void* lock)
 		if (rw->generation != lock_generation)
 		{
 			__atomic_store_n(&rw->state, 0, __ATOMIC_RELAXED);
+			__atomic_store_n(&rw->waiting, 0, __ATOMIC_RELAXED);
 			__atomic_store_n(&rw->generation, lock_generation, __ATOMIC_RELEASE);
 		}
-		lock_give(&rw->starting, NULL);
+		lock_give(&rw->starting);
 	}
 	return rw;
 }
@@ -735,14 +746,18 @@ static void rwlock_wait(struct opaque_rwlock* rw, int state, int spins)
 		return;
 	}
 	struct { long seconds, nanoseconds; } wait = { 0, 2000000 };
+	// (counted before the kernel looks at the state, and an unlock changes the state before it looks at the count: one of
+	// the two sees the other)
+	__atomic_fetch_add(&rw->waiting, 1, __ATOMIC_SEQ_CST);
 	linux_call((long) &rw->state, 0x80 /* FUTEX_WAIT | FUTEX_PRIVATE_FLAG */, state, (long) &wait, 0, 0, LINUX_NR_futex);
+	__atomic_fetch_sub(&rw->waiting, 1, __ATOMIC_SEQ_CST);
 }
 
 int pthread_rwlock_init(void* lock, const void* attributes)
 {
 	struct opaque_rwlock* rw = lock;
 	rw->state = 0;
-	rw->starting = 0;
+	rw->starting = rw->waiting = 0;
 	rw->generation = lock_generation;
 	return 0;
 }
@@ -775,11 +790,14 @@ int pthread_rwlock_wrlock(void* lock)
 int pthread_rwlock_unlock(void* lock)
 {
 	struct opaque_rwlock* rw = lock;
+	// (a reader that leaves others reading lets no one in)
+	bool free = true;
 	if (__atomic_load_n(&rw->state, __ATOMIC_RELAXED) < 0)
-		__atomic_store_n(&rw->state, 0, __ATOMIC_RELEASE);
+		__atomic_store_n(&rw->state, 0, __ATOMIC_SEQ_CST);
 	else
-		__atomic_fetch_sub(&rw->state, 1, __ATOMIC_RELEASE);
-	linux_call((long) &rw->state, 0x81 /* FUTEX_WAKE | FUTEX_PRIVATE_FLAG */, 0x7fffffff, 0, 0, 0, LINUX_NR_futex);
+		free = __atomic_fetch_sub(&rw->state, 1, __ATOMIC_SEQ_CST) == 1;
+	if (free && __atomic_load_n(&rw->waiting, __ATOMIC_SEQ_CST))
+		linux_call((long) &rw->state, 0x81 /* FUTEX_WAKE | FUTEX_PRIVATE_FLAG */, 0x7fffffff, 0, 0, 0, LINUX_NR_futex);
 	return 0;
 }
 
@@ -794,7 +812,7 @@ int pthread_once(void* once, void (*routine)(void))
 		routine();
 		__atomic_store_n(&state->depth, 1, __ATOMIC_RELEASE);
 	}
-	lock_give(&state->word, NULL);
+	lock_give(&state->word);
 	return 0;
 }
 
@@ -889,7 +907,7 @@ void* malloc(size_t size)
 			arena_left -= whole;
 		}
 	}
-	lock_give(&allocator, NULL);
+	lock_give(&allocator);
 	if (!b)
 		return NULL;
 	b->size = whole;
@@ -912,7 +930,7 @@ void free(void* memory)
 	lock_take(&allocator);
 	b->next = free_blocks[index];
 	free_blocks[index] = b;
-	lock_give(&allocator, NULL);
+	lock_give(&allocator);
 }
 
 void* calloc(size_t count, size_t size)
