@@ -7,7 +7,7 @@
 //   xcrun clang -O1 -o /tmp/lookups-at-once lookups-at-once.c && /tmp/lookups-at-once [lookups, default 3000] [threads, default 2]
 //
 // Needs a network. Each thread asks for one name after the other; every one of them exists, so every call must succeed.
-// How often a Mac fails here isn't measured yet (docs/burndown.md, S57). It gives up after three minutes.
+// A Mac VM: 0 of 12,000 failed (docs/burndown.md, S57). It gives up after three minutes.
 #include <netdb.h>
 #include <pthread.h>
 #include <stdatomic.h>
