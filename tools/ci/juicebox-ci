@@ -131,6 +131,7 @@ over() { [ -d "$1" ] && [ ! -L "$1" ] && { mount --bind -o "X-mount.idmap=$map" 
 while read -r at; do
 	case "$at" in
 	/proc*|/sys*|/dev*|/.cz-init*|"$prefix"*) ;;
+	/var/lib/waydroid/*) ;; # (Android's own system, read-only and nobody's to write; its overlay can't be mapped)
 	/)
 		for d in /*; do case "$d" in /proc|/sys|/dev|/usr|/boot|/.cz-init|/root) ;; *) over "$d" ;; esac; done
 		for d in /root/* /root/.[!.]*; do case "$d" in "$prefix"*) continue ;; esac; case "$prefix/ $root/" in "$d"/*|*" $d"/*) ;; *) over "$d" ;; esac; done ;;

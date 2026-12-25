@@ -379,6 +379,9 @@ clean() {
 	# (root's, from a simulator that ran as root while the image was made. A Mac has no /var/mobile: a simulator's dasd
 	# finds a database there that it can't use, and writes 22,000 log entries about it as the simulator starts)
 	rm -rf /root/.macos-prefix/private/var/mobile
+	# (what macOS programs that crashed while the image was made left behind: ci:21 has 31, up to 296 MB each)
+	find /root/.macos-prefix -xdev -name core -type f -delete
+	rm -f /root/.android/adb.5037
 	rm -rf /root/.ssh /root/.git-credentials /root/.config/gh
 	# (Gradle's daemon registry: check's run of isomer's job tools makes one in /root/.gradle; ci:12 had it)
 	rm -rf /root/.gradle
