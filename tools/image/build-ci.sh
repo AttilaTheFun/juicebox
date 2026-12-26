@@ -505,6 +505,8 @@ check() {
 	echo "bce5f7fbebb934373b86c999a064d52fb5065878dc57f287f95346648ec832e9  /opt/src/mesa-26.2.4.tar.xz" | sha256sum -c -
 	say "juicebox's lavapipe, which mtlvk's boots use"
 	ls /opt/juicebox-mesa/share/vulkan/icd.d/lvp_icd.*.json
+	say "debugfs (nimbus-base's e2fsprogs), which isomer's release job reads Android's system images with"
+	debugfs -V
 	say "Windows under Wine, as isomer's Windows jobs run it (nimbus-base's windows layer)"
 	# (Wine Staging 11.23 for arm64, for its AF_UNIX sockets, which SwiftNIO's event loop needs; Xvfb; Mesa's lavapipe,
 	# which Wine's Direct3D reaches through vkd3d and wined3d; ImageMagick and window-shot for the pictures; DejaVu and
