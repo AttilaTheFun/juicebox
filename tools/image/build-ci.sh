@@ -24,6 +24,12 @@
 #                               macos2 .macos-prefix > /dev/tcp/<this lease's address>/9000`
 #   build-ci.sh android         Waydroid's cgroups read-write (Nimbus' #436), on a nimbus-base from before it
 #   build-ci.sh glibc           noble's glibc (2.39) for mldr, from a juicebox lease on port 9001 (after juicebox)
+#   build-ci.sh xcode <Xcode.app> <developer.tar> <runtime.tar> <metal.tar>
+#                               another Xcode in the old one's place, on a lease of the image before: Xcode.app out of
+#                               Apple's xip (runtime's `unxip`), and three tars from a Mac with that Xcode: its
+#                               /Library/Developer with what Xcode's packages put in /Library/Apple, the iOS runtime's
+#                               folder and Metal.xctoolchain (gzip or not). The old files stay in
+#                               /root/xcode-before until `clean`; `xcode-back` puts them back
 #   build-ci.sh assets <url>    a Mac VM's downloaded MobileAssets (/System/Library/AssetsV2: Vision's fast text
 #                               recognition locks com.apple.linguisticdata there; an IPSW has none) from a tar at <url>
 #                               (Nimbus' store, storage.get): on an xcode_27_2 VM, `sudo tar -cf ~/assetsv2.tar` of
@@ -36,6 +42,8 @@
 #                               EGL_PLATFORM=surfaceless for apksim alone (Xvfb tests use EGL too)
 #   build-ci.sh node            Node 22 (nodejs.org's linux-arm64 build, by SHA-256) at /opt/node-22, node, npm and npx
 #                               on PATH: visor's web checks run on it, with nimbus-base's Chrome for Testing ($CHROME)
+#   build-ci.sh pillow          Pillow (PyPI's wheel, by SHA-256) for the Mac's own python3, Xcode's 3.9, in
+#                               /Library/Python/3.9/site-packages, where it looks by itself: proof scripts crop with it
 #   build-ci.sh record <nimbus-base digest> [<tag>]   /root/README.txt and /etc/ci-image: what this image is made of;
 #                               its first line names the image (the tag it will be saved as, e.g. local/ci:10) and
 #                               juicebox's commit, so a job's log can say which image ran it
@@ -46,6 +54,19 @@
 #                               libraries, gh/buildah/adb, isomer's job_tools.sh installing nothing, Waydroid and
 #                               juicebox up at once
 #   build-ci.sh clean           build trees, caches, logs and credentials out, before the save
+#
+# The next image from the one before it (local/ci:N-1), when only juicebox changed (as ci:21 and ci:22):
+#   1. Lease local/ci:N-1 with the same parameters as above: `virtualization: true` gives the kernel with Android's binder,
+#      without which `check` can't pass (ci:22's first build), cache: false.
+#   2. Before anything boots: a copy of /root/.macos-prefix beside it, and a list of every file under
+#      /usr/local/libexec/darling, /usr/local/bin and /root/juicebox with its mode, owner, extended attributes and SHA-256.
+#   3. `juicebox <commit>`. It puts noble's glibc on both copies of mldr (usr/libexec/darling/mldr and bin/mldr), as
+#      every install makes them anew without it; a mldr whose source didn't change must be the old image's, byte for byte.
+#   4. The list again. Of the files that differ from the old image's, all but those meant to change may differ only by the
+#      build's date, the commit's name, a UUID or a signature: compare the bytes, not the sizes.
+#   5. The tests of what changed; then the copied prefix back, `record`, `check` (never stopped halfway: Waydroid stays
+#      behind), Waydroid stopped, two boots (`juicebox-ci unlocked`, tools/appkit/screen-capture.swift), `clean`, the list
+#      once more, and a search for credentials. Then the save.
 set -euo pipefail
 HERE=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)
 say() { printf '\n==> %s\n' "$*"; }
@@ -126,6 +147,8 @@ juicebox() {
 		bash /root/juicebox/install.sh > /root/install.log 2>&1 || { tail -30 /root/install.log; exit 1; }
 	! grep -q "AssertionError" /root/install.log || { echo "install.sh reported errors: /root/install.log"; exit 1; }
 	ln -sfn /root/juicebox/tools/ci/juicebox-ci /usr/local/bin/juicebox-ci
+	# (an image that has noble's glibc already: the install made mldr anew)
+	[ ! -d /opt/darling-glibc ] || mldr_glibc
 	still_wallpaper
 }
 
@@ -190,6 +213,15 @@ android() {
 	done
 }
 
+mldr_glibc() {
+	# both copies: each installs without it, and ci:22's build nearly shipped one that way
+	local m
+	for m in /usr/local/libexec/darling/usr/libexec/darling/mldr /usr/local/libexec/darling/bin/mldr; do
+		patchelf --set-interpreter /opt/darling-glibc/ld-linux-aarch64.so.1 --set-rpath /opt/darling-glibc "$m"
+		ldd "$m" | grep darling-glibc
+	done
+}
+
 glibc() {
 	# mldr, the program every Darwin process runs in, on the glibc juicebox is built and tested with (Ubuntu noble's
 	# 2.39), not the image's: glibc 2.43 (Ubuntu 26.04) put its thread stacks' guard inside the stack's mapping and Apple's
@@ -209,10 +241,68 @@ while True:
     p.stdin.write(b)
 p.stdin.close(); sys.exit(p.wait())
 PY
-	local M=/usr/local/libexec/darling/usr/libexec/darling/mldr
-	patchelf --set-interpreter /opt/darling-glibc/ld-linux-aarch64.so.1 --set-rpath /opt/darling-glibc "$M"
-	ldd "$M" | grep darling-glibc
+	mldr_glibc
 	/opt/darling-glibc/libc.so.6 2>/dev/null | head -1 || true
+}
+
+xcode() {
+	local app=${1:?xcode <Xcode.app> <developer.tar> <runtime.tar> <metal.tar>} developer=${2:?} runtime=${3:?} metal=${4:?}
+	local R=${CI_ROOT:-/root/macos2/root} P=${CI_PREFIX:-/root/.macos-prefix} B=${CI_BEFORE:-/root/xcode-before} N=${CI_NEW:-/root/xcode-new} f
+	say "Xcode $(xcode_version "$app") in the place of $(xcode_version "$R/Applications/Xcode.app")"
+	[ ! -e "$B" ] || { echo "$B is there already: xcode-back or clean first"; exit 1; }
+	juicebox-ci down > /dev/null 2>&1 || true
+	# everything unpacked and looked at beside the old files, so that a bad tar changes nothing
+	rm -rf "$N"; mkdir -p "$N/runtime" "$N/metal"
+	# (GNU tar warns about Apple's extended headers, which it skips; what it can't write is an error)
+	tar -xpf "$developer" --numeric-owner --warning=no-unknown-keyword -C "$N"
+	tar -xpf "$runtime" --numeric-owner --warning=no-unknown-keyword -C "$N/runtime"
+	tar -xpf "$metal" --numeric-owner --warning=no-unknown-keyword -C "$N/metal"
+	[ -d "$N/Library/Developer/PrivateFrameworks/CoreSimulator.framework" ] || { echo "no CoreSimulator in $developer"; exit 1; }
+	[ "$(ls "$N/runtime" | grep -c '\.simruntime$')" = 1 ] && [ "$(ls "$N/runtime" | wc -l)" = 1 ] || { echo "$runtime must hold one .simruntime"; exit 1; }
+	[ -x "$N/metal/Metal.xctoolchain/usr/bin/metal" ] || { echo "no Metal.xctoolchain in $metal"; exit 1; }
+	mkdir -p "$N/Library/Developer/CoreSimulator/Profiles/Runtimes" "$N/Library/Developer/Toolchains"
+	mv "$N"/runtime/*.simruntime "$N/Library/Developer/CoreSimulator/Profiles/Runtimes/"
+	mv "$N/metal/Metal.xctoolchain" "$N/Library/Developer/Toolchains/"
+	# (27.3 finds no runtime where these are another's or open to others: Apple's release notes)
+	for f in Library/Developer Library/Developer/CoreSimulator Library/Developer/CoreSimulator/Profiles Library/Developer/CoreSimulator/Profiles/Runtimes; do
+		chown 0:0 "$N/$f"; chmod 755 "$N/$f"
+	done
+	python3 "$HERE/bake-sim-cache.py" "$N"/Library/Developer/CoreSimulator/Profiles/Runtimes/*.simruntime/Contents/Resources/RuntimeRoot/System/Library/Caches/com.apple.dyld/dyld_sim_shared_cache_arm64*
+	mkdir -p "$B/root/Applications" "$B/root/Library" "$B/prefix"
+	mv "$R/Applications/Xcode.app" "$B/root/Applications/"
+	mv "$R/Library/Developer" "$B/root/Library/"
+	mv "$app" "$R/Applications/Xcode.app"
+	mv "$N/Library/Developer" "$R/Library/Developer"
+	# (over what's there: the rest of /Library/Apple is macOS' own)
+	if [ -d "$N/Library/Apple" ]; then cp -a "$R/Library/Apple" "$B/root/Library/"; cp -a --remove-destination "$N/Library/Apple/." "$R/Library/Apple/"; fi
+	rm -rf "$N"
+	# The prefix's own copies hide the root's, and what the old Xcode left there is the old one's: its licence, its
+	# simulators, its caches. (A boot then accepts the licence and makes the simulators again.)
+	for f in Applications/Xcode.app Library/Developer Library/Preferences/com.apple.dt.Xcode.plist Users/tester/Library/Developer \
+		Users/tester/Library/Caches/com.apple.dt.Xcode Users/tester/Library/Preferences/com.apple.CoreSimulator.plist; do
+		[ -e "$P/$f" ] || continue
+		mkdir -p "$B/prefix/$(dirname "$f")"; mv "$P/$f" "$B/prefix/$f"
+	done
+	say "in place: Xcode $(xcode_version "$R/Applications/Xcode.app"), $(ls "$R/Library/Developer/CoreSimulator/Profiles/Runtimes")"
+}
+
+plist_value() { python3 -I -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))[sys.argv[2]])' "$1" "$2"; }
+xcode_version() { python3 -I -c 'import plistlib, sys; p = plistlib.load(open(sys.argv[1] + "/Contents/version.plist", "rb")); print(p["CFBundleShortVersionString"], "(" + p["ProductBuildVersion"] + ")")' "$1"; }
+
+xcode-back() {
+	local R=${CI_ROOT:-/root/macos2/root} P=${CI_PREFIX:-/root/.macos-prefix} B=${CI_BEFORE:-/root/xcode-before} f
+	[ -d "$B/root/Applications/Xcode.app" ] && [ -d "$B/root/Library/Developer" ] || { echo "no Xcode in $B"; exit 1; }
+	juicebox-ci down > /dev/null 2>&1 || true
+	rm -rf "$R/Applications/Xcode.app" "$R/Library/Developer"
+	mv "$B/root/Applications/Xcode.app" "$R/Applications/"; mv "$B/root/Library/Developer" "$R/Library/"
+	if [ -d "$B/root/Library/Apple" ]; then rm -rf "$R/Library/Apple"; mv "$B/root/Library/Apple" "$R/Library/"; fi
+	for f in Applications/Xcode.app Library/Developer Library/Preferences/com.apple.dt.Xcode.plist Users/tester/Library/Developer \
+		Users/tester/Library/Caches/com.apple.dt.Xcode Users/tester/Library/Preferences/com.apple.CoreSimulator.plist; do
+		rm -rf "${P:?}/$f"
+		[ ! -e "$B/prefix/$f" ] || { mkdir -p "$P/$(dirname "$f")"; mv "$B/prefix/$f" "$P/$f"; }
+	done
+	rm -rf "$B"
+	say "back: Xcode $(xcode_version "$R/Applications/Xcode.app")"
 }
 
 assets() {
@@ -334,6 +424,18 @@ node() {
 	/usr/local/bin/node --version
 }
 
+# The last Pillow with a wheel for Python 3.9, Xcode's (an Xcode with another Python needs another wheel; check says so)
+PILLOW=(https://files.pythonhosted.org/packages/b5/a9/5749930caf674695867eb56a581e78eb5f524b7583ff10b01b6e5048acb3/pillow-11.3.0-cp39-cp39-macosx_11_0_arm64.whl 7aee118e30a4cf54fdd873bd3a29de51e29105ab11f9aad8c32123f58c8f8081)
+
+pillow() {
+	say "Pillow for the Mac's python3 (SHA-256 checked)"
+	local t=/var/tmp/pillow.whl to=${CI_ROOT:-/root/macos2/root}/Library/Python/3.9/site-packages
+	curl -fsSL -o "$t" "${PILLOW[0]}" && echo "${PILLOW[1]}  $t" | sha256sum -c - > /dev/null
+	mkdir -p "$to" && rm -rf "$to"/PIL "$to"/pillow-*.dist-info && unzip -q "$t" -d "$to" && rm -f "$t"
+	chmod -R go+rX "${to%/3.9/*}"
+	ls "$to"
+}
+
 record() {
 	local base=${1:?record <nimbus-base digest> [<tag>]} tag=${2:-local/ci (tag not given to record)}
 	local jb; jb=$(git -C /root/juicebox rev-parse HEAD)
@@ -348,8 +450,8 @@ record() {
 	cat > /root/README.txt <<TXT
 Nimbus' CI image (local/ci): nimbus-base ($base, public: Nimbus' tools/images/nimbus-base) with isomer's packages, gh,
 buildah and Rust, and
-juicebox at $jb (AttilaTheFun/juicebox: Apple's macOS 27.0.1 userland on Darling; Xcode 27.2, the iOS 27.2 simulator
-runtime), built by juicebox's tools/image/build-ci.sh. /etc/ci-image says the same.
+juicebox at $jb (AttilaTheFun/juicebox: Apple's macOS $(plist_value /root/macos2/root/System/Library/CoreServices/SystemVersion.plist ProductVersion) userland on Darling; Xcode
+$(xcode_version /root/macos2/root/Applications/Xcode.app), $(ls /root/macos2/root/Library/Developer/CoreSimulator/Profiles/Runtimes)), built by juicebox's tools/image/build-ci.sh. /etc/ci-image says the same.
 PRIVATE: it contains Apple's software and is not to be redistributed (no public registry, no public assets, nothing
 outside Nimbus' store).
 
@@ -367,6 +469,7 @@ clean() {
 	say "Out: build trees, caches, logs, credentials"
 	juicebox-ci down > /dev/null 2>&1 || true
 	local T=/root/.macos-prefix/Users/tester
+	rm -rf /root/xcode-before /root/xcode-new
 	rm -rf /root/darling-juicebox /root/juicebox/mtlvk/target/release/{build,deps,incremental,.fingerprint} \
 		/root/.cargo/registry /root/.cargo/git /var/tmp/juicebox-ci /root/install.log \
 		"$T/visor" "$T/Library/Caches/bazel" "$T/Library/Caches/org.swift.swiftpm" "$T/.cache" "$T/Library/Developer/Xcode/DerivedData"
@@ -379,6 +482,9 @@ clean() {
 	# (root's, from a simulator that ran as root while the image was made. A Mac has no /var/mobile: a simulator's dasd
 	# finds a database there that it can't use, and writes 22,000 log entries about it as the simulator starts)
 	rm -rf /root/.macos-prefix/private/var/mobile
+	# (what macOS programs that crashed while the image was made left behind: ci:21 has 31, up to 296 MB each)
+	find /root/.macos-prefix -xdev -name core -type f -delete
+	rm -f /root/.android/adb.5037
 	rm -rf /root/.ssh /root/.git-credentials /root/.config/gh
 	# (Gradle's daemon registry: check's run of isomer's job tools makes one in /root/.gradle; ci:12 had it)
 	rm -rf /root/.gradle
@@ -413,6 +519,8 @@ check() {
 	echo "bce5f7fbebb934373b86c999a064d52fb5065878dc57f287f95346648ec832e9  /opt/src/mesa-26.2.4.tar.xz" | sha256sum -c -
 	say "juicebox's lavapipe, which mtlvk's boots use"
 	ls /opt/juicebox-mesa/share/vulkan/icd.d/lvp_icd.*.json
+	say "debugfs (nimbus-base's e2fsprogs), which isomer's release job reads Android's system images with"
+	debugfs -V
 	say "Windows under Wine, as isomer's Windows jobs run it (nimbus-base's windows layer)"
 	# (Wine Staging 11.23 for arm64, for its AF_UNIX sockets, which SwiftNIO's event loop needs; Xvfb; Mesa's lavapipe,
 	# which Wine's Direct3D reaches through vkd3d and wined3d; ImageMagick and window-shot for the pictures; DejaVu and
@@ -445,6 +553,8 @@ check() {
 	(cd /tmp/isomer-check && ISOMER_PLATFORMS="linux android web" bash tools/ci/job_tools.sh)
 	rm -rf /tmp/isomer-check
 	say "Waydroid and juicebox at once"
+	# (Android waits three minutes in vain on the plain kernel)
+	zcat /proc/config.gz | grep -q '^CONFIG_ANDROID_BINDER_IPC=y' || { echo "no binder: lease this machine with virtualization"; exit 1; }
 	android-start 1080x2400 420 > /tmp/android-start.log 2>&1 &
 	export BOOT_START=$(date +%s) MTLVK_LIKE_A_MAC=1
 	juicebox-ci up 600
@@ -462,6 +572,7 @@ check() {
 	grep "android: ready" /tmp/android-start.log
 	[ "$(adb devices | grep -cw device)" = 1 ]
 	juicebox-ci run -- xcrun simctl list runtimes
+	juicebox-ci run --timeout 60 -- python3 -c 'from PIL import Image; Image.new("RGB", (2, 2)).save("/tmp/pillow.png"); print("Pillow in the Mac")'
 	juicebox-ci down
 	say "check passed"
 }
