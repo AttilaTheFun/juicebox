@@ -46,6 +46,19 @@
 #                               libraries, gh/buildah/adb, isomer's job_tools.sh installing nothing, Waydroid and
 #                               juicebox up at once
 #   build-ci.sh clean           build trees, caches, logs and credentials out, before the save
+#
+# The next image from the one before it (local/ci:N-1), when only juicebox changed (as ci:21 and ci:22):
+#   1. Lease local/ci:N-1 with the same parameters as above: `virtualization: true` gives the kernel with Android's binder,
+#      without which `check` can't pass (ci:22's first build), cache: false.
+#   2. Before anything boots: a copy of /root/.macos-prefix beside it, and a list of every file under
+#      /usr/local/libexec/darling, /usr/local/bin and /root/juicebox with its mode, owner, extended attributes and SHA-256.
+#   3. `juicebox <commit>`. It puts noble's glibc on both copies of mldr (usr/libexec/darling/mldr and bin/mldr), as
+#      every install makes them anew without it; a mldr whose source didn't change must be the old image's, byte for byte.
+#   4. The list again. Of the files that differ from the old image's, all but those meant to change may differ only by the
+#      build's date, the commit's name, a UUID or a signature: compare the bytes, not the sizes.
+#   5. The tests of what changed; then the copied prefix back, `record`, `check` (never stopped halfway: Waydroid stays
+#      behind), Waydroid stopped, two boots (`juicebox-ci unlocked`, tools/appkit/screen-capture.swift), `clean`, the list
+#      once more, and a search for credentials. Then the save.
 set -euo pipefail
 HERE=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)
 say() { printf '\n==> %s\n' "$*"; }
