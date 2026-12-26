@@ -9,7 +9,7 @@
 # DARLING_PREFIX: where it is installed (default /usr/local; a runtime bundle's placeholder: docs/runtime-bundle.md)
 # Run as root on arm64 Linux (Ubuntu 24.04 or 26.04): a fresh machine gets its packages first. JOBS: parallel jobs.
 set -Eeuo pipefail
-DARLING_PIN=f6d5e38fc414588aab204d81e243ab21734a371f   # AttilaTheFun/darling, branch juicebox-pins
+DARLING_PIN=e789f8d8c26fcdb0ff0c1ab5f855a1031f5b1a47   # AttilaTheFun/darling, branch juicebox-pins
 D=${1:-$HOME/darling-juicebox}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 JOBS=${JOBS:-$(nproc)}
