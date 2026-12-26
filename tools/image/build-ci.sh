@@ -42,6 +42,8 @@
 #                               EGL_PLATFORM=surfaceless for apksim alone (Xvfb tests use EGL too)
 #   build-ci.sh node            Node 22 (nodejs.org's linux-arm64 build, by SHA-256) at /opt/node-22, node, npm and npx
 #                               on PATH: visor's web checks run on it, with nimbus-base's Chrome for Testing ($CHROME)
+#   build-ci.sh pillow          Pillow (PyPI's wheel, by SHA-256) for the Mac's own python3, Xcode's 3.9, in
+#                               /Library/Python/3.9/site-packages, where it looks by itself: proof scripts crop with it
 #   build-ci.sh record <nimbus-base digest> [<tag>]   /root/README.txt and /etc/ci-image: what this image is made of;
 #                               its first line names the image (the tag it will be saved as, e.g. local/ci:10) and
 #                               juicebox's commit, so a job's log can say which image ran it
@@ -422,6 +424,18 @@ node() {
 	/usr/local/bin/node --version
 }
 
+# The last Pillow with a wheel for Python 3.9, Xcode's (an Xcode with another Python needs another wheel; check says so)
+PILLOW=(https://files.pythonhosted.org/packages/b5/a9/5749930caf674695867eb56a581e78eb5f524b7583ff10b01b6e5048acb3/pillow-11.3.0-cp39-cp39-macosx_11_0_arm64.whl 7aee118e30a4cf54fdd873bd3a29de51e29105ab11f9aad8c32123f58c8f8081)
+
+pillow() {
+	say "Pillow for the Mac's python3 (SHA-256 checked)"
+	local t=/var/tmp/pillow.whl to=${CI_ROOT:-/root/macos2/root}/Library/Python/3.9/site-packages
+	curl -fsSL -o "$t" "${PILLOW[0]}" && echo "${PILLOW[1]}  $t" | sha256sum -c - > /dev/null
+	mkdir -p "$to" && rm -rf "$to"/PIL "$to"/pillow-*.dist-info && unzip -q "$t" -d "$to" && rm -f "$t"
+	chmod -R go+rX "${to%/3.9/*}"
+	ls "$to"
+}
+
 record() {
 	local base=${1:?record <nimbus-base digest> [<tag>]} tag=${2:-local/ci (tag not given to record)}
 	local jb; jb=$(git -C /root/juicebox rev-parse HEAD)
@@ -558,6 +572,7 @@ check() {
 	grep "android: ready" /tmp/android-start.log
 	[ "$(adb devices | grep -cw device)" = 1 ]
 	juicebox-ci run -- xcrun simctl list runtimes
+	juicebox-ci run --timeout 60 -- python3 -c 'from PIL import Image; Image.new("RGB", (2, 2)).save("/tmp/pillow.png"); print("Pillow in the Mac")'
 	juicebox-ci down
 	say "check passed"
 }
