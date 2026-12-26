@@ -24,6 +24,11 @@
 #                               macos2 .macos-prefix > /dev/tcp/<this lease's address>/9000`
 #   build-ci.sh android         Waydroid's cgroups read-write (Nimbus' #436), on a nimbus-base from before it
 #   build-ci.sh glibc           noble's glibc (2.39) for mldr, from a juicebox lease on port 9001 (after juicebox)
+#   build-ci.sh xcode <Xcode.app> <developer.tar> <runtime.tar> <metal.tar>
+#                               another Xcode in the old one's place, on a lease of the image before: Xcode.app out of
+#                               Apple's xip (runtime's `unxip`), and three tars from a Mac with that Xcode: its
+#                               /Library/Developer, the iOS runtime's folder and Metal.xctoolchain. The old files stay in
+#                               /root/xcode-before until `clean`; `xcode-back` puts them back
 #   build-ci.sh assets <url>    a Mac VM's downloaded MobileAssets (/System/Library/AssetsV2: Vision's fast text
 #                               recognition locks com.apple.linguisticdata there; an IPSW has none) from a tar at <url>
 #                               (Nimbus' store, storage.get): on an xcode_27_2 VM, `sudo tar -cf ~/assetsv2.tar` of
@@ -237,6 +242,63 @@ PY
 	/opt/darling-glibc/libc.so.6 2>/dev/null | head -1 || true
 }
 
+xcode() {
+	local app=${1:?xcode <Xcode.app> <developer.tar> <runtime.tar> <metal.tar>} developer=${2:?} runtime=${3:?} metal=${4:?}
+	local R=${CI_ROOT:-/root/macos2/root} P=${CI_PREFIX:-/root/.macos-prefix} B=${CI_BEFORE:-/root/xcode-before} N=${CI_NEW:-/root/xcode-new} f
+	say "Xcode $(xcode_version "$app") in the place of $(xcode_version "$R/Applications/Xcode.app")"
+	[ ! -e "$B" ] || { echo "$B is there already: xcode-back or clean first"; exit 1; }
+	juicebox-ci down > /dev/null 2>&1 || true
+	# everything unpacked and looked at beside the old files, so that a bad tar changes nothing
+	rm -rf "$N"; mkdir -p "$N/runtime" "$N/metal"
+	# (GNU tar warns about Apple's extended headers, which it skips; what it can't write is an error)
+	tar -xpf "$developer" --numeric-owner --warning=no-unknown-keyword -C "$N"
+	tar -xpf "$runtime" --numeric-owner --warning=no-unknown-keyword -C "$N/runtime"
+	tar -xpf "$metal" --numeric-owner --warning=no-unknown-keyword -C "$N/metal"
+	[ -d "$N/Library/Developer/PrivateFrameworks/CoreSimulator.framework" ] || { echo "no CoreSimulator in $developer"; exit 1; }
+	[ "$(ls "$N/runtime" | grep -c '\.simruntime$')" = 1 ] && [ "$(ls "$N/runtime" | wc -l)" = 1 ] || { echo "$runtime must hold one .simruntime"; exit 1; }
+	[ -x "$N/metal/Metal.xctoolchain/usr/bin/metal" ] || { echo "no Metal.xctoolchain in $metal"; exit 1; }
+	mkdir -p "$N/Library/Developer/CoreSimulator/Profiles/Runtimes" "$N/Library/Developer/Toolchains"
+	mv "$N"/runtime/*.simruntime "$N/Library/Developer/CoreSimulator/Profiles/Runtimes/"
+	mv "$N/metal/Metal.xctoolchain" "$N/Library/Developer/Toolchains/"
+	# (27.3 finds no runtime where these are another's or open to others: Apple's release notes)
+	for f in Library/Developer Library/Developer/CoreSimulator Library/Developer/CoreSimulator/Profiles Library/Developer/CoreSimulator/Profiles/Runtimes; do
+		chown 0:0 "$N/$f"; chmod 755 "$N/$f"
+	done
+	python3 "$HERE/bake-sim-cache.py" "$N"/Library/Developer/CoreSimulator/Profiles/Runtimes/*.simruntime/Contents/Resources/RuntimeRoot/System/Library/Caches/com.apple.dyld/dyld_sim_shared_cache_arm64*
+	mkdir -p "$B/root/Applications" "$B/root/Library" "$B/prefix"
+	mv "$R/Applications/Xcode.app" "$B/root/Applications/"
+	mv "$R/Library/Developer" "$B/root/Library/"
+	mv "$app" "$R/Applications/Xcode.app"
+	mv "$N/Library/Developer" "$R/Library/Developer"
+	rm -rf "$N"
+	# The prefix's own copies hide the root's, and what the old Xcode left there is the old one's: its licence, its
+	# simulators, its caches. (A boot then accepts the licence and makes the simulators again.)
+	for f in Applications/Xcode.app Library/Developer Library/Preferences/com.apple.dt.Xcode.plist Users/tester/Library/Developer \
+		Users/tester/Library/Caches/com.apple.dt.Xcode Users/tester/Library/Preferences/com.apple.CoreSimulator.plist; do
+		[ -e "$P/$f" ] || continue
+		mkdir -p "$B/prefix/$(dirname "$f")"; mv "$P/$f" "$B/prefix/$f"
+	done
+	say "in place: Xcode $(xcode_version "$R/Applications/Xcode.app"), $(ls "$R/Library/Developer/CoreSimulator/Profiles/Runtimes")"
+}
+
+plist_value() { python3 -I -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))[sys.argv[2]])' "$1" "$2"; }
+xcode_version() { python3 -I -c 'import plistlib, sys; p = plistlib.load(open(sys.argv[1] + "/Contents/version.plist", "rb")); print(p["CFBundleShortVersionString"], "(" + p["ProductBuildVersion"] + ")")' "$1"; }
+
+xcode-back() {
+	local R=${CI_ROOT:-/root/macos2/root} P=${CI_PREFIX:-/root/.macos-prefix} B=${CI_BEFORE:-/root/xcode-before} f
+	[ -d "$B/root/Applications/Xcode.app" ] && [ -d "$B/root/Library/Developer" ] || { echo "no Xcode in $B"; exit 1; }
+	juicebox-ci down > /dev/null 2>&1 || true
+	rm -rf "$R/Applications/Xcode.app" "$R/Library/Developer"
+	mv "$B/root/Applications/Xcode.app" "$R/Applications/"; mv "$B/root/Library/Developer" "$R/Library/"
+	for f in Applications/Xcode.app Library/Developer Library/Preferences/com.apple.dt.Xcode.plist Users/tester/Library/Developer \
+		Users/tester/Library/Caches/com.apple.dt.Xcode Users/tester/Library/Preferences/com.apple.CoreSimulator.plist; do
+		rm -rf "${P:?}/$f"
+		[ ! -e "$B/prefix/$f" ] || { mkdir -p "$P/$(dirname "$f")"; mv "$B/prefix/$f" "$P/$f"; }
+	done
+	rm -rf "$B"
+	say "back: Xcode $(xcode_version "$R/Applications/Xcode.app")"
+}
+
 assets() {
 	local url=$1 root=/root/macos2/root
 	say "a Mac VM's MobileAssets into Apple's root"
@@ -370,8 +432,8 @@ record() {
 	cat > /root/README.txt <<TXT
 Nimbus' CI image (local/ci): nimbus-base ($base, public: Nimbus' tools/images/nimbus-base) with isomer's packages, gh,
 buildah and Rust, and
-juicebox at $jb (AttilaTheFun/juicebox: Apple's macOS 27.0.1 userland on Darling; Xcode 27.2, the iOS 27.2 simulator
-runtime), built by juicebox's tools/image/build-ci.sh. /etc/ci-image says the same.
+juicebox at $jb (AttilaTheFun/juicebox: Apple's macOS $(plist_value /root/macos2/root/System/Library/CoreServices/SystemVersion.plist ProductVersion) userland on Darling; Xcode
+$(xcode_version /root/macos2/root/Applications/Xcode.app), $(ls /root/macos2/root/Library/Developer/CoreSimulator/Profiles/Runtimes)), built by juicebox's tools/image/build-ci.sh. /etc/ci-image says the same.
 PRIVATE: it contains Apple's software and is not to be redistributed (no public registry, no public assets, nothing
 outside Nimbus' store).
 
@@ -389,6 +451,7 @@ clean() {
 	say "Out: build trees, caches, logs, credentials"
 	juicebox-ci down > /dev/null 2>&1 || true
 	local T=/root/.macos-prefix/Users/tester
+	rm -rf /root/xcode-before /root/xcode-new
 	rm -rf /root/darling-juicebox /root/juicebox/mtlvk/target/release/{build,deps,incremental,.fingerprint} \
 		/root/.cargo/registry /root/.cargo/git /var/tmp/juicebox-ci /root/install.log \
 		"$T/visor" "$T/Library/Caches/bazel" "$T/Library/Caches/org.swift.swiftpm" "$T/.cache" "$T/Library/Developer/Xcode/DerivedData"
