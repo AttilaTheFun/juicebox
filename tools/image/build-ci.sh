@@ -457,6 +457,8 @@ check() {
 	(cd /tmp/isomer-check && ISOMER_PLATFORMS="linux android web" bash tools/ci/job_tools.sh)
 	rm -rf /tmp/isomer-check
 	say "Waydroid and juicebox at once"
+	# (Android waits three minutes in vain on the plain kernel)
+	zcat /proc/config.gz | grep -q '^CONFIG_ANDROID_BINDER_IPC=y' || { echo "no binder: lease this machine with virtualization"; exit 1; }
 	android-start 1080x2400 420 > /tmp/android-start.log 2>&1 &
 	export BOOT_START=$(date +%s) MTLVK_LIKE_A_MAC=1
 	juicebox-ci up 600
