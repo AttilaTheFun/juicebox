@@ -95,13 +95,23 @@ static int run(const char* name, int to_receiver, mach_msg_option_t more) {
 	pthread_join(signaller, NULL); pthread_join(receiver, NULL);
 	if (to_receiver) interrupted = receives_interrupted;
 	printf("%s, %d KB: %d messages, %d signals, %d calls interrupted, %d failed, %d wrong\n", name, size_each / 1024, messages, atomic_load(&handled), interrupted, failed, wrong - before);
-	if (more && !interrupted) { puts("no call was interrupted: this tested nothing"); return 1; }
-	return failed || wrong != before;
+	if (failed || wrong != before) return 1;
+	return more && !interrupted ? -1 : 0;
+}
+
+// again if no call was interrupted: on a busy machine that is a matter of luck (few of a hundred large ones are)
+static int sure(const char* name, int to_receiver, mach_msg_option_t more) {
+	for (int again = 0; again < 10; again++) {
+		int bad = run(name, to_receiver, more);
+		if (bad >= 0) return bad;
+	}
+	puts("no call was interrupted: this tested nothing");
+	return 1;
 }
 
 static int all(int count, int kilobytes) {
 	messages = count; size_each = kilobytes * 1024;
-	return run("send", 0, 0) | run("MACH_SEND_INTERRUPT", 0, MACH_SEND_INTERRUPT) | run("receive", 1, 0) | run("MACH_RCV_INTERRUPT", 1, MACH_RCV_INTERRUPT);
+	return sure("send", 0, 0) | sure("MACH_SEND_INTERRUPT", 0, MACH_SEND_INTERRUPT) | sure("receive", 1, 0) | sure("MACH_RCV_INTERRUPT", 1, MACH_RCV_INTERRUPT);
 }
 
 int main(int argc, char** argv) {
@@ -111,7 +121,7 @@ int main(int argc, char** argv) {
 	if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port)) return 1;
 	mach_port_limits_t limits = { 1 };
 	mach_port_set_attributes(mach_task_self(), port, MACH_PORT_LIMITS_INFO, (mach_port_info_t)&limits, MACH_PORT_LIMITS_INFO_COUNT);
-	alarm(120);
+	alarm(200);
 	int bad = argc > 1 ? all(atoi(argv[1]), argc > 2 ? atoi(argv[2]) : 48) : all(3000, 48) | all(300, 1024);
 	puts(bad ? "WRONG" : "right");
 	return bad;
