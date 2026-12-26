@@ -126,6 +126,8 @@ juicebox() {
 		bash /root/juicebox/install.sh > /root/install.log 2>&1 || { tail -30 /root/install.log; exit 1; }
 	! grep -q "AssertionError" /root/install.log || { echo "install.sh reported errors: /root/install.log"; exit 1; }
 	ln -sfn /root/juicebox/tools/ci/juicebox-ci /usr/local/bin/juicebox-ci
+	# (an image that has noble's glibc already: the install made mldr anew)
+	[ ! -d /opt/darling-glibc ] || mldr_glibc
 	still_wallpaper
 }
 
@@ -190,6 +192,15 @@ android() {
 	done
 }
 
+mldr_glibc() {
+	# both copies: each installs without it, and ci:22's build nearly shipped one that way
+	local m
+	for m in /usr/local/libexec/darling/usr/libexec/darling/mldr /usr/local/libexec/darling/bin/mldr; do
+		patchelf --set-interpreter /opt/darling-glibc/ld-linux-aarch64.so.1 --set-rpath /opt/darling-glibc "$m"
+		ldd "$m" | grep darling-glibc
+	done
+}
+
 glibc() {
 	# mldr, the program every Darwin process runs in, on the glibc juicebox is built and tested with (Ubuntu noble's
 	# 2.39), not the image's: glibc 2.43 (Ubuntu 26.04) put its thread stacks' guard inside the stack's mapping and Apple's
@@ -209,9 +220,7 @@ while True:
     p.stdin.write(b)
 p.stdin.close(); sys.exit(p.wait())
 PY
-	local M=/usr/local/libexec/darling/usr/libexec/darling/mldr
-	patchelf --set-interpreter /opt/darling-glibc/ld-linux-aarch64.so.1 --set-rpath /opt/darling-glibc "$M"
-	ldd "$M" | grep darling-glibc
+	mldr_glibc
 	/opt/darling-glibc/libc.so.6 2>/dev/null | head -1 || true
 }
 
