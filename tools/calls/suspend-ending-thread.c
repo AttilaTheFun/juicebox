@@ -6,8 +6,10 @@
 //   xcrun clang -O1 -o /tmp/suspend-ending-thread suspend-ending-thread.c && /tmp/suspend-ending-thread [threads, default 3000]
 //
 // Threads that end at once are each suspended meanwhile, a little later each time. Every call must come back, with
-// success or with the thread's end as its answer (as on a Mac).
+// success or with the thread's end as its answer, as on a Mac (macOS 27.0.1: about one in five had ended, a few of 3,000
+// with MIG_SERVER_DIED, the thread's port going away during the call).
 #include <mach/mach.h>
+#include <mach/mig_errors.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -56,7 +58,7 @@ int main(int argc, char** argv) {
 		if (result == KERN_SUCCESS) {
 			suspended++;
 			thread_resume(port);
-		} else if (result == KERN_TERMINATED || result == MACH_SEND_INVALID_DEST || result == KERN_INVALID_ARGUMENT) {
+		} else if (result == KERN_TERMINATED || result == MACH_SEND_INVALID_DEST || result == KERN_INVALID_ARGUMENT || result == MIG_SERVER_DIED) {
 			ended++;
 		} else if (other++ < 5) {
 			printf("thread_suspend: %d\n", result);
