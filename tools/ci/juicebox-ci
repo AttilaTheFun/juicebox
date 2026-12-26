@@ -7,7 +7,8 @@
 #                                this was called from (the Linux side's directory as macOS sees it, under
 #                                /Volumes/SystemRoot), its output streamed here; exits with the command's status.
 #                                -e passes one more variable from here (CI, GITHUB_*, RUNNER_*, NIMBUS_GRANT,
-#                                NIMBUS_SERVERS and the proxy's always go). GitHub's step files (GITHUB_STEP_SUMMARY,
+#                                NIMBUS_SERVERS and the proxy's always go; RUNNER_TEMP and the other paths among
+#                                them as macOS sees them, under /Volumes/SystemRoot). GitHub's step files (GITHUB_STEP_SUMMARY,
 #                                GITHUB_OUTPUT, GITHUB_ENV, GITHUB_PATH, GITHUB_STATE) are files the Mac can write, added
 #                                to the runner's when the command ends.
 #                                It fails at once (status 125) if darlingserver goes while the command runs (juicebox#175:
@@ -164,7 +165,7 @@ run() {
 	[ -f "$Q/ready" ] || die "not up (juicebox-ci up)"
 	local id; id=$(date +%s%N)-$$
 	# GitHub's step files (a step's summary, outputs, environment, path and state)
-	local files=(GITHUB_STEP_SUMMARY GITHUB_OUTPUT GITHUB_ENV GITHUB_PATH GITHUB_STATE) f
+	local files=(GITHUB_STEP_SUMMARY GITHUB_OUTPUT GITHUB_ENV GITHUB_PATH GITHUB_STATE) f e v
 	for f in "${files[@]}"; do
 		[ -n "${!f:-}" ] && [ -f "${!f}" ] && : > "$Q/$id.$f" && chmod 666 "$Q/$id.$f"
 	done
@@ -173,7 +174,12 @@ run() {
 		echo "export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 		for e in "${envs[@]}" $(compgen -e | grep -E '^(GITHUB_|RUNNER_)'); do
 			[[ " ${files[*]} " == *" $e "* ]] && continue
-			[ -n "${!e+x}" ] && printf 'export %s=%q\n' "$e" "${!e}"
+			[ -n "${!e+x}" ] || continue
+			v=${!e}
+			# (GitHub's and the runner's folders and files, RUNNER_TEMP and GITHUB_WORKSPACE among them, by the path
+			# the Mac has for them; one asked for with -e goes as it is)
+			[[ " ${envs[*]} " != *" $e "* && $e =~ ^(GITHUB|RUNNER)_ && $v == /* && -e $v ]] && v=/Volumes/SystemRoot$v
+			printf 'export %s=%q\n' "$e" "$v"
 		done
 		# (the runner's step files, which the Mac can't write where the runner keeps them: one each in the queue,
 		# appended to the runner's after the command)
