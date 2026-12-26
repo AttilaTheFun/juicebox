@@ -27,7 +27,8 @@
 #   build-ci.sh xcode <Xcode.app> <developer.tar> <runtime.tar> <metal.tar>
 #                               another Xcode in the old one's place, on a lease of the image before: Xcode.app out of
 #                               Apple's xip (runtime's `unxip`), and three tars from a Mac with that Xcode: its
-#                               /Library/Developer, the iOS runtime's folder and Metal.xctoolchain. The old files stay in
+#                               /Library/Developer with what Xcode's packages put in /Library/Apple, the iOS runtime's
+#                               folder and Metal.xctoolchain (gzip or not). The old files stay in
 #                               /root/xcode-before until `clean`; `xcode-back` puts them back
 #   build-ci.sh assets <url>    a Mac VM's downloaded MobileAssets (/System/Library/AssetsV2: Vision's fast text
 #                               recognition locks com.apple.linguisticdata there; an IPSW has none) from a tar at <url>
@@ -270,6 +271,8 @@ xcode() {
 	mv "$R/Library/Developer" "$B/root/Library/"
 	mv "$app" "$R/Applications/Xcode.app"
 	mv "$N/Library/Developer" "$R/Library/Developer"
+	# (over what's there: the rest of /Library/Apple is macOS' own)
+	if [ -d "$N/Library/Apple" ]; then cp -a "$R/Library/Apple" "$B/root/Library/"; cp -a --remove-destination "$N/Library/Apple/." "$R/Library/Apple/"; fi
 	rm -rf "$N"
 	# The prefix's own copies hide the root's, and what the old Xcode left there is the old one's: its licence, its
 	# simulators, its caches. (A boot then accepts the licence and makes the simulators again.)
@@ -290,6 +293,7 @@ xcode-back() {
 	juicebox-ci down > /dev/null 2>&1 || true
 	rm -rf "$R/Applications/Xcode.app" "$R/Library/Developer"
 	mv "$B/root/Applications/Xcode.app" "$R/Applications/"; mv "$B/root/Library/Developer" "$R/Library/"
+	if [ -d "$B/root/Library/Apple" ]; then rm -rf "$R/Library/Apple"; mv "$B/root/Library/Apple" "$R/Library/"; fi
 	for f in Applications/Xcode.app Library/Developer Library/Preferences/com.apple.dt.Xcode.plist Users/tester/Library/Developer \
 		Users/tester/Library/Caches/com.apple.dt.Xcode Users/tester/Library/Preferences/com.apple.CoreSimulator.plist; do
 		rm -rf "${P:?}/$f"
