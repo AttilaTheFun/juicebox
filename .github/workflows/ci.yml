@@ -32,6 +32,12 @@ jobs:
       JOBS: "8"
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      # The image this job runs on (what's tested below is this checkout, built and installed over it), and the kernel:
+      # the plain one has no process_vm_readv (S66), the one with virtualization has.
+      - name: The image and the kernel
+        run: |
+          head -1 /etc/ci-image; uname -r
+          zcat /proc/config.gz | grep CONFIG_CROSS_MEMORY_ATTACH || true
       # (a script that lost its execute bit is passed over on PATH for the image's older copy: #193)
       - name: CI's scripts are executable
         run: |
