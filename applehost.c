@@ -1318,11 +1318,13 @@ static void own_buffers_sync(uint32_t connection)
 // there read zeros, and the simulator's icon service, which draws an icon and copies it out to look at, found "a
 // fully transparent image" and showed its placeholder.
 // (Only the words the GPU changed, for the same reason: the program goes on writing the rest of the page meanwhile.)
+// (One write for each run of them, through /proc/self/mem as the reads are: the program may have unmapped the pages.
+// process_vm_writev, which takes many at once, is not in every kernel: the containers' usual one is built without it
+// (CONFIG_CROSS_MEMORY_ATTACH), and there nothing at all was copied back.)
 static void own_buffers_back(uint32_t connection)
 {
-	enum { kPage = 0x4000, kRuns = 256 };
-	struct { uint64_t address, length; } from[kRuns], to[kRuns];
-	long self = linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */);
+	enum { kPage = 0x4000 };
+	long mem = -1;
 	own_buffers_hold();
 	for (int i = 0; i < (int) (sizeof(own_buffers) / sizeof(own_buffers[0])); i++)
 	{
@@ -1330,48 +1332,44 @@ static void own_buffers_back(uint32_t connection)
 			continue;
 		uint8_t* seen = (uint8_t*) own_buffers[i].seen;
 		const uint8_t* host = (const uint8_t*) own_buffers[i].to;
+		uint64_t length = own_buffers[i].length;
 		int gone = 0;
-		for (uint64_t page = 0; !gone && page < own_buffers[i].length; page += kPage)
+		for (uint64_t page = 0; !gone && page < length; page += kPage)
 		{
-			uint64_t end = own_buffers[i].length - page < kPage ? own_buffers[i].length : page + kPage;
+			uint64_t end = length - page < kPage ? length : page + kPage;
 			if (memcmp(host + page, seen + page, end - page) == 0)
 				continue;
 			for (uint64_t at = page; !gone && at < end; )
 			{
-				// (the runs of changed words, as many as one call takes. They are copied from `seen`: the host's memory may
-				// change again meanwhile, and what was not written must not be taken for seen)
-				int runs = 0;
-				uint64_t bytes = 0;
-				for (; at < end && runs < kRuns; )
+				// (a run goes to `seen` first and is copied from there: the host's memory may change again meanwhile, and what
+				// was not written must not be taken for seen)
+				uint64_t first = at;
+				while (at < end)
 				{
-					uint64_t step = end - at < 4 ? end - at : 4, first = at;
+					uint64_t step = end - at < 4 ? end - at : 4;
 					uint8_t word[4];
-					for (; at < end; at += step)
-					{
-						step = end - at < 4 ? end - at : 4;
-						memcpy(word, host + at, step);
-						if (memcmp(word, seen + at, step) == 0)
-							break;
-						memcpy(seen + at, word, step);
-					}
-					if (at == first)
-					{
-						at += step;
-						continue;
-					}
-					from[runs].address = (uint64_t) (seen + first);
-					to[runs].address = own_buffers[i].from + first;
-					from[runs].length = to[runs].length = at - first;
-					bytes += at - first;
-					runs++;
+					memcpy(word, host + at, step);
+					if (memcmp(word, seen + at, step) == 0)
+						break;
+					memcpy(seen + at, word, step);
+					at += step;
 				}
-				// (through the kernel, as the reads are: the program may have unmapped the pages)
-				if (runs && linux_syscall(self, (long) from, runs, (long) to, runs, 0, 271 /* process_vm_writev */) != (long) bytes)
+				if (at == first)
+				{
+					at += 4;
+					continue;
+				}
+				if (mem < 0)
+					mem = linux_syscall(-100, (long) "/proc/self/mem", 2 /* read and write */, 0, 0, 0, 56 /* openat */);
+				if (mem < 0 || linux_syscall(mem, (long) (seen + first), (long) (at - first), (long) (own_buffers[i].from + first), 0, 0, 68 /* pwrite64 */)
+					!= (long) (at - first))
 					gone = 1;
 			}
 		}
 	}
 	own_buffers_let_go();
+	if (mem >= 0)
+		linux_syscall(mem, 0, 0, 0, 0, 0, 57 /* close */);
 }
 
 // While the program's buffers are kept in step by copying, nobody may hear that a submission is done before its results
