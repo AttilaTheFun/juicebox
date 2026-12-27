@@ -1213,6 +1213,25 @@ static void own_buffer_forget(int i)
 	own_buffers[i].length = 0;
 }
 
+// The words of `now` that are not what was `seen` go to `to`, and are what is seen from now on. (By the word, not by the
+// page: the same page holds what the GPU has written and nobody has copied back yet, and the program's older bytes for
+// it went over that. CoreAnimation keeps a frame's small buffers one after another in one of 256 KB, the GPU's answers
+// among what the program writes for the next frame.)
+static void own_buffer_words(const uint8_t* now, uint8_t* seen, uint8_t* to, uint64_t length)
+{
+	uint64_t at = 0;
+	for (; at + 4 <= length; at += 4)
+	{
+		uint32_t word;
+		memcpy(&word, now + at, 4);
+		if (word != *(const uint32_t*) (seen + at))
+			*(uint32_t*) (to + at) = *(uint32_t*) (seen + at) = word;
+	}
+	for (; at < length; at++)
+		if (now[at] != seen[at])
+			to[at] = seen[at] = now[at];
+}
+
 // (with the lock held)
 static void own_buffers_sync_held(uint32_t connection, int only)
 {
@@ -1250,10 +1269,7 @@ static void own_buffers_sync_held(uint32_t connection, int only)
 				{
 					uint64_t m = n - page < kPage ? n - page : kPage;
 					if (memcmp(piece + page, seen + at + page, m) != 0)
-					{
-						memcpy(seen + at + page, piece + page, m);
-						memcpy(to + at + page, piece + page, m);
-					}
+						own_buffer_words(piece + page, seen + at + page, to + at + page, m);
 				}
 			}
 			if (gone)
@@ -1281,10 +1297,12 @@ static void own_buffers_sync(uint32_t connection)
 // every buffer of a simulated device over memory it shares with the device's process: a texture copied to a buffer
 // there read zeros, and the simulator's icon service, which draws an icon and copies it out to look at, found "a
 // fully transparent image" and showed its placeholder.
+// (Only the words the GPU changed, for the same reason: the program goes on writing the rest of the page meanwhile.)
 static void own_buffers_back(uint32_t connection)
 {
-	enum { kPage = 0x4000 };
-	long mem = -1;
+	enum { kPage = 0x4000, kRuns = 256 };
+	struct { uint64_t address, length; } from[kRuns], to[kRuns];
+	long self = linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */);
 	own_buffers_hold();
 	for (int i = 0; i < (int) (sizeof(own_buffers) / sizeof(own_buffers[0])); i++)
 	{
@@ -1292,22 +1310,95 @@ static void own_buffers_back(uint32_t connection)
 			continue;
 		uint8_t* seen = (uint8_t*) own_buffers[i].seen;
 		const uint8_t* host = (const uint8_t*) own_buffers[i].to;
-		for (uint64_t at = 0; at < own_buffers[i].length; at += kPage)
+		int gone = 0;
+		for (uint64_t page = 0; !gone && page < own_buffers[i].length; page += kPage)
 		{
-			uint64_t m = own_buffers[i].length - at < kPage ? own_buffers[i].length - at : kPage;
-			if (memcmp(host + at, seen + at, m) == 0)
+			uint64_t end = own_buffers[i].length - page < kPage ? own_buffers[i].length : page + kPage;
+			if (memcmp(host + page, seen + page, end - page) == 0)
 				continue;
-			if (mem < 0)
-				mem = linux_syscall(-100, (long) "/proc/self/mem", 2 /* read and write */, 0, 0, 0, 56 /* openat */);
-			// (through the kernel, as the reads are: the program may have unmapped the pages)
-			if (mem < 0 || linux_syscall(mem, (long) (host + at), (long) m, (long) (own_buffers[i].from + at), 0, 0, 68 /* pwrite64 */) != (long) m)
-				break;
-			memcpy(seen + at, host + at, m);
+			for (uint64_t at = page; !gone && at < end; )
+			{
+				// (the runs of changed words, as many as one call takes. They are copied from `seen`: the host's memory may
+				// change again meanwhile, and what was not written must not be taken for seen)
+				int runs = 0;
+				uint64_t bytes = 0;
+				for (; at < end && runs < kRuns; )
+				{
+					uint64_t step = end - at < 4 ? end - at : 4, first = at;
+					uint8_t word[4];
+					for (; at < end; at += step)
+					{
+						step = end - at < 4 ? end - at : 4;
+						memcpy(word, host + at, step);
+						if (memcmp(word, seen + at, step) == 0)
+							break;
+						memcpy(seen + at, word, step);
+					}
+					if (at == first)
+					{
+						at += step;
+						continue;
+					}
+					from[runs].address = (uint64_t) (seen + first);
+					to[runs].address = own_buffers[i].from + first;
+					from[runs].length = to[runs].length = at - first;
+					bytes += at - first;
+					runs++;
+				}
+				// (through the kernel, as the reads are: the program may have unmapped the pages)
+				if (runs && linux_syscall(self, (long) from, runs, (long) to, runs, 0, 271 /* process_vm_writev */) != (long) bytes)
+					gone = 1;
+			}
 		}
 	}
 	own_buffers_let_go();
-	if (mem >= 0)
-		linux_syscall(mem, 0, 0, 0, 0, 0, 57 /* close */);
+}
+
+// While the program's buffers are kept in step by copying, nobody may hear that a submission is done before its results
+// are copied back: iokitd tells the program's notification queue itself, and the thread that waits there read the old
+// bytes when it was quicker than the one that submitted (about 1 in 100 of the brightness values CoreAnimation has the
+// GPU take under the simulator's status bar: its clock stayed white on white). So iokitd is asked to hold what it has to
+// say of this submission, by a number of ours in the method's selector, and to say it afterwards (AppleServices.mm,
+// kHoldDone and kSayDone).
+#define HOLD_DONE 0x40000000u
+#define SAY_DONE 0x80000000u
+static uint32_t own_buffers_submissions;
+
+// (the number to submit with, or 0 when the connection has no such buffers)
+static uint32_t own_buffers_submission(uint32_t connection)
+{
+	bool any = false;
+	own_buffers_hold();
+	for (int i = 0; !any && i < (int) (sizeof(own_buffers) / sizeof(own_buffers[0])); i++)
+		any = own_buffers[i].length && own_buffers[i].connection == connection;
+	own_buffers_let_go();
+	if (!any)
+		return 0;
+	uint32_t number;
+	do
+		number = __atomic_add_fetch(&own_buffers_submissions, 1, __ATOMIC_RELAXED) & 0x3fffff;
+	while (!number);
+	return number;
+}
+
+static void own_buffers_say_done(uint32_t connection, uint32_t number)
+{
+	long none[9] = { 0 };
+	uint32_t reply_port = (uint32_t) mach(26 /* mach_reply_port */, none);
+	uint32_t message[64];
+	memset(message, 0, sizeof(message));
+	message[0] = 0x1513;
+	message[1] = 84;
+	message[2] = connection;
+	message[3] = reply_port;
+	message[5] = 2865; // io_connect_method
+	message[7] = 1;
+	message[8] = SAY_DONE | number << 8;
+	// (no scalars, no bytes and nothing out of line in, and none asked for)
+	long send[9] = { (long) message, 3, 84, sizeof(message), reply_port, 0, 0, 0, 0 };
+	mach(MACH_TRAP_mach_msg_overwrite, send);
+	long drop[9] = { task_self_name, reply_port, 1 /* the receive right */, -1 };
+	mach(19 /* mach_port_mod_refs */, drop);
 }
 
 static void own_buffer_made(uint32_t connection, uint64_t from, uint64_t to, uint64_t length)
@@ -1348,7 +1439,8 @@ static void own_buffer_made(uint32_t connection, uint64_t from, uint64_t to, uin
 static long user_client_trap(long* a)
 {
 	uint32_t connection = (uint32_t) a[0], index = (uint32_t) a[1];
-	if (index == 0)
+	uint32_t submission = index == 0 ? own_buffers_submission(connection) : 0;
+	if (submission)
 		own_buffers_sync(connection);
 	// (IOSurfaceClientRelease: the client is gone, and its memory with it, below. Forgotten before iokitd hears of it,
 	// which may give the number to another surface.)
@@ -1377,7 +1469,7 @@ static long user_client_trap(long* a)
 	message[3] = reply_port;
 	message[5] = 2865; // io_connect_method
 	message[7] = 1;    // (the data representation: little-endian)
-	message[8] = 0x10000 + index;
+	message[8] = submission ? HOLD_DONE | submission << 8 : 0x10000 + index;
 	message[9] = 7;
 	uint64_t scalars[7] = { (uint64_t) a[2], (uint64_t) a[3], (uint64_t) a[4], (uint64_t) a[5], (uint64_t) a[6], (uint64_t) a[7],
 		(uint64_t) linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */) };
@@ -1445,8 +1537,11 @@ static long user_client_trap(long* a)
 	}
 	if (verbose)
 		LOG("applehost[%d]: user client trap %u on 0x%x (%lx, %lx, %lx, %lx) = 0x%lx\n", trace_pid, index, connection, a[2], a[3], a[4], a[5], result);
-	if (index == 0)
+	if (submission)
+	{
 		own_buffers_back(connection);
+		own_buffers_say_done(connection, submission);
+	}
 	return result;
 }
 
@@ -1674,12 +1769,20 @@ static long mach_msg2(long* a)
 		memcpy(&mapped_size, (const uint32_t*) data + 14, 8);
 	// (command buffers submitted several at once come as a method, 29, not as the trap: the buffers over the
 	// program's memory are brought in step around it the same, see own_buffers)
-	bool submits = method_selector == 29;
-	if (submits)
+	uint32_t submission = method_selector == 29 ? own_buffers_submission(remote) : 0;
+	if (submission)
+	{
 		own_buffers_sync(remote);
+		((uint32_t*) data)[8] = HOLD_DONE | submission << 8 | 29;
+	}
 	long ret = mach(MACH_TRAP_mach_msg_overwrite, args);
-	if (submits)
+	if (submission)
+	{
+		if (rcv_addr && rcv_addr != data)
+			((uint32_t*) data)[8] = 29;
 		own_buffers_back(remote);
+		own_buffers_say_done(remote, submission);
+	}
 	if (request && ret == 0 && id == 4811 && mapped_size && verbose)
 	{
 		// (tracing: memory of an object mapped here, another program's shared with this one as a rule: where,
