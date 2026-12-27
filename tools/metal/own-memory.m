@@ -4,13 +4,17 @@
 // Two threads, a queue each, submit a kernel that writes 16 bytes, in a buffer of 256 KB both use (their places take
 // turns within a page); the completed handler looks at them at once (early: not there yet) and again when all is done (lost:
 // they never came). Before each submission the thread writes the 16 bytes behind the kernel's, and looks at the end whether
-// they are as it wrote them (overwritten). Some large buffers beside it make the copying long, where memory is kept in
+// they are as it wrote them (overwritten). One of them commits its command buffers in pairs, the second first, which submits
+// both at once, by another call than a single one. A third thread sends the two a signal all along, which interrupts
+// those calls. Some large buffers beside it make the copying long, where memory is kept in
 // step by copying (juicebox's applehost, own_buffers).
 // On a Mac all three are 0, always.
 //   xcrun clang -fobjc-arc -framework Metal -framework Foundation -o own-memory own-memory.m && ./own-memory [rounds]
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <mach/mach.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdatomic.h>
 
 enum { kRing = 256 * 1024, kStep = 64, kLarge = 8, kLargeSize = 8 * 1024 * 1024 };
@@ -29,55 +33,114 @@ static void* pages(size_t size)
 
 static bool is(const uint32_t* at, uint32_t value) { return at[0] == value && at[1] == value + 1 && at[2] == value + 2 && at[3] == value + 3; }
 
+static id<MTLDevice> device;
+static id<MTLComputePipelineState> answer;
+static id<MTLBuffer> buffer;
+static uint32_t* words;
+static dispatch_group_t handlers;
+static atomic_uint early, failed, handled;
+static atomic_bool finished;
+static pthread_mutex_t alive = PTHREAD_MUTEX_INITIALIZER; // (held while a thread is sent a signal, or says that it ends)
+static bool ended[2];
+
+static void handler(int number) { atomic_fetch_add(&handled, 1); }
+
+static void* signals(void* argument)
+{
+	pthread_t* threads = argument;
+	while (!atomic_load(&finished))
+	{
+		pthread_mutex_lock(&alive);
+		for (int i = 0; i < 2; i++)
+			if (!ended[i])
+				pthread_kill(threads[i], SIGUSR1);
+		pthread_mutex_unlock(&alive);
+		usleep(300);
+	}
+	return NULL;
+}
+
+static id<MTLCommandBuffer> round_of(id<MTLCommandQueue> queue, uint32_t i)
+{
+	uint32_t value = 0x40000000 + i * 16, *mine = words + i * kStep / 4;
+	for (int k = 0; k < 4; k++)
+		mine[4 + k] = ~value - k;
+	id<MTLCommandBuffer> commands = [queue commandBuffer];
+	id<MTLComputeCommandEncoder> compute = [commands computeCommandEncoder];
+	[compute setComputePipelineState: answer];
+	[compute setBuffer: buffer offset: i * kStep atIndex: 0];
+	[compute setBytes: &value length: 4 atIndex: 1];
+	[compute dispatchThreadgroups: MTLSizeMake(1, 1, 1) threadsPerThreadgroup: MTLSizeMake(1, 1, 1)];
+	[compute endEncoding];
+	dispatch_group_enter(handlers);
+	[commands addCompletedHandler: ^(id<MTLCommandBuffer> done) {
+		if (!is(mine, value))
+			atomic_fetch_add(&early, 1);
+		if (done.status != MTLCommandBufferStatusCompleted)
+			atomic_fetch_add(&failed, 1);
+		dispatch_group_leave(handlers);
+	}];
+	return commands;
+}
+
+static void* submit(void* argument)
+{
+	uintptr_t thread = (uintptr_t) argument & 1;
+	uint32_t rounds = (uint32_t) ((uintptr_t) argument >> 1);
+	id<MTLCommandQueue> queue = [device newCommandQueue];
+	// (two at a time: one after the other, or both at once)
+	for (uint32_t i = (uint32_t) thread; i + 2 < rounds + 2; i += 4)
+		@autoreleasepool
+		{
+			id<MTLCommandBuffer> first = round_of(queue, i), second = i + 2 < rounds ? round_of(queue, i + 2) : nil;
+			if (thread && second)
+			{
+				[first enqueue];
+				[second enqueue];
+				[second commit];
+				[first commit];
+			}
+			else
+			{
+				[first commit];
+				[second commit];
+			}
+			[second ?: first waitUntilCompleted];
+		}
+	pthread_mutex_lock(&alive);
+	ended[thread] = true;
+	pthread_mutex_unlock(&alive);
+	return NULL;
+}
+
 int main(int argc, char** argv)
 {
 	@autoreleasepool
 	{
 		const uint32_t rounds = argc > 1 ? (uint32_t) atoi(argv[1]) : 2000;
 		if (rounds == 0 || rounds > kRing / kStep) { printf("rounds: 1 to %d\n", kRing / kStep); return 2; }
-		id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+		device = MTLCreateSystemDefaultDevice();
 		NSError* error = nil;
 		id<MTLLibrary> library = [device newLibraryWithSource: kSource options: nil error: &error];
-		id<MTLComputePipelineState> answer = library ? [device newComputePipelineStateWithFunction: [library newFunctionWithName: @"answer"] error: &error] : nil;
+		answer = library ? [device newComputePipelineStateWithFunction: [library newFunctionWithName: @"answer"] error: &error] : nil;
 		if (!answer) { printf("no pipeline: %s\n", error.localizedDescription.UTF8String); return 1; }
 		NSMutableArray* large = [NSMutableArray array];
 		for (int i = 0; i < kLarge; i++)
 			[large addObject: [device newBufferWithBytesNoCopy: pages(kLargeSize) length: kLargeSize options: MTLResourceStorageModeShared deallocator: nil]];
 		uint32_t* ring = pages(kRing);
-		id<MTLBuffer> buffer = [device newBufferWithBytesNoCopy: ring length: kRing options: MTLResourceStorageModeShared deallocator: nil];
-		__block atomic_uint early = 0, failed = 0;
-		uint32_t* words = ring;
-		dispatch_group_t handlers = dispatch_group_create();
-		dispatch_apply(2, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t thread) {
-			id<MTLCommandQueue> queue = [device newCommandQueue];
-			for (uint32_t i = (uint32_t) thread; i < rounds; i += 2)
-				@autoreleasepool
-				{
-					uint32_t value = 0x40000000 + i * 16, *mine = words + i * kStep / 4;
-					for (int k = 0; k < 4; k++)
-						mine[4 + k] = ~value - k;
-					id<MTLCommandBuffer> commands = [queue commandBuffer];
-					id<MTLComputeCommandEncoder> compute = [commands computeCommandEncoder];
-					[compute setComputePipelineState: answer];
-					[compute setBuffer: buffer offset: i * kStep atIndex: 0];
-					[compute setBytes: &value length: 4 atIndex: 1];
-					[compute dispatchThreadgroups: MTLSizeMake(1, 1, 1) threadsPerThreadgroup: MTLSizeMake(1, 1, 1)];
-					[compute endEncoding];
-					dispatch_group_enter(handlers);
-					[commands addCompletedHandler: ^(id<MTLCommandBuffer> done) {
-						if (!is(mine, value))
-							atomic_fetch_add(&early, 1);
-						if (done.status != MTLCommandBufferStatusCompleted)
-							atomic_fetch_add(&failed, 1);
-						dispatch_group_leave(handlers);
-					}];
-					[commands commit];
-					// (two at a time on each queue)
-					if (i % 4 >= 2)
-						[commands waitUntilCompleted];
-				}
-		});
+		buffer = [device newBufferWithBytesNoCopy: ring length: kRing options: MTLResourceStorageModeShared deallocator: nil];
+		words = ring;
+		handlers = dispatch_group_create();
+		signal(SIGUSR1, handler);
+		pthread_t threads[2], pest;
+		for (uintptr_t i = 0; i < 2; i++)
+			pthread_create(&threads[i], NULL, submit, (void*) (i | (uintptr_t) rounds << 1));
+		pthread_create(&pest, NULL, signals, threads);
+		for (int i = 0; i < 2; i++)
+			pthread_join(threads[i], NULL);
 		dispatch_group_wait(handlers, DISPATCH_TIME_FOREVER);
+		atomic_store(&finished, true);
+		pthread_join(pest, NULL);
 		usleep(200000);
 		uint32_t lost = 0, overwritten = 0;
 		for (uint32_t i = 0; i < rounds; i++)
@@ -86,8 +149,8 @@ int main(int argc, char** argv)
 			lost += !is(at, value);
 			overwritten += at[4] != ~value || at[5] != ~value - 1 || at[6] != ~value - 2 || at[7] != ~value - 3;
 		}
-		bool right = !early && !lost && !overwritten && !failed;
-		printf("%u submissions: %u failed, %u early, %u lost, %u overwritten: %s\n", rounds, (unsigned) failed, (unsigned) early, lost, overwritten, right ? "right" : "WRONG");
+		bool right = !early && !lost && !overwritten && !failed && handled;
+		printf("%u submissions: %u failed, %u early, %u lost, %u overwritten (%u signals): %s\n", rounds, (unsigned) failed, (unsigned) early, lost, overwritten, (unsigned) handled, right ? "right" : "WRONG");
 		return right ? 0 : 1;
 	}
 }

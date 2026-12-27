@@ -725,13 +725,33 @@ struct mach_msg_vector
 	uint32_t send_size, rcv_size;
 };
 
+// A message and its answer, to the end: a signal interrupts the send (it is sent again) or the wait for the answer (only
+// that is waited for again). For what applehost asks itself, and for the program's calls whose answers it changes on the way:
+// libsystem would do the same, but by a second call that only receives, which nobody here takes for the answer of the
+// first. A buffer of the GPU's made while a signal came had no address (its assertion ended the program), and a
+// submission's results were copied back before it was done. The program's handlers run in between, as in any call.
+static long mach_msg_whole(long* args)
+{
+	for (;;)
+	{
+		long result = mach(MACH_TRAP_mach_msg_overwrite, args);
+		if (result == 0x10004005 /* MACH_RCV_INTERRUPTED */)
+		{
+			args[1] &= ~1l; // (MACH_SEND_MSG)
+			args[2] = 0;
+		}
+		else if (result != 0x10000007 /* MACH_SEND_INTERRUPTED */)
+			return result;
+	}
+}
+
 // A piece of a connection's memory, from iokitd, mapped here: iokitd lends it as a file (io_connect_client_memory,
 // Darling's own routine 3100, answers a fileport and the size). The IOKit result; the address and size on success.
 static long client_memory(uint32_t connection, uint32_t reply_port, uint32_t memory_type, uint64_t* address, uint64_t* size)
 {
 	uint32_t ask[20] = { 0x1513, 36, connection, reply_port, 0, 3100, 0, 1, memory_type };
 	long ask_args[9] = { (long) ask, 3, 36, sizeof(ask), reply_port, 0, 0, 0, 0 };
-	long r = mach(MACH_TRAP_mach_msg_overwrite, ask_args);
+	long r = mach_msg_whole(ask_args);
 	long result = 0xe00002c7; // kIOReturnUnsupported
 	if (r != 0)
 		return 0xe00002bc; // kIOReturnError
@@ -772,7 +792,7 @@ static uint32_t surface_port(uint32_t connection, uint32_t reply_port, uint32_t 
 {
 	uint32_t ask[20] = { 0x1513, 36, connection, reply_port, 0, 3100, 0, 1, surface * 4 + 3 };
 	long ask_args[9] = { (long) ask, 3, 36, sizeof(ask), reply_port, 0, 0, 0, 0 };
-	if (mach(MACH_TRAP_mach_msg_overwrite, ask_args) != 0 || !(ask[0] & 0x80000000u) || ask[6] != 1)
+	if (mach_msg_whole(ask_args) != 0 || !(ask[0] & 0x80000000u) || ask[6] != 1)
 		return 0;
 	return ask[7];
 }
@@ -1396,7 +1416,7 @@ static void own_buffers_say_done(uint32_t connection, uint32_t number)
 	message[8] = SAY_DONE | number << 8;
 	// (no scalars, no bytes and nothing out of line in, and none asked for)
 	long send[9] = { (long) message, 3, 84, sizeof(message), reply_port, 0, 0, 0, 0 };
-	mach(MACH_TRAP_mach_msg_overwrite, send);
+	mach_msg_whole(send);
 	long drop[9] = { task_self_name, reply_port, 1 /* the receive right */, -1 };
 	mach(19 /* mach_port_mod_refs */, drop);
 }
@@ -1499,7 +1519,7 @@ static long user_client_trap(long* a)
 	rest[5] = 16;
 	message[1] = 140 + padded;
 	long send[9] = { (long) message, 3, 140 + padded, sizeof(message), reply_port, 0, 0, 0, 0 };
-	long r = mach(MACH_TRAP_mach_msg_overwrite, send);
+	long r = mach_msg_whole(send);
 	long result = 0xe00002bc; // kIOReturnError
 	if (r == 0 && message[5] == 2965)
 	{
@@ -1660,7 +1680,7 @@ static long mach_msg2(long* a)
 		old[12] = 1; // the NDR record
 		old[13] = 3;
 		long old_args[9] = { (long) old, (long) (uint32_t) options, 56, sizeof(old), rcv_name, (long) timeout, priority, 0, 0 };
-		long r = mach(MACH_TRAP_mach_msg_overwrite, old_args);
+		long r = mach_msg_whole(old_args);
 		if (r == 0)
 			memcpy(message, old, old[1] < rcv_size ? old[1] : rcv_size);
 		if (verbose)
@@ -1674,7 +1694,7 @@ static long mach_msg2(long* a)
 		uint32_t old[64];
 		memcpy(old, message, send_size < sizeof(old) ? send_size : sizeof(old));
 		long old_args[9] = { (long) old, (long) (uint32_t) options, send_size, sizeof(old), rcv_name, (long) timeout, priority, 0, 0 };
-		long r = mach(MACH_TRAP_mach_msg_overwrite, old_args);
+		long r = mach_msg_whole(old_args);
 		if (r != 0)
 			return r;
 		if (!(old[0] & 0x80000000u) || old[6] != 1)
@@ -1775,10 +1795,13 @@ static long mach_msg2(long* a)
 		own_buffers_sync(remote);
 		((uint32_t*) data)[8] = HOLD_DONE | submission << 8 | 29;
 	}
-	long ret = mach(MACH_TRAP_mach_msg_overwrite, args);
+	// (those whose answers are changed below)
+	bool whole = request && (id == 2865 || id == 3240 || id == 3242);
+	long ret = whole ? mach_msg_whole(args) : mach(MACH_TRAP_mach_msg_overwrite, args);
 	if (submission)
 	{
-		if (rcv_addr && rcv_addr != data)
+		// (the program's message as it was, unless the answer is there now: it may send the same one again)
+		if (((uint32_t*) data)[8] == (HOLD_DONE | submission << 8 | 29))
 			((uint32_t*) data)[8] = 29;
 		own_buffers_back(remote);
 		own_buffers_say_done(remote, submission);
@@ -5168,7 +5191,7 @@ static void audit_tell(void)
 	memcpy(&message[10], audit_mine + 36, 4);
 	memcpy(&message[11], audit_mine, 4);
 	long send[9] = { (long) message, 3, 48, sizeof(message), reply_port, 0, 0, 0, 0 };
-	long r = mach(MACH_TRAP_mach_msg_overwrite, send);
+	long r = mach_msg_whole(send);
 	if (verbose && (r != 0 || message[8] != 0))
 		LOG("applehost[%d]: the audit session was not taken: 0x%lx, 0x%x\n", trace_pid, r, message[8]);
 	long drop[9] = { task, reply_port, 1 /* the receive right */, -1 };
@@ -5196,7 +5219,7 @@ static bool audit_told(int32_t* session, int32_t* user)
 	uint32_t reply_port = (uint32_t) mach(26 /* mach_reply_port */, none);
 	uint32_t message[32] = { 0x1513, 40, task, reply_port, 0, 3405 /* task_info */, 0, 1, 15 /* TASK_AUDIT_TOKEN */, 8 };
 	long send[9] = { (long) message, 3, 40, sizeof(message), reply_port, 0, 0, 0, 0 };
-	long r = mach(MACH_TRAP_mach_msg_overwrite, send);
+	long r = mach_msg_whole(send);
 	// (the reply: the result at word 8, the count at 9, then the token's eight words)
 	bool told = r == 0 && message[5] == 3505 && message[8] == 0 && message[9] == 8 && message[16] >= 100000;
 	if (told)
