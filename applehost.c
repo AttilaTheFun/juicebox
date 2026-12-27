@@ -725,13 +725,33 @@ struct mach_msg_vector
 	uint32_t send_size, rcv_size;
 };
 
+// A message and its answer, to the end: a signal interrupts the send (it is sent again) or the wait for the answer (only
+// that is waited for again). For what applehost asks itself, and for the program's calls whose answers it changes on the way:
+// libsystem would do the same, but by a second call that only receives, which nobody here takes for the answer of the
+// first. A buffer of the GPU's made while a signal came had no address (its assertion ended the program), and a
+// submission's results were copied back before it was done. The program's handlers run in between, as in any call.
+static long mach_msg_whole(long* args)
+{
+	for (;;)
+	{
+		long result = mach(MACH_TRAP_mach_msg_overwrite, args);
+		if (result == 0x10004005 /* MACH_RCV_INTERRUPTED */)
+		{
+			args[1] &= ~1l; // (MACH_SEND_MSG)
+			args[2] = 0;
+		}
+		else if (result != 0x10000007 /* MACH_SEND_INTERRUPTED */)
+			return result;
+	}
+}
+
 // A piece of a connection's memory, from iokitd, mapped here: iokitd lends it as a file (io_connect_client_memory,
 // Darling's own routine 3100, answers a fileport and the size). The IOKit result; the address and size on success.
 static long client_memory(uint32_t connection, uint32_t reply_port, uint32_t memory_type, uint64_t* address, uint64_t* size)
 {
 	uint32_t ask[20] = { 0x1513, 36, connection, reply_port, 0, 3100, 0, 1, memory_type };
 	long ask_args[9] = { (long) ask, 3, 36, sizeof(ask), reply_port, 0, 0, 0, 0 };
-	long r = mach(MACH_TRAP_mach_msg_overwrite, ask_args);
+	long r = mach_msg_whole(ask_args);
 	long result = 0xe00002c7; // kIOReturnUnsupported
 	if (r != 0)
 		return 0xe00002bc; // kIOReturnError
@@ -772,7 +792,7 @@ static uint32_t surface_port(uint32_t connection, uint32_t reply_port, uint32_t 
 {
 	uint32_t ask[20] = { 0x1513, 36, connection, reply_port, 0, 3100, 0, 1, surface * 4 + 3 };
 	long ask_args[9] = { (long) ask, 3, 36, sizeof(ask), reply_port, 0, 0, 0, 0 };
-	if (mach(MACH_TRAP_mach_msg_overwrite, ask_args) != 0 || !(ask[0] & 0x80000000u) || ask[6] != 1)
+	if (mach_msg_whole(ask_args) != 0 || !(ask[0] & 0x80000000u) || ask[6] != 1)
 		return 0;
 	return ask[7];
 }
@@ -1213,6 +1233,25 @@ static void own_buffer_forget(int i)
 	own_buffers[i].length = 0;
 }
 
+// The words of `now` that are not what was `seen` go to `to`, and are what is seen from now on. (By the word, not by the
+// page: the same page holds what the GPU has written and nobody has copied back yet, and the program's older bytes for
+// it went over that. CoreAnimation keeps a frame's small buffers one after another in one of 256 KB, the GPU's answers
+// among what the program writes for the next frame.)
+static void own_buffer_words(const uint8_t* now, uint8_t* seen, uint8_t* to, uint64_t length)
+{
+	uint64_t at = 0;
+	for (; at + 4 <= length; at += 4)
+	{
+		uint32_t word;
+		memcpy(&word, now + at, 4);
+		if (word != *(const uint32_t*) (seen + at))
+			*(uint32_t*) (to + at) = *(uint32_t*) (seen + at) = word;
+	}
+	for (; at < length; at++)
+		if (now[at] != seen[at])
+			to[at] = seen[at] = now[at];
+}
+
 // (with the lock held)
 static void own_buffers_sync_held(uint32_t connection, int only)
 {
@@ -1250,10 +1289,7 @@ static void own_buffers_sync_held(uint32_t connection, int only)
 				{
 					uint64_t m = n - page < kPage ? n - page : kPage;
 					if (memcmp(piece + page, seen + at + page, m) != 0)
-					{
-						memcpy(seen + at + page, piece + page, m);
-						memcpy(to + at + page, piece + page, m);
-					}
+						own_buffer_words(piece + page, seen + at + page, to + at + page, m);
 				}
 			}
 			if (gone)
@@ -1281,10 +1317,12 @@ static void own_buffers_sync(uint32_t connection)
 // every buffer of a simulated device over memory it shares with the device's process: a texture copied to a buffer
 // there read zeros, and the simulator's icon service, which draws an icon and copies it out to look at, found "a
 // fully transparent image" and showed its placeholder.
+// (Only the words the GPU changed, for the same reason: the program goes on writing the rest of the page meanwhile.)
 static void own_buffers_back(uint32_t connection)
 {
-	enum { kPage = 0x4000 };
-	long mem = -1;
+	enum { kPage = 0x4000, kRuns = 256 };
+	struct { uint64_t address, length; } from[kRuns], to[kRuns];
+	long self = linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */);
 	own_buffers_hold();
 	for (int i = 0; i < (int) (sizeof(own_buffers) / sizeof(own_buffers[0])); i++)
 	{
@@ -1292,22 +1330,95 @@ static void own_buffers_back(uint32_t connection)
 			continue;
 		uint8_t* seen = (uint8_t*) own_buffers[i].seen;
 		const uint8_t* host = (const uint8_t*) own_buffers[i].to;
-		for (uint64_t at = 0; at < own_buffers[i].length; at += kPage)
+		int gone = 0;
+		for (uint64_t page = 0; !gone && page < own_buffers[i].length; page += kPage)
 		{
-			uint64_t m = own_buffers[i].length - at < kPage ? own_buffers[i].length - at : kPage;
-			if (memcmp(host + at, seen + at, m) == 0)
+			uint64_t end = own_buffers[i].length - page < kPage ? own_buffers[i].length : page + kPage;
+			if (memcmp(host + page, seen + page, end - page) == 0)
 				continue;
-			if (mem < 0)
-				mem = linux_syscall(-100, (long) "/proc/self/mem", 2 /* read and write */, 0, 0, 0, 56 /* openat */);
-			// (through the kernel, as the reads are: the program may have unmapped the pages)
-			if (mem < 0 || linux_syscall(mem, (long) (host + at), (long) m, (long) (own_buffers[i].from + at), 0, 0, 68 /* pwrite64 */) != (long) m)
-				break;
-			memcpy(seen + at, host + at, m);
+			for (uint64_t at = page; !gone && at < end; )
+			{
+				// (the runs of changed words, as many as one call takes. They are copied from `seen`: the host's memory may
+				// change again meanwhile, and what was not written must not be taken for seen)
+				int runs = 0;
+				uint64_t bytes = 0;
+				for (; at < end && runs < kRuns; )
+				{
+					uint64_t step = end - at < 4 ? end - at : 4, first = at;
+					uint8_t word[4];
+					for (; at < end; at += step)
+					{
+						step = end - at < 4 ? end - at : 4;
+						memcpy(word, host + at, step);
+						if (memcmp(word, seen + at, step) == 0)
+							break;
+						memcpy(seen + at, word, step);
+					}
+					if (at == first)
+					{
+						at += step;
+						continue;
+					}
+					from[runs].address = (uint64_t) (seen + first);
+					to[runs].address = own_buffers[i].from + first;
+					from[runs].length = to[runs].length = at - first;
+					bytes += at - first;
+					runs++;
+				}
+				// (through the kernel, as the reads are: the program may have unmapped the pages)
+				if (runs && linux_syscall(self, (long) from, runs, (long) to, runs, 0, 271 /* process_vm_writev */) != (long) bytes)
+					gone = 1;
+			}
 		}
 	}
 	own_buffers_let_go();
-	if (mem >= 0)
-		linux_syscall(mem, 0, 0, 0, 0, 0, 57 /* close */);
+}
+
+// While the program's buffers are kept in step by copying, nobody may hear that a submission is done before its results
+// are copied back: iokitd tells the program's notification queue itself, and the thread that waits there read the old
+// bytes when it was quicker than the one that submitted (about 1 in 100 of the brightness values CoreAnimation has the
+// GPU take under the simulator's status bar: its clock stayed white on white). So iokitd is asked to hold what it has to
+// say of this submission, by a number of ours in the method's selector, and to say it afterwards (AppleServices.mm,
+// kHoldDone and kSayDone).
+#define HOLD_DONE 0x40000000u
+#define SAY_DONE 0x80000000u
+static uint32_t own_buffers_submissions;
+
+// (the number to submit with, or 0 when the connection has no such buffers)
+static uint32_t own_buffers_submission(uint32_t connection)
+{
+	bool any = false;
+	own_buffers_hold();
+	for (int i = 0; !any && i < (int) (sizeof(own_buffers) / sizeof(own_buffers[0])); i++)
+		any = own_buffers[i].length && own_buffers[i].connection == connection;
+	own_buffers_let_go();
+	if (!any)
+		return 0;
+	uint32_t number;
+	do
+		number = __atomic_add_fetch(&own_buffers_submissions, 1, __ATOMIC_RELAXED) & 0x3fffff;
+	while (!number);
+	return number;
+}
+
+static void own_buffers_say_done(uint32_t connection, uint32_t number)
+{
+	long none[9] = { 0 };
+	uint32_t reply_port = (uint32_t) mach(26 /* mach_reply_port */, none);
+	uint32_t message[64];
+	memset(message, 0, sizeof(message));
+	message[0] = 0x1513;
+	message[1] = 84;
+	message[2] = connection;
+	message[3] = reply_port;
+	message[5] = 2865; // io_connect_method
+	message[7] = 1;
+	message[8] = SAY_DONE | number << 8;
+	// (no scalars, no bytes and nothing out of line in, and none asked for)
+	long send[9] = { (long) message, 3, 84, sizeof(message), reply_port, 0, 0, 0, 0 };
+	mach_msg_whole(send);
+	long drop[9] = { task_self_name, reply_port, 1 /* the receive right */, -1 };
+	mach(19 /* mach_port_mod_refs */, drop);
 }
 
 static void own_buffer_made(uint32_t connection, uint64_t from, uint64_t to, uint64_t length)
@@ -1348,7 +1459,8 @@ static void own_buffer_made(uint32_t connection, uint64_t from, uint64_t to, uin
 static long user_client_trap(long* a)
 {
 	uint32_t connection = (uint32_t) a[0], index = (uint32_t) a[1];
-	if (index == 0)
+	uint32_t submission = index == 0 ? own_buffers_submission(connection) : 0;
+	if (submission)
 		own_buffers_sync(connection);
 	// (IOSurfaceClientRelease: the client is gone, and its memory with it, below. Forgotten before iokitd hears of it,
 	// which may give the number to another surface.)
@@ -1377,7 +1489,7 @@ static long user_client_trap(long* a)
 	message[3] = reply_port;
 	message[5] = 2865; // io_connect_method
 	message[7] = 1;    // (the data representation: little-endian)
-	message[8] = 0x10000 + index;
+	message[8] = submission ? HOLD_DONE | submission << 8 : 0x10000 + index;
 	message[9] = 7;
 	uint64_t scalars[7] = { (uint64_t) a[2], (uint64_t) a[3], (uint64_t) a[4], (uint64_t) a[5], (uint64_t) a[6], (uint64_t) a[7],
 		(uint64_t) linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */) };
@@ -1407,7 +1519,7 @@ static long user_client_trap(long* a)
 	rest[5] = 16;
 	message[1] = 140 + padded;
 	long send[9] = { (long) message, 3, 140 + padded, sizeof(message), reply_port, 0, 0, 0, 0 };
-	long r = mach(MACH_TRAP_mach_msg_overwrite, send);
+	long r = mach_msg_whole(send);
 	long result = 0xe00002bc; // kIOReturnError
 	if (r == 0 && message[5] == 2965)
 	{
@@ -1445,8 +1557,11 @@ static long user_client_trap(long* a)
 	}
 	if (verbose)
 		LOG("applehost[%d]: user client trap %u on 0x%x (%lx, %lx, %lx, %lx) = 0x%lx\n", trace_pid, index, connection, a[2], a[3], a[4], a[5], result);
-	if (index == 0)
+	if (submission)
+	{
 		own_buffers_back(connection);
+		own_buffers_say_done(connection, submission);
+	}
 	return result;
 }
 
@@ -1565,7 +1680,7 @@ static long mach_msg2(long* a)
 		old[12] = 1; // the NDR record
 		old[13] = 3;
 		long old_args[9] = { (long) old, (long) (uint32_t) options, 56, sizeof(old), rcv_name, (long) timeout, priority, 0, 0 };
-		long r = mach(MACH_TRAP_mach_msg_overwrite, old_args);
+		long r = mach_msg_whole(old_args);
 		if (r == 0)
 			memcpy(message, old, old[1] < rcv_size ? old[1] : rcv_size);
 		if (verbose)
@@ -1579,7 +1694,7 @@ static long mach_msg2(long* a)
 		uint32_t old[64];
 		memcpy(old, message, send_size < sizeof(old) ? send_size : sizeof(old));
 		long old_args[9] = { (long) old, (long) (uint32_t) options, send_size, sizeof(old), rcv_name, (long) timeout, priority, 0, 0 };
-		long r = mach(MACH_TRAP_mach_msg_overwrite, old_args);
+		long r = mach_msg_whole(old_args);
 		if (r != 0)
 			return r;
 		if (!(old[0] & 0x80000000u) || old[6] != 1)
@@ -1674,12 +1789,23 @@ static long mach_msg2(long* a)
 		memcpy(&mapped_size, (const uint32_t*) data + 14, 8);
 	// (command buffers submitted several at once come as a method, 29, not as the trap: the buffers over the
 	// program's memory are brought in step around it the same, see own_buffers)
-	bool submits = method_selector == 29;
-	if (submits)
+	uint32_t submission = method_selector == 29 ? own_buffers_submission(remote) : 0;
+	if (submission)
+	{
 		own_buffers_sync(remote);
-	long ret = mach(MACH_TRAP_mach_msg_overwrite, args);
-	if (submits)
+		((uint32_t*) data)[8] = HOLD_DONE | submission << 8 | 29;
+	}
+	// (those whose answers are changed below)
+	bool whole = request && (id == 2865 || id == 3240 || id == 3242);
+	long ret = whole ? mach_msg_whole(args) : mach(MACH_TRAP_mach_msg_overwrite, args);
+	if (submission)
+	{
+		// (the program's message as it was, unless the answer is there now: it may send the same one again)
+		if (((uint32_t*) data)[8] == (HOLD_DONE | submission << 8 | 29))
+			((uint32_t*) data)[8] = 29;
 		own_buffers_back(remote);
+		own_buffers_say_done(remote, submission);
+	}
 	if (request && ret == 0 && id == 4811 && mapped_size && verbose)
 	{
 		// (tracing: memory of an object mapped here, another program's shared with this one as a rule: where,
@@ -5065,7 +5191,7 @@ static void audit_tell(void)
 	memcpy(&message[10], audit_mine + 36, 4);
 	memcpy(&message[11], audit_mine, 4);
 	long send[9] = { (long) message, 3, 48, sizeof(message), reply_port, 0, 0, 0, 0 };
-	long r = mach(MACH_TRAP_mach_msg_overwrite, send);
+	long r = mach_msg_whole(send);
 	if (verbose && (r != 0 || message[8] != 0))
 		LOG("applehost[%d]: the audit session was not taken: 0x%lx, 0x%x\n", trace_pid, r, message[8]);
 	long drop[9] = { task, reply_port, 1 /* the receive right */, -1 };
@@ -5093,7 +5219,7 @@ static bool audit_told(int32_t* session, int32_t* user)
 	uint32_t reply_port = (uint32_t) mach(26 /* mach_reply_port */, none);
 	uint32_t message[32] = { 0x1513, 40, task, reply_port, 0, 3405 /* task_info */, 0, 1, 15 /* TASK_AUDIT_TOKEN */, 8 };
 	long send[9] = { (long) message, 3, 40, sizeof(message), reply_port, 0, 0, 0, 0 };
-	long r = mach(MACH_TRAP_mach_msg_overwrite, send);
+	long r = mach_msg_whole(send);
 	// (the reply: the result at word 8, the count at 9, then the token's eight words)
 	bool told = r == 0 && message[5] == 3505 && message[8] == 0 && message[9] == 8 && message[16] >= 100000;
 	if (told)

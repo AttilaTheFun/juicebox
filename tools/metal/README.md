@@ -10,6 +10,7 @@ builds with Xcode's clang inside a booted system, for the Mac side and (the firs
 | `metallayer.m` (+ `MetalLayer.app/Info.plist`) | an app for the simulator whose window is a Metal layer presenting green frames, under a red UIKit bar on blue: whether another process's Metal layer is composited (and whether an app installs and launches at all) |
 | `buffers-freed.m` | whether freed buffers' and textures' memory leaves the process (thousands made and freed), and that copies are still right after |
 | `heap.m` | what the device says a texture takes in a heap, and heaps of every kind with a texture and a buffer in each |
+| `own-memory.m` | buffers over the program's own memory (`newBufferWithBytesNoCopy`, every buffer of a simulated device): whether the GPU's results are there when the program hears it is done, stay, and leave what the program writes beside them alone |
 
 ```sh
 # in the boot script, as the logged-in user (see the README's boot step); DEVELOPER_DIR set to Xcode's
