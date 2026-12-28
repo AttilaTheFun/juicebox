@@ -50,8 +50,8 @@ With both patches: float arithmetic 262,144 of 262,144 values a Mac's (211,110 b
 (341,995). Visor's icon: the 1024 px renders 45,650 → 34,528 pixels differing (2-level differences 1,133 → 139); the
 120 px icon 571 → 449.
 
-Still open: half arithmetic (fusing rules not settled), a half texture's filtered value read as float, blending into
-BGRA8Unorm, sRGB encoding.
+Still open then: half arithmetic (fusing rules not settled), a half texture's filtered value read as float, blending into
+BGRA8Unorm, sRGB encoding (2026-12-28, below).
 
 ## A wider survey (ops2: 24 operations, float and half), after both patches
 
@@ -443,3 +443,26 @@ hoc (library validation otherwise refuses the interposer); the original was rest
 lavapipe now blends a float output into a 16-bit float attachment in that form (mesa/README.md). Under juicebox
 blend16f.swift then matches the Mac in all 262,144 values of each blend, up from about half. Visor's icon is unchanged at
 9,137 differing pixels: none of its blends of that kind fell differently.
+
+## 2026-12-28: mipmap levels, sRGB and perspective (mips.swift, srgb-and-perspective.swift)
+
+On the same kind of Mac VM, black-box, through the public Metal API only, on inputs we chose. The models were fitted
+outside the repository; the Mac's outputs stay with the session that measured them.
+
+| Finding | Evidence |
+|---|---|
+| A 2D texture's level: of a footprint edge's longer part M and shorter part m (in texels), its length is max(M + 3/16 m, 49/64 M + 21/32 m); the longer edge counts | mips.swift, 800 footprints: with the next two rows, 796 exact |
+| The length's logarithm is a line between its values at 1, 5/4, 3/2, 7/4 and 2, which are 0, 330, 599, 827 and 1024 of 1024 | the same |
+| The level is rounded to 1/256 | the same; the other 4 are 1/256 off |
+| `generateMipmaps` is a linear sample stored as its format stores | RGBA8Unorm 93,356 of 93,356 bytes; RGBA16Float all; sRGB color 69,915 of 70,017 bytes |
+| An 8-bit unorm value stored without blending is the nearest code, halves up | 3,145,728 of 3,145,728, 261,120 of them within 512 steps of 1.2e-7 of a tie |
+| An sRGB code is read as RN(L · 4095) / 4095, L its linear value | 256 of 256 |
+| A color is written to sRGB as the code nearest that of RN(x · 4095) / 4095 | 3,142,674 of 3,145,728, 522,240 of them within 0.4% of a threshold |
+| Straight source-over onto sRGB is computed in float from the 12-bit destination and written the same way | 99.88% |
+| A linear sample of an sRGB texture is the exact sum of its 12-bit texels by weights in 1/256, rounded half up to 1/4095; its alpha to 1/4080 | 196,567 of 196,608 color values, alpha all |
+| In perspective, q = 1/w (float) has a plane as in `tile25`, and so has RN32(a · q); the pixel's value is RZ(plane of a·q) · rcp(RZ(plane of q)) | 48 random triangles, w from 0.5 to 20: 1/w within 1 ulp for over 90% of the pixels in 41 of them |
+| A triangle is not clipped at the viewport's edge | the same planes hold for triangles that leave it by up to 10% (farther wasn't measured) |
+| Which pixels small and thin triangles cover | 4,000 onto 256 × 256 pixels: juicebox's already identical |
+
+Not measured: which pixels of a 2 × 2 block at a triangle's edge decide its level, a texture of more than two
+dimensions, anisotropy, perspective with several samples, the interpolated depth.
