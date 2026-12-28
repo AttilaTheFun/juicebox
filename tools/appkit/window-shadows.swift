@@ -127,9 +127,15 @@ Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { timer in
     }
 }
 @MainActor func take() {
-    let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-    p.arguments = ["-x", "-o", "-l\(window.windowNumber)", picture]; try? p.run(); p.waitUntilExit()
-    guard p.terminationStatus == 0, let seen = cells(picture) else { print("window-shadows: no picture: WRONG"); exit(1) }
+    // (juicebox's first capture after a boot takes 7 to 16 s, and gave no picture in 1 of 23 boots: asked again, and said so)
+    var seen: [(mean: Double, darkest: Int)]?
+    for attempt in 1...3 where seen == nil {
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        p.arguments = ["-x", "-o", "-l\(window.windowNumber)", picture]; try? p.run(); p.waitUntilExit()
+        if p.terminationStatus == 0 { seen = cells(picture) }
+        if seen == nil { print("capture \(attempt): no picture (screencapture's status \(p.terminationStatus))"); Thread.sleep(forTimeInterval: 1) }
+    }
+    guard let seen else { print("window-shadows: no picture: WRONG"); exit(1) }
     if print1 { for c in seen { print(String(format: "    (%.2f, %d),", c.mean, c.darkest)) }; exit(0) }
     var wrong = 0
     for (i, c) in seen.enumerated() {
