@@ -171,6 +171,7 @@ static uint32_t surface_connection;
 // none, never finishes starting ("No global disk logger state?!"): every FSEvents stream then waits and fails.
 #define ROOT_MOUNT_FLAGS (0x4000u /* MNT_ROOTFS */ | 0x1000u /* MNT_LOCAL */)
 static bool on_system_volume(const char* path);
+static long named_descriptor(const char* path);
 static bool descriptor_on_system_volume(long fd);
 static bool audit_read(const char* name, uint8_t* info);
 static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_t room);
@@ -3225,6 +3226,24 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			if (ret >= 0)
 				event_sockets[__atomic_fetch_add(&event_socket_count, 1, __ATOMIC_RELAXED) % 8] = (int) ret;
 		}
+		else if (named_descriptor(path) >= 0)
+		{
+			// XNU's own way: a copy of the descriptor (dupfdopen in kern_descrip.c), the file's place shared, for what
+			// it was opened for and no more. Linux opens the file behind it anew, and asks for its permissions: a pipe
+			// is its maker's, root's here, so bash's `<(...)` was refused to every user but root.
+			const long flags = nr == 463 || nr == 464 ? args[2] : args[1];
+			long asked[8] = { named_descriptor(path), 3 /* F_GETFL */ };
+			const long has = bsd(92 /* fcntl */, asked);
+			if (has < 0)
+				ret = has;
+			else if ((has & 3) != 2 /* O_RDWR */ && (has & 3) != (flags & 3))
+				ret = -13; // EACCES
+			else
+			{
+				long copy[8] = { asked[0], flags & 0x1000000 /* O_CLOEXEC */ ? 67 /* F_DUPFD_CLOEXEC */ : 0 /* F_DUPFD */, 0 };
+				ret = bsd(92, copy);
+			}
+		}
 		else
 			ret = bsd(nr, args);
 		break;
@@ -5549,6 +5568,27 @@ static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_
 	}
 	close(fd);
 	return found;
+}
+
+// The descriptor a path names (/dev/fd/<number>, /dev/stdin, /dev/stdout, /dev/stderr), or -1.
+static long named_descriptor(const char* path)
+{
+	static const char* const standard[] = { "/dev/stdin", "/dev/stdout", "/dev/stderr" };
+	if (!path || strncmp(path, "/dev/", 5) != 0)
+		return -1;
+	for (long i = 0; i < 3; i++)
+		if (strcmp(path, standard[i]) == 0)
+			return i;
+	if (strncmp(path, "/dev/fd/", 8) != 0 || !path[8])
+		return -1;
+	long number = 0;
+	for (const char* c = path + 8; *c; c++)
+	{
+		if (*c < '0' || *c > '9' || number > 1000000)
+			return -1;
+		number = number * 10 + (*c - '0');
+	}
+	return number;
 }
 
 // Whether a path is under one of these folders, or is it.
