@@ -23,6 +23,8 @@ import RootKit
 //       the runtime bundle made there (RuntimeBundle.swift): what a juicebox release's runtime asset holds
 //   applejuice tree-digest <directory>
 //       the tree's digest (paths, types, modes, contents, link targets; not times or owners) and its entry count
+//   applejuice trust-list <root>
+//       the hashes of the system's own programs written into a root (TrustList.swift; make-root does it too)
 //   applejuice disabled-jobs <prefix> <disabled-jobs.json> [--remove]
 //       the jobs a boot keeps from starting, as tools/harness/disabled-jobs.py writes them
 //   applejuice up <root> --launcher <darling> --state <dir> [--mode root|rootless|nonroot] [--prefix <dir>] [--jobs <json>] [--mtlvk <path>] [--init <program>] [--at-boot <script>] [--ajd <ajd.c>] [--wait S]
@@ -40,6 +42,7 @@ func usage() -> Never {
                applejuice relocate <bundle>
                applejuice bundle <prefix> --mtlvk <path> --mesa <prefix> --mesa-source <dir> --mldr-glibc <dir> --mtlvk-manifest <Cargo.toml> [--license <name>=<file>]... <tool>...
                applejuice tree-digest <directory>
+               applejuice trust-list <root>
                applejuice disabled-jobs <prefix> <disabled-jobs.json> [--remove]
                applejuice up|down <root> --launcher <darling> --state <dir> [--mode root|rootless|nonroot] [--prefix <dir>] [--jobs <json>] [--mtlvk <path>] [--init <program>] [--at-boot <script>] [--ajd <ajd.c>] [--wait S]
 
@@ -136,6 +139,9 @@ do {
         guard arguments.count == 1 else { usage() }
         let (digest, entries) = try TreeDigest.of(arguments[0])
         print("\(digest) \(entries)")
+    case "trust-list":
+        guard arguments.count == 1 else { usage() }
+        print("\(try TrustList.write(into: arguments[0])) hashes in \(arguments[0])\(TrustList.path)")
     case "disabled-jobs":
         let remove = arguments.contains("--remove")
         arguments.removeAll { $0 == "--remove" }

@@ -87,3 +87,30 @@ import CHost
     #expect(kill(getpid(), 0) == 0)
 }
 #endif
+
+@Test func listsTheSystemsOwnProgramsAlone() throws {
+    func big(_ n: UInt32) -> [UInt8] { (0..<4).map { UInt8(truncatingIfNeeded: n >> (24 - 8 * $0)) } }
+    func little(_ n: UInt32) -> [UInt8] { big(n).reversed() }
+    // a thin Mach-O with one load command (its signature's), and the signature: one code directory, SHA-256
+    func program(platform: UInt8, name: UInt8) -> [UInt8] {
+        var directory = big(0xfade_0c02) + big(48) + big(0x20400) + big(0) + [UInt8](repeating: name, count: 32)
+        directory[37] = 2
+        directory[38] = platform
+        let signature = big(0xfade_0cc0) + big(UInt32(20 + directory.count)) + big(1) + big(0) + big(20) + directory
+        let header = [0xcf, 0xfa, 0xed, 0xfe] + [UInt8](repeating: 0, count: 12) + little(1) + little(16) + [UInt8](repeating: 0, count: 8)
+        return header + little(0x1d) + little(16) + little(8192) + little(UInt32(signature.count))
+            + [UInt8](repeating: 0, count: 8192 - 48) + signature
+    }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("trust-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: root.appendingPathComponent("bin"), withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    #expect(throws: (any Error).self) { try TrustList.write(into: root.path) }
+    try Data(program(platform: 26, name: 1)).write(to: root.appendingPathComponent("bin/a"))
+    try Data(program(platform: 26, name: 2)).write(to: root.appendingPathComponent("bin/b"))
+    try Data(program(platform: 26, name: 2)).write(to: root.appendingPathComponent("bin/the same"))
+    try Data(program(platform: 0, name: 3)).write(to: root.appendingPathComponent("bin/someone's"))
+    #expect(try TrustList.write(into: root.path) == 2)
+    let list = [UInt8](try Data(contentsOf: root.appendingPathComponent(String(TrustList.path.dropFirst()))))
+    #expect(list.count == 40)
+    #expect(list[0..<20].lexicographicallyPrecedes(list[20..<40]))
+}
