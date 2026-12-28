@@ -93,9 +93,8 @@ public struct MakeRoot {
             let path = root + "/private/var/db/" + script
             if !FileManager.default.fileExists(atPath: path) { try FileOps.writeText(contents, to: path, mode: 0o644) }
         }
-        // without Gatekeeper's daemon (whoever asks it waits for ever) nor the biometrics daemon's (it leaves at once
-        // with no sensor, and the login window was never put on screen): make-root.sh
-        try FileOps.remove(root + "/System/Library/LaunchDaemons/com.apple.security.syspolicy.plist")
+        // without the biometrics daemon (it leaves at once with no sensor, and the login window was never put on screen):
+        // make-root.sh
         try FileOps.remove(root + "/System/Library/LaunchDaemons/com.apple.biometrickitd.plist")
 
         // the cache, baked, where applehost looks for it, with Apple's dyld beside it
@@ -103,6 +102,8 @@ public struct MakeRoot {
         try FileOps.makeDirectories(baked)
         try FileOps.run(dscbake, [caches + "/", baked], log: log)
         try FileOps.copyFile(root + "/usr/lib/dyld", to: baked + "/dyld")
+        // which programs are the system's own, for what a Mac's kernel has its trust cache
+        log("\(try TrustList.write(into: root)) hashes of the system's own programs")
         log("\(root) is ready (\(Int(Date().timeIntervalSince(started))) s)")
     }
 

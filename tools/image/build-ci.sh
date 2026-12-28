@@ -23,6 +23,7 @@
 #                               lease: there, `tar -C /root -cpf - --numeric-owner --xattrs --xattrs-include='*' --acls
 #                               macos2 .macos-prefix > /dev/tcp/<this lease's address>/9000`
 #   build-ci.sh android         Waydroid's cgroups read-write (Nimbus' #436), on a nimbus-base from before it
+#   build-ci.sh gatekeeper <plist>  Gatekeeper's service in a root made before 2026-12-28 (after juicebox)
 #   build-ci.sh glibc           noble's glibc (2.39) for mldr, from a juicebox lease on port 9001 (after juicebox)
 #   build-ci.sh xcode <Xcode.app> <developer.tar> <runtime.tar> <metal.tar>
 #                               another Xcode in the old one's place, on a lease of the image before: Xcode.app out of
@@ -150,6 +151,16 @@ juicebox() {
 	# (an image that has noble's glibc already: the install made mldr anew)
 	[ ! -d /opt/darling-glibc ] || mldr_glibc
 	still_wallpaper
+}
+
+gatekeeper() {
+	# Gatekeeper's service in a root from before 2026-12-28 (make-root.sh does both for a new one): its launchd job, which
+	# was left out, Apple's own file from a Mac with this macOS (the argument), and the list of the system's own programs.
+	local R=${CI_ROOT:-/root/macos2/root} job=System/Library/LaunchDaemons/com.apple.security.syspolicy.plist
+	say "Gatekeeper's service"
+	[ -f "$R/$job" ] || install -m 644 "${1:?the job of a Mac with this macOS: /$job}" "$R/$job"
+	/opt/swift/usr/bin/swift run -c release --package-path /root/juicebox/runtime --scratch-path /root/runtime-build applejuice trust-list "$R" | tail -1
+	rm -rf /root/runtime-build
 }
 
 # The logged-in user's wallpaper: the default's own still picture, not the default, a video, which here was decoded and
@@ -544,6 +555,10 @@ check() {
 	[ -x "${CHROME:-/opt/chrome/chrome}" ] && "${CHROME:-/opt/chrome/chrome}" --version
 	say "Bazel's C compiler is clang, with nothing set by the repository or the job"
 	bazel_clang
+	say "Gatekeeper's service, and the list of the system's own programs (applehost says yes to every program without it)"
+	local root=${CI_ROOT:-/root/macos2/root}
+	[ -f "$root/System/Library/LaunchDaemons/com.apple.security.syspolicy.plist" ]
+	[ "$(stat -c %s "$root/private/var/db/applehost-trusted")" -ge 200000 ] # (20 bytes each: 14,377 in 27.0.1)
 	say "plutil, with the PATH that rules_apple's actions have"
 	echo '{"a": 1}' > /tmp/plutil-check.json
 	[ "$(env -i PATH=/bin:/usr/bin plutil -convert binary1 -o - /tmp/plutil-check.json | head -c 6)" = bplist ]

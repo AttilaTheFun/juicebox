@@ -170,11 +170,14 @@ static uint32_t surface_connection;
 // translated, with neither; fseventsd takes the volume with MNT_ROOTFS for the one its event log is on and, finding
 // none, never finishes starting ("No global disk logger state?!"): every FSEvents stream then waits and fails.
 #define ROOT_MOUNT_FLAGS (0x4000u /* MNT_ROOTFS */ | 0x1000u /* MNT_LOCAL */)
+static bool on_system_volume(const char* path);
+static bool descriptor_on_system_volume(long fd);
 static bool audit_read(const char* name, uint8_t* info);
 static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_t room);
 static bool switch_file(const char* name);
 static bool writable(uint64_t address, uint64_t length);
 static bool code_directory_hash(const char* path, uint8_t hash[32]);
+static bool is_the_systems(const uint8_t* hash, uint64_t length);
 static uint32_t big32(const uint8_t* p);
 static void program_uuid(int pid, uint8_t* uuid);
 static uint32_t program_platform(int pid);
@@ -3343,6 +3346,12 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			if (strcmp(fs + 88, "/") == 0)
 				*(uint32_t*) (fs + 64) |= ROOT_MOUNT_FLAGS;
 		}
+		// (Only what a Mac has on its system volume is said to be on it, MNT_ROOTFS. The Security framework takes a bundle
+		// there, on a sealed volume, for whole without a look at its files: codesign passed every app with files changed,
+		// added or gone. The other fields are the root's still.)
+		if (nr != 347 && ret == 0 && entries && (*(uint32_t*) (entries + 64) & 0x4000)
+			&& !(nr == 345 ? on_system_volume((const char*) args[0]) : descriptor_on_system_volume(args[0])))
+			*(uint32_t*) (entries + 64) &= ~0x4000u;
 		break;
 	}
 	case 220: // getattrlist(path, attrlist, buffer, size, options)
@@ -3963,12 +3972,38 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				LOG("applehost[%d]: who answers for process %d: itself, %s (%s)\n", trace_pid, pid, path, identifier);
 			ret = 0;
 		}
+		else if (args[0] && strcmp((const char*) args[0], "Quarantine") == 0 && (args[1] == 0x50 || args[1] == 0x52) && args[2])
+		{
+			// The flag of a file by its path (0x50) or descriptor (0x52), as libquarantine reads it: the file, where the
+			// room's length is (the text's goes there), the room. The text is the extended attribute's after "q/".
+			// ENOATTR says "not quarantined". (Success with nothing written was a broken flag to libquarantine, EINVAL:
+			// Gatekeeper's service ended every assessment with it, before it had looked at the app.)
+			static const char name[] = "com.apple.quarantine";
+			uint64_t* asked = (uint64_t*) args[2];
+			uint64_t* length = (uint64_t*) asked[1];
+			char* text = (char*) asked[2];
+			char flag[4096];
+			long given[8] = { (long) asked[0], (long) name, (long) flag, sizeof(flag), 0, 0 };
+			ret = bsd(args[1] == 0x50 ? 234 /* getxattr */ : 235 /* fgetxattr */, given);
+			if (ret >= 0 && (!length || !text || *length < (uint64_t) ret + 2))
+				ret = -34 /* ERANGE */;
+			if (ret >= 0)
+			{
+				memcpy(text, "q/", 2);
+				memcpy(text + 2, flag, ret);
+				*length = ret + 2;
+				ret = 0;
+			}
+		}
+		else if (args[0] && strcmp((const char*) args[0], "Quarantine") == 0 && args[1] == 0x54)
+			ret = -93 /* ENOATTR: this process's own flag, and it has none */;
 		else if (args[0] && strcmp((const char*) args[0], "AMFI") == 0 && args[1] == 0x5f && args[2])
 		{
 			// amfi_interface_cdhash_in_trustcache: is a program (the hash of its code directory) one of the
-			// system's own? What is asked: the hash, its length, then where the answer goes. Yes: everything in
-			// this root is Apple's system. (containermanagerd otherwise calls its callers' signatures invalid.)
-			*(uint64_t*) ((char*) args[2] + 0x10) = 1;
+			// system's own? What is asked: the hash, its length, then where the answer goes.
+			// (containermanagerd otherwise calls its callers' signatures invalid.)
+			const uint64_t* asked = (const uint64_t*) args[2];
+			*(uint64_t*) ((char*) args[2] + 0x10) = is_the_systems((const uint8_t*) asked[0], asked[1]);
 			ret = 0;
 		}
 		else
@@ -5511,6 +5546,91 @@ static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_
 			}
 			break;
 		}
+	}
+	close(fd);
+	return found;
+}
+
+// Whether a path is under one of these folders, or is it.
+static bool is_under(const char* path, const char* const* folders, unsigned count)
+{
+	for (unsigned i = 0; i < count; i++)
+	{
+		size_t length = strlen(folders[i]);
+		if (strncmp(path, folders[i], length) == 0 && (path[length] == 0 || path[length] == '/'))
+			return true;
+	}
+	return false;
+}
+
+// Whether a file is on a Mac's system volume, by its whole path, links followed. Only what a Mac has there is named, and
+// every other path isn't on it (a folder of our own at the root, a mount, one nobody thought of): the wrong answer that
+// way has a bundle's files checked, the other way has them passed unread. Not on it: the Data volume's folders in /System
+// and /usr (/usr/share/firmlinks), and /System/Volumes, where the other volumes are.
+static bool path_on_system_volume(const char* path)
+{
+	static const char* const system[] = { "/System", "/usr", "/bin", "/sbin" };
+	static const char* const others[] = {
+		"/usr/local", "/usr/libexec/cups", "/usr/share/snmp", "/System/Volumes", "/System/Library/Caches", "/System/Library/Assets",
+		"/System/Library/AssetsV2", "/System/Library/PreinstalledAssets", "/System/Library/PreinstalledAssetsV2", "/System/Library/Speech",
+		"/System/Library/CoreServices/CoreTypes.bundle/Contents/Library",
+	};
+	return strcmp(path, "/") == 0 // (fseventsd looks for the volume with MNT_ROOTFS)
+		|| (is_under(path, system, sizeof(system) / sizeof(system[0])) && !is_under(path, others, sizeof(others) / sizeof(others[0])));
+}
+
+// (a descriptor's path is the kernel's: whole, links followed)
+static bool descriptor_on_system_volume(long fd)
+{
+	char path[1024] = "";
+	long asked[8] = { fd, 50 /* F_GETPATH */, (long) path };
+	return bsd(92 /* fcntl */, asked) == 0 && !strstr(path, "/..") && path_on_system_volume(path);
+}
+
+static bool on_system_volume(const char* path)
+{
+	if (!path)
+		return false;
+	if (strcmp(path, "/") == 0)
+		return true;
+	bool plain = path[0] == '/' && path[1] != '/' && !strstr(path, "/..");
+	if (plain && !path_on_system_volume(path))
+		return false;
+	// (named there, or not by a plain path: where it really is, since a link there may lead out)
+	long opening[8] = { (long) path, 0x8000 /* O_EVTONLY */ };
+	long fd = bsd(5 /* open */, opening);
+	if (fd < 0)
+		return plain; // (one of root's own there; what can't be opened can't be checked either)
+	bool found = descriptor_on_system_volume(fd);
+	long closing[8] = { fd };
+	bsd(6 /* close */, closing);
+	return found;
+}
+
+// Whether a code directory's hash is that of one of the system's own programs. The root's list has them
+// (/private/var/db/applehost-trusted: 20 bytes each, sorted; tools/image makes it from the root's files), for the
+// trust cache a Mac's kernel is given at boot. Without a list every program is: a root made before there was one.
+// (Said of every program, it made any signature Apple's: Gatekeeper accepted an app signed by nobody as "Apple System",
+// and codesign passed one with a file added.)
+static bool is_the_systems(const uint8_t* hash, uint64_t length)
+{
+	int fd = open("/private/var/db/applehost-trusted", O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return true;
+	bool found = false;
+	long low = 0, high = lseek(fd, 0, SEEK_END) / 20;
+	while (hash && length >= 20 && !found && low < high)
+	{
+		uint8_t entry[20];
+		long middle = low + (high - low) / 2;
+		if (pread(fd, entry, sizeof(entry), middle * 20) != sizeof(entry))
+			break;
+		int order = memcmp(hash, entry, sizeof(entry));
+		found = order == 0;
+		if (order < 0)
+			high = middle;
+		else
+			low = middle + 1;
 	}
 	close(fd);
 	return found;

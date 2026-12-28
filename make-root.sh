@@ -103,12 +103,7 @@ cat > root/System/Library/LaunchDaemons/dev.agent-sim.iokitd.plist <<'PLIST'
 </plist>
 PLIST
 
-# Without Gatekeeper's daemon: syspolicyd never gets as far as taking requests here (it sets up CloudKit and a
-# network lookup first), and whoever asks it waits for ever. One who asks is authd, of every caller: checking a
-# caller's signature looks up a notarization ticket there, and loginwindow waited on authd. With no such service the
-# lookup fails at once, and the check goes on without a ticket.
-rm -f root/System/Library/LaunchDaemons/com.apple.security.syspolicy.plist
-# ... nor the biometrics daemon's: with no sensor it leaves at once and launchd starts it again for the message that
+# Without the biometrics daemon: with no sensor it leaves at once and launchd starts it again for the message that
 # waits, which coreauthd sent and SecurityAgent's main thread waits on (LocalAuthentication's context): the login
 # window was made and never put on screen.
 rm -f root/System/Library/LaunchDaemons/com.apple.biometrickitd.plist
@@ -164,5 +159,7 @@ PLIST
 mkdir -p root/System/Library/dyld
 dscbake "$(ls -d cache/*/ | head -1)" root/System/Library/dyld/baked
 cp "$DYLD" root/System/Library/dyld/baked/dyld
+# which programs are the system's own, for what a Mac's kernel has its trust cache (applehost's is_the_systems)
+swift run -q -c release --package-path "$HERE/runtime" applejuice trust-list "$W/root"
 fusermount3 -u mnt 2> /dev/null || umount mnt || true
 echo "$W/root is ready: run-init.sh $W/root <script>"

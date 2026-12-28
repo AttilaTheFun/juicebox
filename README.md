@@ -357,7 +357,7 @@ State (2026-12-01, macOS 27.0.1 26A434, in one Nimbus container lease):
   `patch-kernel.py`), and FSEvents streams register (fseventsd starts; it delivers no events yet).
 - `sample <process>` works on a hung program (addresses only; `ipsw dyld a2s` on the root's own cache names them),
   and a fault in the trace names the file and offset of code that is in no cache.
-- The root goes without syspolicyd and biometrickitd (see `make-root.sh` for why).
+- The root goes without biometrickitd (see `make-root.sh` for why).
 
 - The clock is Apple silicon's (2026-12-01): mach time in 24 MHz ticks, timebase 125/3, wherever it crosses to
   Apple's programs. Swift's runtime and others convert with that factor without asking; with nanoseconds every
