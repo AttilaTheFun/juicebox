@@ -598,7 +598,7 @@ static uint64_t hex(const char** p);
 // through /proc/self/mem, which answers an error for memory that is gone.
 static int find_in_heap(const char* pattern, bool quiet)
 {
-	long fd = linux_syscall(-100, (long) "/proc/self/mem", 0, 0, 0, 0, 56 /* openat */);
+	long fd = linux_syscall(-100, (long) "/proc/self/mem", 0x80000 /* O_CLOEXEC */, 0, 0, 0, 56 /* openat */);
 	if (fd < 0)
 		return -1;
 	static char chunk[0x10000 + 64];
@@ -1263,7 +1263,7 @@ static void own_buffers_sync_held(uint32_t connection, int only)
 		if (own_buffers[i].length && own_buffers[i].connection == connection)
 		{
 			if (mem < 0)
-				mem = linux_syscall(-100, (long) "/proc/self/mem", 0, 0, 0, 0, 56 /* openat */);
+				mem = linux_syscall(-100, (long) "/proc/self/mem", 0x80000 /* O_CLOEXEC */, 0, 0, 0, 56 /* openat */);
 			if (!piece)
 			{
 				long mapped = linux_syscall(0, kPiece, 3 /* read, write */, 0x22 /* private, anonymous */, -1, 0, 222 /* mmap */);
@@ -1360,7 +1360,7 @@ static void own_buffers_back(uint32_t connection)
 					continue;
 				}
 				if (mem < 0)
-					mem = linux_syscall(-100, (long) "/proc/self/mem", 2 /* read and write */, 0, 0, 0, 56 /* openat */);
+					mem = linux_syscall(-100, (long) "/proc/self/mem", 0x80002 /* read and write, O_CLOEXEC */, 0, 0, 0, 56 /* openat */);
 				if (mem < 0 || linux_syscall(mem, (long) (seen + first), (long) (at - first), (long) (own_buffers[i].from + first), 0, 0, 68 /* pwrite64 */)
 					!= (long) (at - first))
 					gone = 1;
@@ -1501,7 +1501,7 @@ static long user_client_trap(long* a)
 	{
 		// (read through the kernel: another connection's trap 0 takes two numbers, IOSurface's a surface and a
 		// category, and what the next register holds then is nothing to read from)
-		long mem = linux_syscall(-100, (long) "/proc/self/mem", 0, 0, 0, 0, 56 /* openat */);
+		long mem = linux_syscall(-100, (long) "/proc/self/mem", 0x80000 /* O_CLOEXEC */, 0, 0, 0, 56 /* openat */);
 		long got = mem >= 0 ? linux_syscall(mem, (long) &message[25], bytes, (long) a[4], 0, 0, 67 /* pread64 */) : -1;
 		if (mem >= 0)
 			linux_syscall(mem, 0, 0, 0, 0, 0, 57 /* close */);
@@ -1818,7 +1818,7 @@ static long mach_msg2(long* a)
 			for (uint64_t at = 0; at < look; at += 4096)
 			{
 				// (read through the kernel, which answers an error where the pages cannot be read)
-				long got = linux_syscall(-100, (long) "/proc/self/mem", 0, 0, 0, 0, 56 /* openat */);
+				long got = linux_syscall(-100, (long) "/proc/self/mem", 0x80000 /* O_CLOEXEC */, 0, 0, 0, 56 /* openat */);
 				if (got < 0)
 					break;
 				long n = linux_syscall(got, (long) page, sizeof(page), (long) (address + at), 0, 0, 67 /* pread64 */);
@@ -2634,14 +2634,23 @@ static void answer(struct linux_mcontext* mc, long ret)
 // it a zombie until its new parent waits, and launchd never does: the zombies stayed for good, in the process group
 // they were started in. Bazel's process-wrapper waits until a command's group holds only its leader: one grandchild
 // that had outlived its parent, and no action ever finished. So in process 1: the processes launchd itself starts
-// are noted (posix_spawn), and a zombie child that is none of them is waited for here, on launchd's way into a
+// are noted (posix_spawn, fork), and a zombie child that is none of them is waited for here, on launchd's way into a
 // system call (a child's end sends it SIGCHLD, so it comes this way), at most every 100 ms.
-static uint8_t launchd_started[1 << 19]; // one bit for each process ID (Linux's largest is 2^22)
+// A note is a process ID with the process's start, not the ID alone: IDs are used again (they go round at 99,999), and
+// an orphan with the ID of one launchd had started hours ago was left for launchd, which knows nothing of it: a zombie
+// for good, one in twenty after 100,000 processes, and Bazel waited for ever again.
+#define PROCESS_IDS (1 << 22) // Linux's largest
+#define START_UNKNOWN UINT32_MAX
+static uint32_t launchd_started[PROCESS_IDS]; // the start of the process launchd started with this ID; 0: none did
 static int launchd_starting;
+static bool process_start(long pid, unsigned long long* start, long* parent);
 static void note_started(long pid)
 {
-	if (pid > 0 && pid < (long) sizeof(launchd_started) * 8)
-		__atomic_or_fetch(&launchd_started[pid >> 3], (uint8_t) (1 << (pid & 7)), __ATOMIC_RELAXED);
+	// (a child that has ended already is a zombie until launchd waits for it, so its start can be read still)
+	unsigned long long start = 0;
+	long parent;
+	if (pid > 0 && pid < PROCESS_IDS)
+		__atomic_store_n(&launchd_started[pid], process_start(pid, &start, &parent) && (uint32_t) start ? (uint32_t) start : START_UNKNOWN, __ATOMIC_RELAXED);
 }
 static void reap_orphans(void)
 {
@@ -2669,8 +2678,7 @@ static void reap_orphans(void)
 			long pid = 0;
 			for (const char* c = name; *c >= '0' && *c <= '9'; c++)
 				pid = pid * 10 + (*c - '0');
-			if (name[0] < '1' || name[0] > '9' || pid <= 1 || pid >= (long) sizeof(launchd_started) * 8
-				|| (launchd_started[pid >> 3] & (1 << (pid & 7))))
+			if (name[0] < '1' || name[0] > '9' || pid <= 1 || pid >= PROCESS_IDS)
 				continue;
 			char path[40] = "/proc/", stat[512];
 			int k = 6;
@@ -2690,7 +2698,18 @@ static void reap_orphans(void)
 			while (end > 0 && stat[end - 1] != ')')
 				end--;
 			if (end > 0 && end + 4 < got && stat[end] == ' ' && stat[end + 1] == 'Z' && stat[end + 2] == ' ' && stat[end + 3] == '1' && stat[end + 4] == ' ')
+			{
+				// launchd's own child, by its start too: launchd waits for that one itself. (One it is starting just
+				// now has no note yet, and may have ended already: left for the next time.)
+				if (__atomic_load_n(&launchd_starting, __ATOMIC_ACQUIRE))
+					break;
+				uint32_t noted = __atomic_load_n(&launchd_started[pid], __ATOMIC_RELAXED);
+				unsigned long long start = 0;
+				long parent;
+				if (noted && (noted == START_UNKNOWN || !process_start(pid, &start, &parent) || (uint32_t) start == noted))
+					continue;
 				linux_syscall(pid, 0, 1 /* WNOHANG */, 0, 0, 0, 260 /* wait4 */);
+			}
 		}
 	if (directory >= 0)
 	{
@@ -4438,7 +4457,7 @@ __attribute__((used, noinline)) static void serve(struct linux_mcontext* mc, voi
 		uint32_t probe_instruction = probe_instructions[probe];
 		LOG("applehost[%d]: probe at 0x%llx:\n", trace_pid, probe_addresses[probe]);
 		LOG("applehost:   x0 %llx %llx %llx %llx %llx %llx %llx %llx\n", mc->x[0], mc->x[1], mc->x[2], mc->x[3], mc->x[4], mc->x[5], mc->x[6], mc->x[7]);
-		long mem = linux_syscall(-100, (long) "/proc/self/mem", 0, 0, 0, 0, 56);
+		long mem = linux_syscall(-100, (long) "/proc/self/mem", 0x80000 /* O_CLOEXEC */, 0, 0, 0, 56);
 		for (int r = 0; r <= 28; r++)
 		{
 			char text[81];
@@ -4887,7 +4906,7 @@ static void report_fault(int sig, void* uc, bool apple)
 			// ("x21": the 48 words that a register of the fault points to)
 			int n = atoi(text + 1);
 			uint64_t from = n >= 0 && n < 31 ? mc->x[n] : 0, block[48];
-			long self = linux_syscall(-100, (long) "/proc/self/mem", 0, 0, 0, 0, 56 /* openat */);
+			long self = linux_syscall(-100, (long) "/proc/self/mem", 0x80000 /* O_CLOEXEC */, 0, 0, 0, 56 /* openat */);
 			if (self >= 0 && linux_syscall(self, (long) block, sizeof(block), (long) from, 0, 0, 67 /* pread64 */) == sizeof(block))
 				for (int i = 0; i < 48; i += 6)
 					LOG("applehost:   x%d + 0x%x: %llx %llx %llx %llx %llx %llx\n", n, i * 8, block[i], block[i + 1], block[i + 2], block[i + 3], block[i + 4], block[i + 5]);
@@ -4897,7 +4916,7 @@ static void report_fault(int sig, void* uc, bool apple)
 				linux_syscall(self, 0, 0, 0, 0, 0, 57 /* close */);
 			at = 0;
 		}
-		long mem = at ? linux_syscall(-100, (long) "/proc/self/mem", 0, 0, 0, 0, 56 /* openat */) : -1;
+		long mem = at ? linux_syscall(-100, (long) "/proc/self/mem", 0x80000 /* O_CLOEXEC */, 0, 0, 0, 56 /* openat */) : -1;
 		if (mem >= 0 && linux_syscall(mem, (long) &pointer, 8, (long) at, 0, 0, 67 /* pread64 */) == 8)
 		{
 			LOG("applehost:   [0x%llx] = 0x%llx\n", at, pointer);
