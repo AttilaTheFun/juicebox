@@ -3963,6 +3963,31 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				LOG("applehost[%d]: who answers for process %d: itself, %s (%s)\n", trace_pid, pid, path, identifier);
 			ret = 0;
 		}
+		else if (args[0] && strcmp((const char*) args[0], "Quarantine") == 0 && (args[1] == 0x50 || args[1] == 0x52) && args[2])
+		{
+			// The flag of a file by its path (0x50) or descriptor (0x52), as libquarantine reads it: the file, where the
+			// room's length is (the text's goes there), the room. The text is the extended attribute's after "q/".
+			// ENOATTR says "not quarantined". (Success with nothing written was a broken flag to libquarantine, EINVAL:
+			// Gatekeeper's service ended every assessment with it, before it had looked at the app.)
+			static const char name[] = "com.apple.quarantine";
+			uint64_t* asked = (uint64_t*) args[2];
+			uint64_t* length = (uint64_t*) asked[1];
+			char* text = (char*) asked[2];
+			char flag[4096];
+			long given[8] = { (long) asked[0], (long) name, (long) flag, sizeof(flag), 0, 0 };
+			ret = bsd(args[1] == 0x50 ? 234 /* getxattr */ : 235 /* fgetxattr */, given);
+			if (ret >= 0 && (!length || !text || *length < (uint64_t) ret + 2))
+				ret = -34 /* ERANGE */;
+			if (ret >= 0)
+			{
+				memcpy(text, "q/", 2);
+				memcpy(text + 2, flag, ret);
+				*length = ret + 2;
+				ret = 0;
+			}
+		}
+		else if (args[0] && strcmp((const char*) args[0], "Quarantine") == 0 && args[1] == 0x54)
+			ret = -93 /* ENOATTR: this process's own flag, and it has none */;
 		else if (args[0] && strcmp((const char*) args[0], "AMFI") == 0 && args[1] == 0x5f && args[2])
 		{
 			// amfi_interface_cdhash_in_trustcache: is a program (the hash of its code directory) one of the
