@@ -28,7 +28,7 @@ is "codesign, a file gone" 1 "a sealed resource is missing or invalid" codesign 
 is "ad hoc is no Apple's" 3 "" codesign --verify -R='anchor apple' whole.app
 is "the system's own is" 0 "" codesign --verify -R='anchor apple' /bin/ls
 # The same wherever the app is: folders a Mac has, a job's checkout (/Volumes/SystemRoot/…), one of nobody's at the root (as root)
-for d in "$HOME" /Users/Shared /Library/Caches /opt "$here" /juicebox-elsewhere; do
+for d in "${HOME:-/var/root}" /Users/Shared /Library/Caches /opt "$here" /juicebox-elsewhere; do
 	mkdir -p "$d" 2> /dev/null; t=$(mktemp -d "$d/gatekeeper.XXXXXX" 2> /dev/null) || { echo "-     $d: can't be written as $(id -un)"; continue; }
 	app "$t/a.app"; is "codesign, whole, in $d" 0 "" codesign --verify --strict "$t/a.app"
 	echo new > "$t/a.app/Contents/Resources/new.txt"; is "codesign, a file added, in $d" 1 "a sealed resource is missing or invalid" codesign --verify --strict "$t/a.app"
