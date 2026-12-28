@@ -18,7 +18,14 @@ as a Mac's GPU does (measured black-box, tools/gpu-precision/FINDINGS.md):
     centres: a float texture's exact weighted sum rounded once to f32, ties away from zero; a 16-bit float texture's
     products each truncated to a multiple of 2^(E - 17) (E the largest of the terms' texel-plus-weight exponents),
     their sum rounded to half, ties away; an 8-bit unorm texture's sum in bytes rounded half up to 1/16 of a byte
-    (llvmpipe's 8-bit AoS sampling is off for these);
+    (llvmpipe's 8-bit AoS sampling is off for these), and between two mipmap levels again to 1/16;
+  - 8-bit sRGB in a Mac's 4,096 linear steps (k / 4095): a texel is read as the step nearest its linear value, a linear
+    sample is rounded half up to a step, and a color is stored as the code nearest that of its step, blended or not.
+    llvmpipe's polynomials are off by up to 0.35 of a code. An 8-bit unorm value stored without blending is the nearest
+    code, halves up. The rule between two mipmap levels of an sRGB texture is taken from the others, not measured;
+  - a 2D texture's level of detail: a footprint edge's length is, of its longer part M and shorter part m, the larger
+    of M + 3/16 m and 49/64 M + 21/32 m, its logarithm is taken from a line between five points, and the level is
+    rounded to 1/256 (other kinds of texture keep llvmpipe's);
   - float32 reciprocal, reciprocal square root, division and square root as a Mac's: measured a function of the
     mantissa (and, for rsqrt, the exponent's parity), `a / b = a · rcp(b)`, `sqrt(x) = x · rsqrt(x)`
     (`lp_bld_apple_math.c`). Their values come from a table per function and binade, one float per mantissa, made when
@@ -44,9 +51,11 @@ as a Mac's GPU does (measured black-box, tools/gpu-precision/FINDINGS.md):
     tools/gpu-precision's FINDINGS, "how a Mac interpolates a vertex output", varyfit.swift's `tile25`). A triangle's
     plane is based on its third vertex as drawn, from positions snapped to 1/256 px. Its doubled area and that area's
     reciprocal are each rounded to 25 bits, and the gradients are computed in double. A pixel takes its 32 × 32 tile's
-    corner value, rounded to nearest, then adds the in-tile steps and truncates the sum. This applies only to
-    triangles whose vertices all have w = 1, single-sampled, at the pixel's centre; anything else keeps llvmpipe's
-    plane. llvmpipe's linear rasterizer (its rectangle and span fast paths) is off while this is on.
+    corner value, rounded to nearest, then adds the in-tile steps and truncates the sum. In perspective, 1/w and each
+    input times 1/w have such a plane, and a pixel's value is the second times the reciprocal of the first. A triangle
+    that leaves the viewport by up to 4 times its size isn't clipped at its edge (llvmpipe's new vertices made other
+    planes) but cut by the scissor, as is every triangle on a Mac. This applies only to single-sampled drawing, at the
+    pixel's centre; anything else keeps llvmpipe's plane. llvmpipe's linear rasterizer (its rectangle and span fast paths) is off while this is on.
     `JUICEBOX_APPLE_INTERP=off` leaves llvmpipe's interpolation, and llvmpipe's disk cache keys on the setting.
     Measured under juicebox against a Mac VM:
     - varying.swift's 16 cases: 89.5% of u and 94.5% of v values bit-exact (13.0% and 23.7% before). The
@@ -58,6 +67,11 @@ as a Mac's GPU does (measured black-box, tools/gpu-precision/FINDINGS.md):
     mtlvk still tells apps that, but metal2vulkan keeps the scratch of the simdgroups it emulates in the same memory.
     macOS's own blur (32 × 32 threads, 32 simdgroups) had room for 31 and was refused, so the shadow of a text or an
     image, and `.blur()`, were missing from every window (docs/burndown.md, S44).
+
+  Measured 2026-12-28 against a Mac VM (mips.swift, srgb-and-perspective.swift; values that differ, before → now): sRGB
+  texels 254 → 0 of 256, sRGB stores 289,080 → 3,067 of 3.1 million, blends into sRGB 325,036 → 3,748 of 4.2 million,
+  linear sRGB samples 262,115 → 41 of 262,144, mipmaps made from RGBA8Unorm about 14% → 0 of 93,356, levels of detail
+  1,268 → 8 of 1,600, samples between two levels 728 → 3 of 800.
 
   Every case above but the interpolation now matches a Mac in all of the measured values (tools/gpu-precision:
   exact.swift, sample8.swift, half1d/half2d/r16f2d.swift); before the patch, for example, 32,668–41,107 of 65,536 blended RGBA16Float values did.

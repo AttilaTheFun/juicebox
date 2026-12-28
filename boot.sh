@@ -127,6 +127,9 @@ for limit in max_user_instances:65536 max_user_watches:1048576; do
 	f=/proc/sys/fs/inotify/${limit%%:*}
 	[ "$(cat $f 2>/dev/null || echo 0)" -ge "${limit##*:}" ] || echo "${limit##*:}" > $f 2>/dev/null || echo "boot.sh: could not raise $f" >&2
 done
+# The folder every user of a Mac shares: anyone may put files in it, only their owner may take them away (as on a Mac;
+# the prefix made it 0755, so a program run as the user couldn't write there).
+[ ! -d "$DPREFIX/Users/Shared" ] || chmod 1777 "$DPREFIX/Users/Shared"
 # Screen recording is allowed for the programs a test or an agent takes screenshots with. macOS asks its privacy
 # database (TCC) and never prompts for a platform binary: with no entry, `screencapture` said "could not create image
 # from display" and replayd "The user declined TCCs for application, window, display capture". A Mac VM image has

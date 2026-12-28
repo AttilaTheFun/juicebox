@@ -11,6 +11,7 @@ builds with Xcode's clang inside a booted system, for the Mac side and (the firs
 | `buffers-freed.m` | whether freed buffers' and textures' memory leaves the process (thousands made and freed), and that copies are still right after |
 | `heap.m` | what the device says a texture takes in a heap, and heaps of every kind with a texture and a buffer in each |
 | `own-memory.m` | buffers over the program's own memory (`newBufferWithBytesNoCopy`, every buffer of a simulated device): whether the GPU's results are there when the program hears it is done, stay, and leave what the program writes beside them alone |
+| `texture-levels.swift` | every mipmap level and slice of a texture that the program fills, the GPU makes or draws, and one filled again after the GPU drew into it; the level a sampler takes, its comparison and its border color. It exits with the number of wrong answers |
 
 ```sh
 # in the boot script, as the logged-in user (see the README's boot step); DEVELOPER_DIR set to Xcode's

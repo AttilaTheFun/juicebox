@@ -104,10 +104,38 @@ func cells(_ path: String) -> [(mean: Double, darkest: Int)]? {
         return (Double(sum) / 3 / 4500, darkest / 3)
     }
 }
-DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
-    let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-    p.arguments = ["-x", "-o", "-l\(window.windowNumber)", picture]; try? p.run(); p.waitUntilExit()
-    guard p.terminationStatus == 0, let seen = cells(picture) else { print("window-shadows: no picture: WRONG"); exit(1) }
+/// The window server's idea of the window: its size, once it is on the screen.
+@MainActor func shown() -> CGSize? {
+    guard let listed = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(window.windowNumber)) as? [[String: Any]],
+          let it = listed.first, it[kCGWindowIsOnscreen as String] as? Bool == true,
+          let bounds = it[kCGWindowBounds as String] as? NSDictionary else { return nil }
+    return CGRect(dictionaryRepresentation: bounds)?.size
+}
+/// The picture is taken once the window has the size its cells give it, the window server shows it at that size, and both
+/// have stayed so for 3 s; after 40 s, as it is. (A Mac: after 0.3 s. juicebox's first program with a window after a boot:
+/// 3 to 7 s, and the window server has it 2 points too high, or not on the screen yet, for a second or two of them.)
+let began = Date()
+var settled: Date?
+Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { timer in
+    MainActor.assumeIsolated {
+        let now = Date()
+        if window.contentView!.frame.height == 290 || shown() != window.frame.size { settled = nil } else if settled == nil { settled = now }
+        guard settled.map({ now.timeIntervalSince($0) >= 3 }) ?? (now.timeIntervalSince(began) >= 40) else { return }
+        timer.invalidate()
+        print(settled.map { String(format: "settled after %.1f s", $0.timeIntervalSince(began)) } ?? "not settled after 40 s")
+        take()
+    }
+}
+@MainActor func take() {
+    // (juicebox's first capture after a boot takes 7 to 16 s, and gave no picture in 1 of 23 boots: asked again, and said so)
+    var seen: [(mean: Double, darkest: Int)]?
+    for attempt in 1...3 where seen == nil {
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        p.arguments = ["-x", "-o", "-l\(window.windowNumber)", picture]; try? p.run(); p.waitUntilExit()
+        if p.terminationStatus == 0 { seen = cells(picture) }
+        if seen == nil { print("capture \(attempt): no picture (screencapture's status \(p.terminationStatus))"); Thread.sleep(forTimeInterval: 1) }
+    }
+    guard let seen else { print("window-shadows: no picture: WRONG"); exit(1) }
     if print1 { for c in seen { print(String(format: "    (%.2f, %d),", c.mean, c.darkest)) }; exit(0) }
     var wrong = 0
     for (i, c) in seen.enumerated() {

@@ -1,6 +1,50 @@
---- /dev/null
+--- a/src/gallium/auxiliary/draw/draw_llvm.c
++++ b/src/gallium/auxiliary/draw/draw_llvm.c
+@@ -1230,10 +1230,13 @@
+     */
+    /* Cliptest, for hardwired planes */
+    /*
+-    * XXX should take guardband into account (currently not in key).
+-    * Otherwise might run the draw pipeline stages for nothing.
++    * juicebox: with a guard band, a vertex counts as outside only from 4 times the viewport's size on: a triangle the
++    * driver cuts itself keeps its vertices, and with them its plane (as on a Mac: lp_apple_interp.h).
+     */
+    if (key->clip_xy) {
++      LLVMValueRef view_w = pos_w;
++      if (key->guard_band_xy)
++         pos_w = LLVMBuildFMul(builder, pos_w, lp_build_const_vec(gallivm, f32_type, 4.0), "");
+       /* plane 1 */
+       test = lp_build_compare(gallivm, f32_type, PIPE_FUNC_GREATER, pos_x , pos_w);
+       temp = shift;
+@@ -1259,6 +1262,7 @@
+       temp = LLVMBuildShl(builder, temp, shift, "");
+       test = LLVMBuildAnd(builder, test, temp, "");
+       mask = LLVMBuildOr(builder, mask, test, "");
++      pos_w = view_w;
+    }
+ 
+    if (key->clip_z) {
+@@ -2071,6 +2075,7 @@
+ 
+    /* will have to rig this up properly later */
+    key->clip_xy = llvm->draw->clip_xy;
++   key->guard_band_xy = llvm->draw->guard_band_xy;
+    key->clip_z = llvm->draw->clip_z;
+    key->clip_user = llvm->draw->clip_user;
+    key->bypass_viewport = llvm->draw->bypass_viewport;
+--- a/src/gallium/auxiliary/draw/draw_llvm.h
++++ b/src/gallium/auxiliary/draw/draw_llvm.h
+@@ -200,6 +200,7 @@
+    unsigned bypass_viewport:1;
+    unsigned need_edgeflags:1;
+    unsigned has_gs_or_tes:1;
++   unsigned guard_band_xy:1; /* juicebox */
+    unsigned num_outputs:8;
+    unsigned ucp_enable:PIPE_MAX_CLIP_PLANES;
+    /* note padding here - must use memset */
+--- a/src/gallium/auxiliary/gallivm/lp_bld_apple_math.c
 +++ b/src/gallium/auxiliary/gallivm/lp_bld_apple_math.c
-@@ -0,0 +1,240 @@
+@@ -0,0 +1,303 @@
 +/*
 + * juicebox: float32 reciprocal, reciprocal square root, division and square root as a Mac's GPU computes them,
 + * measured black-box (juicebox's tools/gpu-precision): a function of the mantissa alone for the reciprocal, of the
@@ -35,6 +79,8 @@
 +#define TABLE_ENTRIES (1u << 23)
 +
 +static const uint32_t *rcp_table, *rsqrt_table[2];
++/* 256 floats (a code's linear value), then 4,096 codes (of k / 4095) */
++static const uint32_t *srgb_table;
 +static once_flag tables_once = ONCE_FLAG_INIT;
 +
 +/* at fixed addresses, the same in every process: compiled code holds the address, and a pipeline compiled in one
@@ -85,6 +131,35 @@
 +   return t;
 +}
 +
++/*
++ * A Mac's 8-bit sRGB (measured black-box: tools/gpu-precision's persp.swift): a code is read as its linear value rounded
++ * to 1/4095, and a linear value is written as the code nearest that of it rounded to 1/4095. Read back, each code is
++ * itself.
++ */
++static const uint32_t *
++make_srgb_table(void)
++{
++   const size_t size = 1u << 16;
++   void *p = mmap((void *)next_address, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
++   next_address += 64ull << 20;
++   if (p == MAP_FAILED)
++      return NULL;
++   uint32_t *t = p;
++   for (unsigned c = 0; c < 256; c++) {
++      double v = c / 255.0;
++      v = v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
++      union { uint32_t u; float f; } out = { .f = (float)(floor(v * 4095 + 0.5) / 4095) };
++      t[c] = out.u;
++   }
++   for (unsigned k = 0; k < 4096; k++) {
++      double v = k / 4095.0;
++      v = v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1 / 2.4) - 0.055;
++      t[256 + k] = (uint32_t)floor(v * 255 + 0.5);
++   }
++   mprotect(p, size, PROT_READ);
++   return t;
++}
++
 +/* where the tables came from, for llvmpipe's disk cache: "off", "model:<coefficients' hash>" or "dir:<path>" */
 +static char source[4200] = "off";
 +
@@ -100,6 +175,8 @@
 +      return;
 +   }
 +   const char *dir = getenv("JUICEBOX_APPLE_MATH_DIR");
++   /* (first, for its address to be the same with every kind of table below) */
++   srgb_table = make_srgb_table();
 +   if (dir) {
 +      rcp_table = map_table(dir, "rcp.b0.bin");
 +      rsqrt_table[0] = map_table(dir, "rsqrt.b0.bin");
@@ -120,6 +197,8 @@
 +      }
 +      snprintf(source, sizeof(source), "model:%016llx", (unsigned long long)h);
 +   }
++   /* (code compiled with the sRGB table and code compiled without it are not each other's) */
++   strncat(source, srgb_table ? ",srgb12" : ",srgb-llvmpipe", sizeof(source) - strlen(source) - 1);
 +   if (rcp_table && rsqrt_table[0] && rsqrt_table[1]) {
 +      fprintf(stderr, "juicebox lavapipe: float32 rcp and rsqrt as a Mac's (%s)\n", source);
 +      return;
@@ -133,7 +212,14 @@
 +         munmap((void *)*tables[i], TABLE_ENTRIES * 4);
 +      *tables[i] = NULL;
 +   }
-+   strcpy(source, "off");
++   strcpy(source, srgb_table ? "off,srgb12" : "off");
++}
++
++bool
++lp_apple_srgb(void)
++{
++   call_once(&tables_once, load_tables);
++   return srgb_table != NULL;
 +}
 +
 +const char *
@@ -173,6 +259,27 @@
 +      res = ibld->type.length == 1 ? v : LLVMBuildInsertElement(b, res, v, l, "");
 +   }
 +   return res;
++}
++
++LLVMValueRef
++lp_build_apple_srgb_to_linear(struct gallivm_state *gallivm, struct lp_type f32_type, LLVMValueRef code)
++{
++   struct lp_build_context ibld;
++   lp_build_context_init(&ibld, gallivm, lp_uint_type(f32_type));
++   return LLVMBuildBitCast(gallivm->builder, lookup(&ibld, srgb_table, code), lp_build_vec_type(gallivm, f32_type), "");
++}
++
++/* (a NaN is 0) */
++LLVMValueRef
++lp_build_apple_linear_to_srgb(struct gallivm_state *gallivm, struct lp_type f32_type, LLVMValueRef linear)
++{
++   struct lp_build_context bld, ibld;
++   lp_build_context_init(&bld, gallivm, f32_type);
++   lp_build_context_init(&ibld, gallivm, lp_uint_type(f32_type));
++   linear = lp_build_clamp_zero_one_nanzero(&bld, linear);
++   LLVMValueRef k = lp_build_mul(&bld, linear, lp_build_const_vec(gallivm, f32_type, 4095.0));
++   k = lp_build_itrunc(&bld, lp_build_add(&bld, k, lp_build_const_vec(gallivm, f32_type, 0.5)));
++   return lookup(&ibld, srgb_table + 256, k);
 +}
 +
 +LLVMValueRef
@@ -241,9 +348,9 @@
 +      lp_build_cmp(&ibld, PIPE_FUNC_LEQUAL, e, lp_build_const_int_vec(gallivm, ibld.type, 254)));
 +   return lp_build_select(bld, ok, lp_build_mul(bld, x, lp_build_apple_rsqrt(bld, x)), lp_build_sqrt(bld, x));
 +}
---- /dev/null
+--- a/src/gallium/auxiliary/gallivm/lp_bld_apple_math.h
 +++ b/src/gallium/auxiliary/gallivm/lp_bld_apple_math.h
-@@ -0,0 +1,15 @@
+@@ -0,0 +1,20 @@
 +/* juicebox: float32 rcp, rsqrt, division and sqrt as a Mac's GPU computes them (lp_bld_apple_math.c) */
 +#ifndef LP_BLD_APPLE_MATH_H
 +#define LP_BLD_APPLE_MATH_H
@@ -258,8 +365,13 @@
 +LLVMValueRef lp_build_apple_rsqrt(struct lp_build_context *bld, LLVMValueRef x);
 +LLVMValueRef lp_build_apple_div(struct lp_build_context *bld, LLVMValueRef a, LLVMValueRef d);
 +LLVMValueRef lp_build_apple_sqrt(struct lp_build_context *bld, LLVMValueRef x);
++/* 8-bit sRGB in the Mac's 12-bit linear steps (k / 4095): whether its tables are there; the linear f32 of codes (u32
++ * lanes); the codes (u32 lanes) of linear f32s */
++bool lp_apple_srgb(void);
++LLVMValueRef lp_build_apple_srgb_to_linear(struct gallivm_state *gallivm, struct lp_type f32_type, LLVMValueRef code);
++LLVMValueRef lp_build_apple_linear_to_srgb(struct gallivm_state *gallivm, struct lp_type f32_type, LLVMValueRef linear);
 +#endif
---- /dev/null
+--- a/src/gallium/auxiliary/gallivm/lp_bld_apple_math_model.h
 +++ b/src/gallium/auxiliary/gallivm/lp_bld_apple_math_model.h
 @@ -0,0 +1,792 @@
 +/*
@@ -1056,7 +1168,7 @@
 +
 --- a/src/gallium/auxiliary/gallivm/lp_bld_format.h
 +++ b/src/gallium/auxiliary/gallivm/lp_bld_format.h
-@@ -210,6 +210,8 @@ lp_build_fetch_rgtc_rgba_aos(struct gallivm_state *gallivm,
+@@ -210,6 +210,8 @@
   * special float formats
   */
  
@@ -1081,7 +1193,7 @@
  LLVMValueRef
  lp_build_float_to_smallfloat(struct gallivm_state *gallivm,
                               struct lp_type i32_type,
-@@ -113,6 +120,19 @@ lp_build_float_to_smallfloat(struct gallivm_state *gallivm,
+@@ -113,6 +120,19 @@
     i32_roundmask = lp_build_const_int_vec(gallivm, i32_type,
                                            ~((1 << (23 - mantissa_bits)) - 1) &
                                            0x7fffffff);
@@ -1101,6 +1213,59 @@
     rescale_src = lp_build_and(&i32_bld, rescale_src, i32_roundmask);
  
     /* largest non-infinity number */
+--- a/src/gallium/auxiliary/gallivm/lp_bld_format_srgb.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_format_srgb.c
+@@ -75,6 +75,8 @@
+ #include "lp_bld_bitarit.h"
+ #include "lp_bld_logic.h"
+ #include "lp_bld_format.h"
++#include "lp_bld_swizzle.h"
++#include "lp_bld_apple_math.h"
+ 
+ 
+ 
+@@ -109,6 +111,10 @@
+    /* Technically this would work with more bits too but would be inaccurate. */
+    assert(chan_bits <= 8);
+ 
++   /* juicebox: as a Mac reads it */
++   if (chan_bits == 8 && lp_apple_srgb())
++      return lp_build_apple_srgb_to_linear(gallivm, f32_type, src);
++
+    lp_build_context_init(&f32_bld, gallivm, f32_type);
+ 
+    /*
+@@ -166,6 +172,10 @@
+    struct lp_build_context f32_bld;
+    LLVMValueRef lin_thresh, lin, lin_const, is_linear, tmp, pow_final;
+ 
++   /* juicebox: as a Mac writes it */
++   if (chan_bits == 8 && lp_apple_srgb())
++      return lp_build_apple_linear_to_srgb(gallivm, src_type, src);
++
+    lp_build_context_init(&f32_bld, gallivm, src_type);
+ 
+    src = lp_build_clamp(&f32_bld, src, f32_bld.zero, f32_bld.one);
+@@ -349,6 +359,19 @@
+    alpha = lp_build_mul(&f32_bld, alpha,
+                         lp_build_const_vec(gallivm, src_type, 255.0f));
+    tmpsrgb[3] = lp_build_iround(&f32_bld, alpha);
++   if (lp_apple_srgb()) {
++      /* juicebox: alpha as a Mac's plain 8-bit store has it, the nearest code of the exact product, halves up */
++      LLVMTypeRef f64 = LLVMDoubleTypeInContext(gallivm->context);
++      LLVMTypeRef vf64 = src_type.length == 1 ? f64 : LLVMVectorType(f64, src_type.length);
++      LLVMValueRef c255 = LLVMConstReal(f64, 255.0), chalf = LLVMConstReal(f64, 0.5);
++      if (src_type.length > 1) {
++         c255 = lp_build_broadcast(gallivm, vf64, c255);
++         chalf = lp_build_broadcast(gallivm, vf64, chalf);
++      }
++      alpha = LLVMBuildFPExt(builder, lp_build_clamp_zero_one_nanzero(&f32_bld, src[3]), vf64, "");
++      alpha = LLVMBuildFAdd(builder, LLVMBuildFMul(builder, alpha, c255, ""), chalf, "");
++      tmpsrgb[3] = LLVMBuildFPToSI(builder, alpha, lp_build_vec_type(gallivm, int32_type), "");
++   }
+ 
+    dst = lp_build_zero(gallivm, int32_type);
+    for (chan = 0; chan < dst_fmt->nr_channels; chan++) {
 --- a/src/gallium/auxiliary/gallivm/lp_bld_nir.c
 +++ b/src/gallium/auxiliary/gallivm/lp_bld_nir.c
 @@ -24,6 +24,7 @@
@@ -1111,7 +1276,7 @@
  #include "nir.h"
  
  /* do some basic opts to remove some things we don't want to see. */
-@@ -56,7 +57,15 @@ lp_build_opt_nir(struct nir_shader *nir)
+@@ -56,7 +57,15 @@
     }
  
     NIR_PASS(_, nir, nir_lower_flrp, 16|32|64, true);
@@ -1141,7 +1306,7 @@
  #include "lp_bld_init.h"
  #include "lp_bld_conv.h"
  #include "lp_bld_debug.h"
-@@ -326,6 +330,21 @@ static int bit_size_to_shift_size(int bit_size)
+@@ -326,6 +330,21 @@
  /*
   * Combine the global mask if there is one with the current execution mask.
   */
@@ -1163,7 +1328,7 @@
  static LLVMValueRef
  mask_vec(struct lp_build_nir_soa_context *bld)
  {
-@@ -3271,6 +3290,7 @@ do_alu_action(struct lp_build_nir_soa_context *bld,
+@@ -3271,6 +3290,7 @@
        result = lp_build_bitfield_reverse(int_bld, src[0]);
        break;
     case nir_op_f2f16:
@@ -1171,7 +1336,7 @@
     case nir_op_f2f32:
     case nir_op_f2f64:
        /*
-@@ -3294,6 +3314,24 @@ do_alu_action(struct lp_build_nir_soa_context *bld,
+@@ -3294,6 +3314,24 @@
                 llvm_dst_type = LLVMVectorType(llvm_dst_type, dst_float_bld->type.length);
           }
           result = LLVMBuildFPTrunc(builder, src[0], llvm_dst_type, "");
@@ -1196,7 +1361,7 @@
           /* don't need a bit cast for f16, caller already has one */
        } else {
           LLVMValueRef src0 = src[0];
-@@ -3337,10 +3375,10 @@ do_alu_action(struct lp_build_nir_soa_context *bld,
+@@ -3337,10 +3375,10 @@
        result = lp_build_ceil(float_bld, src[0]);
        break;
     case nir_op_fcos:
@@ -1209,7 +1374,7 @@
        break;
     case nir_op_feq:
        result = LLVMBuildFCmp(builder, LLVMRealOEQ, src[0], src[1], "");
-@@ -3355,7 +3393,7 @@ do_alu_action(struct lp_build_nir_soa_context *bld,
+@@ -3355,7 +3393,7 @@
        result = LLVMBuildFCmp(builder, LLVMRealUNE, src[0], src[1], "");
        break;
     case nir_op_fexp2:
@@ -1218,7 +1383,7 @@
        break;
     case nir_op_ffloor:
        result = lp_build_floor(float_bld, src[0]);
-@@ -3379,7 +3417,7 @@ do_alu_action(struct lp_build_nir_soa_context *bld,
+@@ -3379,7 +3417,7 @@
     case nir_op_fisfinite32:
        UNREACHABLE("Should have been lowered in nir_opt_algebraic_late.");
     case nir_op_flog2:
@@ -1227,7 +1392,7 @@
        break;
     case nir_op_fmax:
     case nir_op_fmin: {
-@@ -3425,16 +3463,16 @@ do_alu_action(struct lp_build_nir_soa_context *bld,
+@@ -3425,16 +3463,16 @@
        result = lp_build_negate(float_bld, src[0]);
        break;
     case nir_op_fpow:
@@ -1247,7 +1412,7 @@
        break;
     case nir_op_fsat:
        result = lp_build_clamp_zero_one_nanzero(float_bld, src[0]);
-@@ -3443,10 +3481,10 @@ do_alu_action(struct lp_build_nir_soa_context *bld,
+@@ -3443,10 +3481,10 @@
        result = lp_build_sgn(float_bld, src[0]);
        break;
     case nir_op_fsin:
@@ -1260,9 +1425,154 @@
        break;
     case nir_op_ftrunc:
        result = lp_build_trunc(float_bld, src[0]);
+--- a/src/gallium/auxiliary/gallivm/lp_bld_sample.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_sample.c
+@@ -639,6 +639,50 @@
+ }
+ 
+ 
++/*
++ * juicebox: how a Mac's GPU takes a 2D texture's level of detail (measured black-box: mipfit.swift, 800 footprints,
++ * 796 of them exactly this). A footprint edge's length is, of its longer part M and shorter part m, the larger of
++ * M + 3/16 m and 49/64 M + 21/32 m; the logarithm is a line between its values at 1, 5/4, 3/2, 7/4 and 2, each to
++ * 1/1024; and the level is rounded to 1/256. (The logarithm is concave, so its lines' smallest is the right one.)
++ */
++static LLVMValueRef
++juicebox_footprint_length(struct lp_build_context *bld, LLVMValueRef x, LLVMValueRef y)
++{
++   struct gallivm_state *gallivm = bld->gallivm;
++   #define C(v) lp_build_const_vec(gallivm, bld->type, (v))
++   x = lp_build_abs(bld, x);
++   y = lp_build_abs(bld, y);
++   LLVMValueRef M = lp_build_max(bld, x, y), m = lp_build_min(bld, x, y);
++   return lp_build_max(bld, lp_build_add(bld, M, lp_build_mul(bld, m, C(3.0 / 16))),
++                       lp_build_add(bld, lp_build_mul(bld, M, C(49.0 / 64)), lp_build_mul(bld, m, C(21.0 / 32))));
++}
++
++static LLVMValueRef
++juicebox_footprint_level(struct lp_build_context *bld, LLVMValueRef rho)
++{
++   struct gallivm_state *gallivm = bld->gallivm;
++   LLVMBuilderRef b = gallivm->builder;
++   struct lp_type itype = lp_int_type(bld->type);
++   LLVMTypeRef ivec = lp_build_vec_type(gallivm, itype);
++   LLVMValueRef bits = LLVMBuildBitCast(b, rho, ivec, "");
++   LLVMValueRef e = LLVMBuildSub(b, LLVMBuildLShr(b, bits, lp_build_const_int_vec(gallivm, itype, 23), ""),
++                                 lp_build_const_int_vec(gallivm, itype, 127), "");
++   LLVMValueRef m = LLVMBuildOr(b, LLVMBuildAnd(b, bits, lp_build_const_int_vec(gallivm, itype, 0x7fffff), ""),
++                                lp_build_const_int_vec(gallivm, itype, 0x3f800000), "");
++   m = LLVMBuildBitCast(b, m, bld->vec_type, "");
++   static const double at[5] = { 0, 330.0 / 1024, 599.0 / 1024, 827.0 / 1024, 1 };
++   LLVMValueRef l = NULL;
++   for (unsigned k = 0; k < 4; k++) {
++      double slope = (at[k + 1] - at[k]) * 4;
++      LLVMValueRef line = lp_build_add(bld, lp_build_mul(bld, m, C(slope)), C(at[k] - slope * (1 + k / 4.0)));
++      l = l ? lp_build_min(bld, l, line) : line;
++   }
++   l = lp_build_add(bld, LLVMBuildSIToFP(b, e, bld->vec_type, ""), l);
++   l = lp_build_floor(bld, lp_build_add(bld, lp_build_mul(bld, l, C(256.0)), C(0.5)));
++   return lp_build_mul(bld, l, C(1.0 / 256));
++   #undef C
++}
++
+ /**
+  * Generate code to compute coordinate gradient (rho).
+  * \param derivs  partial derivatives of (s, t, r, q) with respect to X and Y
+@@ -704,8 +748,10 @@
+          if (no_rho_opt) {
+             ddx[i] = lp_build_mul(coord_bld, floatdim, derivs->ddx[i]);
+             ddy[i] = lp_build_mul(coord_bld, floatdim, derivs->ddy[i]);
+-            ddx[i] = lp_build_mul(coord_bld, ddx[i], ddx[i]);
+-            ddy[i] = lp_build_mul(coord_bld, ddy[i], ddy[i]);
++            if (dims != 2) {
++               ddx[i] = lp_build_mul(coord_bld, ddx[i], ddx[i]);
++               ddy[i] = lp_build_mul(coord_bld, ddy[i], ddy[i]);
++            }
+          } else {
+             LLVMValueRef tmpx = lp_build_abs(coord_bld, derivs->ddx[i]);
+             LLVMValueRef tmpy = lp_build_abs(coord_bld, derivs->ddy[i]);
+@@ -714,8 +760,9 @@
+          }
+       }
+       if (no_rho_opt) {
+-         rho_xvec = lp_build_add(coord_bld, ddx[0], ddx[1]);
+-         rho_yvec = lp_build_add(coord_bld, ddy[0], ddy[1]);
++         /* juicebox: a 2D texture's is a length, not squared (juicebox_footprint_length) */
++         rho_xvec = dims == 2 ? juicebox_footprint_length(coord_bld, ddx[0], ddx[1]) : lp_build_add(coord_bld, ddx[0], ddx[1]);
++         rho_yvec = dims == 2 ? juicebox_footprint_length(coord_bld, ddy[0], ddy[1]) : lp_build_add(coord_bld, ddy[0], ddy[1]);
+          if (dims > 2) {
+             rho_xvec = lp_build_add(coord_bld, rho_xvec, ddx[2]);
+             rho_yvec = lp_build_add(coord_bld, rho_yvec, ddy[2]);
+@@ -791,10 +838,11 @@
+                                            LLVMConstVector(shuffles, length),
+                                            "");
+          ddx_ddy[0] = lp_build_mul(coord_bld, ddx_ddy[0], floatdim);
+-         ddx_ddy[0] = lp_build_mul(coord_bld, ddx_ddy[0], ddx_ddy[0]);
++         if (dims != 2)
++            ddx_ddy[0] = lp_build_mul(coord_bld, ddx_ddy[0], ddx_ddy[0]);
+          ddx_ddys = lp_build_swizzle_aos(coord_bld, ddx_ddy[0], swizzle01);
+          ddx_ddyt = lp_build_swizzle_aos(coord_bld, ddx_ddy[0], swizzle23);
+-         rho_vec = lp_build_add(coord_bld, ddx_ddys, ddx_ddyt);
++         rho_vec = dims == 2 ? juicebox_footprint_length(coord_bld, ddx_ddys, ddx_ddyt) : lp_build_add(coord_bld, ddx_ddys, ddx_ddyt);
+ 
+          if (dims > 2) {
+             static const unsigned char swizzle02[] = {
+@@ -1146,7 +1194,7 @@
+     */
+ 
+    LLVMValueRef rho = NULL;
+-   bool rho_squared;
++   bool rho_squared, like_metal = false; /* juicebox: a 2D texture's rho is a Mac's (juicebox_footprint_length) */
+ 
+    /* When anisotropic filtering is enabled, we always compute rho,
+     * since it's used to derive the anisotropic sampling rate.
+@@ -1186,14 +1234,15 @@
+       } else {
+          if (!rho) {
+             rho = lp_build_rho(bld, first_level, s, t, r, derivs);
+-            rho_squared = bld->no_rho_approx && (bld->dims > 1);
++            rho_squared = bld->no_rho_approx && (bld->dims > 2);
++            like_metal = bld->no_rho_approx && bld->dims == 2;
+          }
+ 
+          /*
+           * Compute lod = log2(rho)
+           */
+ 
+-         if (!lod_bias && !is_lodq && !min_lod &&
++         if (!like_metal && !lod_bias && !is_lodq && !min_lod &&
+              !bld->static_sampler_state->lod_bias_non_zero &&
+              !bld->static_sampler_state->apply_max_lod &&
+              !bld->static_sampler_state->apply_min_lod &&
+@@ -1237,6 +1286,9 @@
+             }
+          }
+ 
++         if (like_metal) {
++            lod = juicebox_footprint_level(lodf_bld, rho);
++         } else {
+          /* get more accurate results if we just sqaure rho always */
+          if (!rho_squared)
+             rho = lp_build_mul(lodf_bld, rho, rho);
+@@ -1250,6 +1302,7 @@
+          lod = lp_build_mul(lodf_bld, lod,
+                             lp_build_const_vec(bld->gallivm,
+                                                lodf_bld->type, 0.5F));
++         }
+ 
+          /* add shader lod bias */
+          if (lod_bias) {
 --- a/src/gallium/auxiliary/gallivm/lp_bld_sample_soa.c
 +++ b/src/gallium/auxiliary/gallivm/lp_bld_sample_soa.c
-@@ -1124,6 +1124,167 @@ lp_build_masklerp2d(struct lp_build_context *bld,
+@@ -54,6 +54,7 @@
+ #include "lp_bld_gather.h"
+ #include "lp_bld_format.h"
+ #include "lp_bld_sample.h"
++#include "lp_bld_apple_math.h"
+ #include "lp_bld_sample_aos.h"
+ #include "lp_bld_struct.h"
+ #include "lp_bld_quad.h"
+@@ -1124,6 +1125,186 @@
   * If linear_mask is present, only pixels having their mask set
   * will receive linear filtering, the rest will use nearest.
   */
@@ -1316,13 +1626,29 @@
 +   return lp_build_select(f32_bld, tiny, sub, normal);
 +}
 +
++/* juicebox: a texture of at most 8-bit unorm channels, and one of 8-bit sRGB channels (not a block-compressed one),
++ * which a Mac filters as below */
++static bool
++juicebox_is_unorm8(const struct util_format_description *desc)
++{
++   return util_format_fits_8unorm(desc) && util_format_is_unorm(desc->format) &&
++          desc->colorspace == UTIL_FORMAT_COLORSPACE_RGB;
++}
++
++static bool
++juicebox_is_srgb8(const struct util_format_description *desc)
++{
++   return desc->colorspace == UTIL_FORMAT_COLORSPACE_SRGB && desc->layout == UTIL_FORMAT_LAYOUT_PLAIN &&
++          desc->channel[0].size == 8 && lp_apple_srgb();
++}
++
 +/*
 + * juicebox: a float texture's bilinear value as Metal on a Mac computes it (measured black-box): the
 + * exact sum of the four texels by their weights (the 1/256 weights' products), rounded once to
 + * nearest, ties away from zero: to f32, or for a 16-bit float texture to half.
 + */
 +static void
-+juicebox_bilinear_like_metal(struct lp_build_context *bld, bool to_half, bool unorm8, LLVMValueRef s, LLVMValueRef t,
++juicebox_bilinear_like_metal(struct lp_build_context *bld, bool to_half, bool unorm8, bool srgb, LLVMValueRef s, LLVMValueRef t,
 +                             LLVMValueRef *v00, LLVMValueRef *v01, LLVMValueRef *v10, LLVMValueRef *v11,
 +                             LLVMValueRef *out)
 +{
@@ -1340,31 +1666,34 @@
 +      /*
 +       * an 8-bit unorm texture (measured black-box: R8Unorm, RGBA8Unorm, BGRA8Unorm): the exact sum in
 +       * steps of the texture (its bytes by the weights), rounded half up to 1/16 of a step, then that
-+       * value (k / 4080) rounded to f32
++       * value (k / 4080) rounded to f32. An sRGB texture's red, green and blue are in 1/4095 steps, and so is
++       * their sum, rounded half up (persp.swift)
 +       */
 +      LLVMValueRef c255 = LLVMConstReal(f64, 255.0), c16 = LLVMConstReal(f64, 16.0), chalf = LLVMConstReal(f64, 0.5);
-+      LLVMValueRef c4080 = LLVMConstReal(f64, 4080.0);
++      LLVMValueRef c4080 = LLVMConstReal(f64, 4080.0), c4095 = LLVMConstReal(f64, 4095.0);
 +      if (length > 1) {
 +         c255 = lp_build_broadcast(gallivm, vf64, c255);
 +         c16 = lp_build_broadcast(gallivm, vf64, c16);
 +         chalf = lp_build_broadcast(gallivm, vf64, chalf);
 +         c4080 = lp_build_broadcast(gallivm, vf64, c4080);
++         c4095 = lp_build_broadcast(gallivm, vf64, c4095);
 +      }
 +      LLVMValueRef *vs[4] = { v00, v01, v10, v11 };
 +      LLVMValueRef ws[4] = { w00, w01, w10, w11 };
 +      for (unsigned c = 0; c < 4; c++) {
 +         LLVMValueRef acc = NULL;
++         const bool linear12 = srgb && c < 3;
 +         for (unsigned k = 0; k < 4; k++) {
 +            /* the texel's byte: its value (byte / 255, from the fetch) times 255, to the nearest integer */
-+            LLVMValueRef byte = lp_build_round(bld, lp_build_mul(bld, vs[k][c], lp_build_const_vec(gallivm, bld->type, 255.0)));
++            LLVMValueRef byte = lp_build_round(bld, lp_build_mul(bld, vs[k][c], lp_build_const_vec(gallivm, bld->type, linear12 ? 4095.0 : 255.0)));
 +            LLVMValueRef term = LLVMBuildFMul(b, LLVMBuildFPExt(b, byte, vf64, ""), ws[k], "");
 +            acc = acc ? LLVMBuildFAdd(b, acc, term, "") : term;
 +         }
-+         acc = LLVMBuildFAdd(b, LLVMBuildFMul(b, acc, c16, ""), chalf, "");
++         acc = LLVMBuildFAdd(b, linear12 ? acc : LLVMBuildFMul(b, acc, c16, ""), chalf, "");
 +         char fname[64];
 +         lp_format_intrinsic(fname, sizeof fname, "llvm.floor", vf64);
 +         acc = lp_build_intrinsic_unary(b, fname, vf64, acc);
-+         out[c] = LLVMBuildFPTrunc(b, LLVMBuildFDiv(b, acc, c4080, ""), bld->vec_type, "");
++         out[c] = LLVMBuildFPTrunc(b, LLVMBuildFDiv(b, acc, linear12 ? c4095 : c4080, ""), bld->vec_type, "");
 +      }
 +      return;
 +   }
@@ -1430,7 +1759,7 @@
  static void
  lp_build_sample_image_linear(struct lp_build_sample_context *bld,
                               bool is_gather,
-@@ -1247,6 +1408,34 @@ lp_build_sample_image_linear(struct lp_build_sample_context *bld,
+@@ -1247,6 +1428,33 @@
           lp_build_name(z00, "tex.z0.layer");
           lp_build_name(z1, "tex.z1.layer");
        }
@@ -1439,8 +1768,7 @@
 +       * (measured black-box: RGBA16Float and RGBA32Float, juicebox's tools/gpu-precision/FINDINGS.md).
 +       */
 +      if (util_format_is_float(bld->static_texture_state->format) ||
-+          (util_format_fits_8unorm(bld->format_desc) && util_format_is_unorm(bld->static_texture_state->format) &&
-+           bld->format_desc->colorspace == UTIL_FORMAT_COLORSPACE_RGB)) {
++          juicebox_is_unorm8(bld->format_desc) || juicebox_is_srgb8(bld->format_desc)) {
 +         /*
 +          * a 16-bit float texture: at an edge clamped to its last texel (both indices that texel) the coordinate is
 +          * clamped first, so the texel's weight is all (measured: tools/gpu-precision half2d; lavapipe weights the
@@ -1465,25 +1793,25 @@
     } else {
        struct lp_build_if_state edge_if;
        LLVMValueRef new_faces[4], new_xcoords[4][2], new_ycoords[4][2];
-@@ -1733,6 +1922,17 @@ lp_build_sample_image_linear(struct lp_build_sample_context *bld,
+@@ -1733,6 +1941,17 @@
                                                        chan_swiz);
           } else {
              /* Bilinear interpolate the four samples from the 2D image / 3D slice */
 +            if ((util_format_is_float(bld->static_texture_state->format) ||
-+                 (util_format_fits_8unorm(bld->format_desc) && util_format_is_unorm(bld->static_texture_state->format) &&
-+                  bld->format_desc->colorspace == UTIL_FORMAT_COLORSPACE_RGB)) &&
++                 juicebox_is_unorm8(bld->format_desc) || juicebox_is_srgb8(bld->format_desc)) &&
 +                bld->static_sampler_state->reduction_mode == PIPE_TEX_REDUCTION_WEIGHTED_AVERAGE &&
 +                texel_bld->type.floating && texel_bld->type.width == 32)
 +               juicebox_bilinear_like_metal(texel_bld,
 +                  util_format_is_float(bld->static_texture_state->format) &&
 +                  util_format_get_component_bits(bld->static_texture_state->format, UTIL_FORMAT_COLORSPACE_RGB, 0) == 16,
 +                  !util_format_is_float(bld->static_texture_state->format),
++                  juicebox_is_srgb8(bld->format_desc),
 +                  s_fpart, t_fpart, neighbors[0][0], neighbors[0][1], neighbors[1][0], neighbors[1][1], colors0);
 +            else
              lp_build_reduce_filter_2d(texel_bld,
                                        bld->static_sampler_state->reduction_mode,
                                        0,
-@@ -1877,6 +2077,18 @@ lp_build_sample_image_linear(struct lp_build_sample_context *bld,
+@@ -1877,6 +2096,38 @@
           }
        }
     }
@@ -1499,10 +1827,52 @@
 +         colors_out[chan] = LLVMBuildFPExt(builder, LLVMBuildFPTrunc(builder, colors_out[chan], hty, ""),
 +                                           texel_bld->vec_type, "");
 +   }
++}
++
++
++/*
++ * juicebox: two levels' values by the level's fraction. An 8-bit unorm texture's are in 1/16 of a step each
++ * (juicebox_bilinear_like_metal) and so is what a Mac makes of them, halves up (measured black-box: mipfit.swift). An
++ * sRGB texture's red, green and blue, in 1/4095 steps, are taken the same way (inferred from its other two filters).
++ */
++static LLVMValueRef
++juicebox_mip_lerp(struct lp_build_sample_context *bld, unsigned chan, LLVMValueRef f, LLVMValueRef v0, LLVMValueRef v1)
++{
++   struct lp_build_context *tb = &bld->texel_bld;
++   LLVMValueRef v = lp_build_lerp(tb, f, v0, v1, 0);
++   const bool srgb = juicebox_is_srgb8(bld->format_desc);
++   if (!tb->type.floating || tb->type.width != 32 || !(srgb || juicebox_is_unorm8(bld->format_desc)))
++      return v;
++   LLVMValueRef steps = lp_build_const_vec(bld->gallivm, tb->type, srgb && chan < 3 ? 4095.0 : 4080.0);
++   LLVMValueRef k0 = lp_build_round(tb, lp_build_mul(tb, v0, steps)), k1 = lp_build_round(tb, lp_build_mul(tb, v1, steps));
++   v = lp_build_lerp(tb, f, k0, k1, 0);
++   return lp_build_div(tb, lp_build_floor(tb, lp_build_add(tb, v, lp_build_const_vec(bld->gallivm, tb->type, 0.5))), steps);
  }
  
  
-@@ -3672,6 +3884,8 @@ lp_build_sample_soa_code(struct gallivm_state *gallivm,
+@@ -2004,9 +2255,7 @@
+                                                               lod_fpart);
+ 
+          for (unsigned chan = 0; chan < 4; chan++) {
+-            colors0[chan] = lp_build_lerp(&bld->texel_bld, lod_fpart,
+-                                          colors0[chan], colors1[chan],
+-                                          0);
++            colors0[chan] = juicebox_mip_lerp(bld, chan, lod_fpart, colors0[chan], colors1[chan]);
+             LLVMBuildStore(builder, colors0[chan], colors_out[chan]);
+          }
+       }
+@@ -2119,9 +2368,7 @@
+                                                               lod_fpart);
+ 
+          for (unsigned chan = 0; chan < 4; chan++) {
+-            colors0[chan] = lp_build_lerp(&bld->texel_bld, lod_fpart,
+-                                          colors0[chan], colors1[chan],
+-                                          0);
++            colors0[chan] = juicebox_mip_lerp(bld, chan, lod_fpart, colors0[chan], colors1[chan]);
+             LLVMBuildStore(builder, colors0[chan], colors_out[chan]);
+          }
+       }
+@@ -3672,6 +3919,8 @@
        if (gallivm_perf & GALLIVM_PERF_NO_AOS_SAMPLING) {
           use_aos = 0;
        }
@@ -1513,7 +1883,7 @@
           use_aos &= lp_is_simple_wrap_mode(derived_sampler_state.wrap_t);
 --- a/src/gallium/auxiliary/meson.build
 +++ b/src/gallium/auxiliary/meson.build
-@@ -294,6 +294,7 @@ endif
+@@ -294,6 +294,7 @@
  if draw_with_llvm
    files_libgallium += files(
      'gallivm/lp_bld_arit.c',
@@ -1521,9 +1891,9 @@
      'gallivm/lp_bld_arit.h',
      'gallivm/lp_bld_arit_overflow.c',
      'gallivm/lp_bld_arit_overflow.h',
---- /dev/null
+--- a/src/gallium/drivers/llvmpipe/lp_apple_interp.c
 +++ b/src/gallium/drivers/llvmpipe/lp_apple_interp.c
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,94 @@
 +/*
 + * juicebox: a Mac's interpolation setup for a triangle (lp_apple_interp.h).
 + */
@@ -1570,10 +1940,12 @@
 +   if (key->twoside)
 +      return;
 +   const float (*v[3])[4] = {v0, v1, v2};
-+   /* only w = 1 (slot 0's w holds 1/w) */
++   /* slot 0's w holds 1/w */
++   bool flat = true;
 +   for (unsigned i = 0; i < 3; i++) {
-+      if (v[i][0][3] != 1.0f)
++      if (!isfinite(v[i][0][3]) || v[i][0][3] == 0)
 +         return;
++      flat = flat && v[i][0][3] == 1.0f;
 +   }
 +   const float (*pb)[4] = v[base], (*p1)[4] = v[(base + 1) % 3], (*p2)[4] = v[(base + 2) % 3];
 +
@@ -1589,26 +1961,36 @@
 +   uint8_t *block = (uint8_t *)(a0 + key->num_inputs + 1);
 +   const double header[2] = {xb / 256, yb / 256};
 +   memcpy(block, header, sizeof header);
++   #define JUICEBOX_PLANE(at, b_, p1_, p2_) do { \
++      const float ab = (b_); \
++      /* the attribute differences in float */ \
++      const double d1 = (double)((p1_) - ab), d2 = (double)((p2_) - ab); \
++      const double ga = (d1 * dy2 - d2 * dy1) * r * 256, gb = (d2 * dx1 - d1 * dx2) * r * 256; \
++      const double entry[5] = {ga, gb, (double)(float)ga, (double)(float)gb, (double)ab}; \
++      memcpy(block + (at), entry, sizeof entry); \
++   } while (0)
++   const float qb = pb[0][3], q1 = p1[0][3], q2 = p2[0][3];
++   JUICEBOX_PLANE(LP_APPLE_INTERP_W, qb, q1, q2);
 +   for (unsigned slot = 0; slot < key->num_inputs; slot++) {
 +      const enum lp_interp interp = key->inputs[slot].interp;
 +      if (interp != LP_INTERP_LINEAR && interp != LP_INTERP_PERSPECTIVE)
 +         continue;
 +      const unsigned attr = key->inputs[slot].src_index;
 +      for (unsigned c = 0; c < 4; c++) {
-+         const float ab = pb[attr][c];
-+         /* the attribute differences in float */
-+         const double d1 = (double)(p1[attr][c] - ab), d2 = (double)(p2[attr][c] - ab);
-+         const double ga = (d1 * dy2 - d2 * dy1) * r * 256, gb = (d2 * dx1 - d1 * dx2) * r * 256;
-+         const double entry[5] = {ga, gb, (double)(float)ga, (double)(float)gb, (double)ab};
-+         memcpy(block + LP_APPLE_INTERP_ENTRY(slot + 1, c), entry, sizeof entry);
++         if (interp == LP_INTERP_PERSPECTIVE && !flat) {
++            const float ob = pb[attr][c] * qb, o1 = p1[attr][c] * q1, o2 = p2[attr][c] * q2;
++            JUICEBOX_PLANE(LP_APPLE_INTERP_ENTRY(slot + 1, c), ob, o1, o2);
++         } else {
++            JUICEBOX_PLANE(LP_APPLE_INTERP_ENTRY(slot + 1, c), pb[attr][c], p1[attr][c], p2[attr][c]);
++         }
 +      }
 +   }
 +   const uint32_t magic = LP_APPLE_INTERP_MAGIC;
 +   memcpy(&a0[0][1], &magic, sizeof magic);
 +}
---- /dev/null
+--- a/src/gallium/drivers/llvmpipe/lp_apple_interp.h
 +++ b/src/gallium/drivers/llvmpipe/lp_apple_interp.h
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,54 @@
 +/*
 + * juicebox: vertex outputs interpolated as a Mac's GPU interpolates them, measured black-box (juicebox's
 + * tools/gpu-precision/FINDINGS.md, "how a Mac interpolates a vertex output" and "the setup"; varyfit.swift's tile25):
@@ -1622,11 +2004,14 @@
 + *    C = RN32(a_base + RN27(A·(tx − x_base) + B·(ty − y_base)));
 + *  - a pixel's value RZ32(C + RN32(A)·(x + ½ − tx) + RN32(B)·(y + ½ − ty)).
 + *
-+ * Only for triangles whose three vertices have w = 1 (perspective was not measured), single-sampled, at the pixel's
-+ * centre; anything else keeps llvmpipe's plane. JUICEBOX_APPLE_INTERP=off leaves llvmpipe's everywhere.
++ * With w other than 1 (measured 2026-12-28: persp.swift, 48 triangles), 1/w has such a plane, a perspective input's is of
++ * its value times 1/w (rounded to float), and a pixel's value is the latter times the reciprocal of the former
++ * (lp_bld_apple_math.c's).
++ *
++ * Only for single-sampled drawing, at the pixel's centre; anything else keeps llvmpipe's plane. JUICEBOX_APPLE_INTERP=off leaves llvmpipe's everywhere.
 + *
 + * A triangle carries the Mac's coefficients in a block after its a0 array (inputs.stride grows by
-+ * LP_APPLE_INTERP_BLOCK_SIZE): x_base, y_base (doubles), then per input slot s ≥ 1 and channel c, at
++ * LP_APPLE_INTERP_BLOCK_SIZE): x_base, y_base (doubles), the entry of 1/w (LP_APPLE_INTERP_W), then per input slot s ≥ 1 and channel c, at
 + * LP_APPLE_INTERP_ENTRY(s, c): A, B, RN32(A), RN32(B), a_base (doubles). a0[0][1], which no fragment shader reads (a
 + * position's x and y come from the pixel), holds LP_APPLE_INTERP_MAGIC when the block is filled in.
 + */
@@ -1637,8 +2022,9 @@
 +#include <stdint.h>
 +
 +#define LP_APPLE_INTERP_MAGIC 0x7fbadbadu   /* a signalling NaN no arithmetic makes */
-+#define LP_APPLE_INTERP_HEADER 16
 +#define LP_APPLE_INTERP_ENTRY_SIZE 40
++#define LP_APPLE_INTERP_W 16 /* the entry of 1/w */
++#define LP_APPLE_INTERP_HEADER (LP_APPLE_INTERP_W + LP_APPLE_INTERP_ENTRY_SIZE)
 +#define LP_APPLE_INTERP_ENTRY(slot, chan) (LP_APPLE_INTERP_HEADER + (((slot) - 1) * 4 + (chan)) * LP_APPLE_INTERP_ENTRY_SIZE)
 +#define LP_APPLE_INTERP_BLOCK_SIZE(nr_inputs) \
 +   (lp_apple_interp_enabled() ? LP_APPLE_INTERP_HEADER + (nr_inputs) * 4 * LP_APPLE_INTERP_ENTRY_SIZE : 0)
@@ -1669,7 +2055,7 @@
  
  #include "lp_bld_blend.h"
  
-@@ -188,6 +189,55 @@ lp_build_blend_func(struct lp_build_context *bld,
+@@ -188,6 +189,55 @@
   * due to unorm values not going above 1.0 meaning factorisation can change results.
   * e.g. (0.9 * 0.9) + (0.9 * 0.9) != 0.9 * (0.9 + 0.9) as result of + is always <= 1.
   */
@@ -1725,7 +2111,7 @@
  LLVMValueRef
  lp_build_blend(struct lp_build_context *bld,
                 enum pipe_blend_func func,
-@@ -202,6 +252,28 @@ lp_build_blend(struct lp_build_context *bld,
+@@ -202,6 +252,28 @@
  {
     LLVMValueRef result, src_term, dst_term;
  
@@ -1756,7 +2142,7 @@
        if (lp_build_blend_factor_complementary(factor_src, factor_dst)) {
 --- a/src/gallium/drivers/llvmpipe/lp_bld_blend.h
 +++ b/src/gallium/drivers/llvmpipe/lp_bld_blend.h
-@@ -41,6 +41,18 @@ struct lp_build_context;
+@@ -41,6 +41,18 @@
  struct lp_build_mask_context;
  
  
@@ -1777,7 +2163,7 @@
                 enum pipe_blend_func func,
 --- a/src/gallium/drivers/llvmpipe/lp_bld_blend_aos.c
 +++ b/src/gallium/drivers/llvmpipe/lp_bld_blend_aos.c
-@@ -419,6 +419,19 @@ lp_build_blend_aos(struct gallivm_state *gallivm,
+@@ -419,6 +419,19 @@
                                           alpha_swizzle,
                                           nr_channels);
        }
@@ -1799,17 +2185,18 @@
     /* Check if color mask is necessary */
 --- a/src/gallium/drivers/llvmpipe/lp_bld_interp.c
 +++ b/src/gallium/drivers/llvmpipe/lp_bld_interp.c
-@@ -48,6 +48,9 @@
+@@ -48,6 +48,10 @@
  #include "gallivm/lp_bld_gather.h"
  #include "gallivm/lp_bld_bitarit.h"
  #include "lp_bld_interp.h"
 +#include "lp_apple_interp.h"
++#include "gallivm/lp_bld_apple_math.h"
 +#include "gallivm/lp_bld_intr.h"
 +#include <stdio.h>
  
  
  /*
-@@ -282,6 +285,79 @@ indexed_load(LLVMBuilderRef builder, LLVMTypeRef gep_type,
+@@ -282,6 +286,79 @@
   * Could be made to work with passed in pixel offsets (i.e. active quad
   * merging).
   */
@@ -1853,7 +2240,7 @@
 +   LLVMValueRef dx = LLVMBuildFAdd(b, LLVMBuildSIToFP(b, LLVMBuildSub(b, xi, txi, ""), dvec, ""), half, "");
 +   LLVMValueRef dy = LLVMBuildFAdd(b, LLVMBuildSIToFP(b, LLVMBuildSub(b, yi, tyi, ""), dvec, ""), half, "");
 +
-+   const unsigned e = LP_APPLE_INTERP_ENTRY(attrib, chan);
++   const unsigned e = attrib ? LP_APPLE_INTERP_ENTRY(attrib, chan) : LP_APPLE_INTERP_W;
 +   LLVMValueRef ga = apple_load(bld, e, dvec), gb = apple_load(bld, e + 8, dvec);
 +   LLVMValueRef sa = apple_load(bld, e + 16, dvec), sb = apple_load(bld, e + 24, dvec);
 +   LLVMValueRef ab = apple_load(bld, e + 32, dvec);
@@ -1889,7 +2276,7 @@
  static void
  coeffs_init_simple(struct lp_build_interp_soa_context *bld,
                     LLVMValueRef a0_ptr,
-@@ -293,6 +369,18 @@ coeffs_init_simple(struct lp_build_interp_soa_context *bld,
+@@ -293,6 +370,18 @@
     struct gallivm_state *gallivm = coeff_bld->gallivm;
     LLVMBuilderRef builder = gallivm->builder;
  
@@ -1908,21 +2295,30 @@
     for (unsigned attrib = 0; attrib < bld->num_attribs; ++attrib) {
        /*
         * always fetch all 4 values for performance/simplicity
-@@ -450,6 +538,11 @@ attribs_update_simple(struct lp_build_interp_soa_context *bld,
+@@ -450,6 +539,11 @@
                       chan_pixoffy = lp_build_add(coeff_bld, chan_pixoffy, yoffset);
                    }
                    a = interp_attrib_linear(bld, attrib, index, chan_pixoffx, chan_pixoffy);
-+                  /* juicebox: a Mac's value instead, for a marked triangle's inputs (not the position's z and 1/w; single-sampled
++                  /* juicebox: a Mac's value instead, for a marked triangle's inputs (and 1/w, not the position's z; single-sampled
 +                   * only: the flag's set then) */
-+                  if (bld->apple_flag && attrib > 0)
++                  if (bld->apple_flag && (attrib > 0 || chan == 3))
 +                     a = LLVMBuildSelect(builder, bld->apple_flag,
 +                                         apple_interp(bld, attrib, chan, pixoffx, pixoffy), a, "");
                 }
  
                 if (interp == LP_INTERP_PERSPECTIVE) {
+@@ -469,7 +563,7 @@
+                   else {
+                      w = bld->attribs[0][3];
+                   }
+-                  LLVMValueRef oow = lp_build_rcp(coeff_bld, w);
++                  LLVMValueRef oow = bld->apple_flag && lp_apple_math(coeff_bld) ? lp_build_apple_rcp(coeff_bld, w) : lp_build_rcp(coeff_bld, w);
+                   a = lp_build_mul(coeff_bld, a, oow);
+                }
+ 
 --- a/src/gallium/drivers/llvmpipe/lp_bld_interp.h
 +++ b/src/gallium/drivers/llvmpipe/lp_bld_interp.h
-@@ -102,6 +102,10 @@ struct lp_build_interp_soa_context
+@@ -102,6 +102,10 @@
     LLVMValueRef dadx_ptr;
     LLVMValueRef dady_ptr;
  
@@ -1951,7 +2347,7 @@
  
  #include "frontend/sw_winsys.h"
  
-@@ -174,7 +176,9 @@ llvmpipe_init_compute_caps(struct pipe_screen *screen)
+@@ -174,7 +176,9 @@
  
     caps->max_threads_per_block = 1024;
  
@@ -1962,7 +2358,7 @@
     caps->grid_dimension = 3;
     caps->max_global_size = 1ull << 31;
     caps->max_mem_alloc_size = 1ull << 31;
-@@ -902,6 +906,16 @@ lp_disk_cache_create(struct llvmpipe_screen *screen)
+@@ -902,6 +906,16 @@
        return;
  
     _mesa_blake3_update(&ctx, &gallivm_perf, sizeof(gallivm_perf));
@@ -1989,7 +2385,7 @@
  #include "lp_screen.h"
  #include "lp_state.h"
  #include "lp_jit.h"
-@@ -876,8 +877,10 @@ void
+@@ -876,8 +877,10 @@
  lp_setup_set_linear_mode(struct lp_setup_context *setup,
                           bool mode)
  {
@@ -2001,9 +2397,41 @@
  }
  
  
+@@ -912,9 +915,9 @@
+    const float y0 = viewports[0].translate[1] - half_height;
+ 
+    setup->vpwh.x0 = (int)(x0 + 0.499f);
+-   setup->vpwh.x1 = (int)(viewports[0].scale[0] * 2.0f + x0 - 0.501f);
++   setup->vpwh.x1 = (int)floorf(viewports[0].scale[0] * 2.0f + x0 - 0.501f);
+    setup->vpwh.y0 = (int)(y0 + 0.499f);
+-   setup->vpwh.y1 = (int)(half_height * 2.0f + y0 - 0.501f);
++   setup->vpwh.y1 = (int)floorf(half_height * 2.0f + y0 - 0.501f);
+    setup->dirty |= LP_SETUP_NEW_SCISSOR;
+ 
+    /*
+@@ -1223,7 +1226,8 @@
+                                          &setup->draw_regions[i]);
+          }
+       }
+-      if (setup->permit_linear_rasterizer) {
++      if (setup->permit_linear_rasterizer ||
++          (lp_apple_interp_enabled() && setup->viewport_index_slot < 0)) {
+          /* NOTE: this only takes first vp into account. */
+          bool need_vp_scissoring =
+             !!memcmp(&setup->vpwh, &setup->framebuffer,
+@@ -1289,6 +1293,9 @@
+        * to know about vertex shader point size attribute.
+        */
+       setup->psize_slot = lp->psize_slot;
++      /* juicebox: whether to cut to the viewport depends on it */
++      if ((setup->viewport_index_slot < 0) != (lp->viewport_index_slot < 0))
++         setup->dirty |= LP_SETUP_NEW_SCISSOR;
+       setup->viewport_index_slot = lp->viewport_index_slot;
+       setup->layer_slot = lp->layer_slot;
+       setup->face_slot = lp->face_slot;
 --- a/src/gallium/drivers/llvmpipe/lp_setup_context.h
 +++ b/src/gallium/drivers/llvmpipe/lp_setup_context.h
-@@ -113,6 +113,7 @@ struct lp_setup_context
+@@ -113,6 +113,7 @@
     unsigned bottom_edge_rule:1;
     unsigned sample_locations_enabled:1;
     float pixel_offset;
@@ -2021,7 +2449,7 @@
  
  
  #define NUM_CHANNELS 4
-@@ -61,7 +62,8 @@ subpixel_snap(float a)
+@@ -61,7 +62,8 @@
  struct lp_rast_rectangle *
  lp_setup_alloc_rectangle(struct lp_scene *scene, unsigned nr_inputs)
  {
@@ -2033,7 +2461,7 @@
     rect = lp_scene_alloc_aligned(scene, bytes, 16);
 --- a/src/gallium/drivers/llvmpipe/lp_setup_tri.c
 +++ b/src/gallium/drivers/llvmpipe/lp_setup_tri.c
-@@ -47,6 +47,7 @@ altivec.h inclusion in -std=c++98..11 causes bool to be redefined
+@@ -47,6 +47,7 @@
  #include "util/u_math.h"
  #include "util/u_memory.h"
  #include "util/u_rect.h"
@@ -2041,7 +2469,7 @@
  #include "util/u_sse.h"
  #include "lp_perf.h"
  #include "lp_setup_context.h"
-@@ -94,8 +95,8 @@ lp_setup_alloc_triangle(struct lp_scene *scene,
+@@ -94,8 +95,8 @@
                          unsigned nr_inputs,
                          unsigned nr_planes)
  {
@@ -2052,7 +2480,7 @@
     unsigned plane_sz = nr_planes * sizeof(struct lp_rast_plane);
  
     STATIC_ASSERT(sizeof(struct lp_rast_plane) % 8 == 0);
-@@ -459,6 +460,8 @@ do_triangle_ccw(struct lp_setup_context *setup,
+@@ -459,6 +460,8 @@
                                        GET_DADX(&tri->inputs),
                                        GET_DADY(&tri->inputs),
                                        &setup->setup.variant->key);
@@ -2061,7 +2489,7 @@
  
     tri->inputs.frontfacing = frontfacing;
     tri->inputs.disable = false;
-@@ -1149,10 +1152,12 @@ triangle_cw(struct lp_setup_context *setup,
+@@ -1149,10 +1152,12 @@
     }
  
     int8_t area_sign = calc_fixed_position(setup, &position, v0, v1, v2);
@@ -2074,7 +2502,7 @@
           retry_triangle_ccw(setup, &position, v0, v2, v1,
                              !setup->ccw_is_frontface);
        } else {
-@@ -1178,6 +1183,7 @@ triangle_ccw(struct lp_setup_context *setup,
+@@ -1178,6 +1183,7 @@
     }
  
     int8_t area_sign = calc_fixed_position(setup, &position, v0, v1, v2);
@@ -2082,7 +2510,7 @@
  
     if (area_sign > 0)
        retry_triangle_ccw(setup, &position, v0, v1, v2, setup->ccw_is_frontface);
-@@ -1201,6 +1207,7 @@ triangle_both(struct lp_setup_context *setup,
+@@ -1201,6 +1207,7 @@
     }
  
     int8_t area_sign = calc_fixed_position(setup, &position, v0, v1, v2);
@@ -2090,7 +2518,7 @@
  
     if (0) {
        assert(!util_is_inf_or_nan(v0[0][0]));
-@@ -1217,6 +1224,7 @@ triangle_both(struct lp_setup_context *setup,
+@@ -1217,6 +1224,7 @@
     } else if (area_sign < 0) {
        if (setup->flatshade_first) {
           rotate_fixed_position_12(&position);
@@ -2098,9 +2526,29 @@
           retry_triangle_ccw(setup, &position, v0, v2, v1,
                              !setup->ccw_is_frontface);
        } else {
+--- a/src/gallium/drivers/llvmpipe/lp_state_derived.c
++++ b/src/gallium/drivers/llvmpipe/lp_state_derived.c
+@@ -34,6 +34,7 @@
+ #include "lp_context.h"
+ #include "lp_screen.h"
+ #include "lp_setup.h"
++#include "lp_apple_interp.h"
+ #include "lp_state.h"
+ 
+ #include "tgsi/tgsi_from_mesa.h"
+@@ -274,7 +275,8 @@
+       draw_set_driver_clipping(lp->draw,
+                                false, // bypass_clip_xy
+                                false, //bypass_clip_z
+-                               permit_linear, // guard_band_xy,
++                               /* (juicebox: lp_setup.c cuts to the viewport then) */
++                               permit_linear || (single_vp && lp_apple_interp_enabled()), // guard_band_xy,
+                                single_vp); // bypass_clip_points)
+    }
+ }
 --- a/src/gallium/drivers/llvmpipe/lp_state_fs.c
 +++ b/src/gallium/drivers/llvmpipe/lp_state_fs.c
-@@ -149,6 +149,74 @@ is_arithmetic_format(const struct util_format_description *format_desc)
+@@ -149,6 +149,81 @@
   * to floats for blending, and furthermore has "natural" packed AoS ->
   * unpacked SoA conversion.
   */
@@ -2111,6 +2559,13 @@
 + * written as the code nearest it.
 + */
 +static _Thread_local bool lp_unorm8_float_blend = false;
++
++/*
++ * juicebox: set while an 8-bit unorm R, RG or RGBA attachment is written without blending: each value is first made the
++ * one of the code nearest it, halves up, as a Mac writes it (measured: what generateMipmaps makes, 86,016 values).
++ * llvmpipe's own conversion rounds the product in float32 and takes halves to either side.
++ */
++static _Thread_local bool lp_unorm8_exact_store = false;
 +
 +/*
 + * juicebox: the same for a blended 8-bit unorm R or RG attachment (R8Unorm, RG8Unorm), which can't take the packed
@@ -2175,7 +2630,7 @@
  static inline bool
  format_expands_to_float_soa(const struct util_format_description *format_desc)
  {
-@@ -156,9 +224,90 @@ format_expands_to_float_soa(const struct util_format_description *format_desc)
+@@ -156,9 +231,90 @@
         format_desc->colorspace == UTIL_FORMAT_COLORSPACE_SRGB) {
        return true;
     }
@@ -2266,7 +2721,7 @@
  
  /**
   * Retrieves the type representing the memory layout for a format
-@@ -1838,6 +1987,12 @@ lp_blend_type_from_format_desc(const struct util_format_description *format_desc
+@@ -1838,6 +1994,12 @@
           type->width = format_desc->channel[i].size;
     }
  
@@ -2279,7 +2734,7 @@
     if (type->floating) {
        type->width = 32;
     } else {
-@@ -2089,6 +2244,8 @@ convert_to_blend_type(struct gallivm_state *gallivm,
+@@ -2089,6 +2251,8 @@
           }
           if (src_fmt->format == PIPE_FORMAT_R11G11B10_FLOAT) {
              lp_build_r11g11b10_to_float(gallivm, tmps, tmpsoa);
@@ -2288,7 +2743,7 @@
           } else {
              lp_build_unpack_rgba_soa(gallivm, src_fmt, dst_type, tmps, tmpsoa);
           }
-@@ -2103,6 +2260,7 @@ convert_to_blend_type(struct gallivm_state *gallivm,
+@@ -2103,6 +2267,7 @@
     /* Is the format arithmetic */
     is_arith = blend_type.length * blend_type.width != mem_type.width * mem_type.length;
     is_arith &= !(mem_type.width == 16 && mem_type.floating);
@@ -2296,7 +2751,7 @@
  
     /* Pad if necessary */
     if (!is_arith && src_type.length < dst_type.length) {
-@@ -2120,6 +2278,19 @@ convert_to_blend_type(struct gallivm_state *gallivm,
+@@ -2120,6 +2285,19 @@
        is_arith = false;
     }
  
@@ -2316,7 +2771,7 @@
     if (!is_arith) {
        return;
     }
-@@ -2226,6 +2397,8 @@ convert_from_blend_type(struct gallivm_state *gallivm,
+@@ -2226,6 +2404,8 @@
  
           if (src_fmt->format == PIPE_FORMAT_R11G11B10_FLOAT) {
              tmpdst = lp_build_float_to_r11g11b10(gallivm, tmpsoa);
@@ -2325,7 +2780,7 @@
           } else {
              tmpdst = lp_build_float_to_srgb_packed(gallivm, src_fmt,
                                                     src_type, tmpsoa);
-@@ -2291,6 +2464,18 @@ convert_from_blend_type(struct gallivm_state *gallivm,
+@@ -2291,6 +2471,18 @@
        is_arith = false;
     }
  
@@ -2344,7 +2799,7 @@
     /* Remove any padding */
     if (!is_arith && (src_type.length % mem_type.length)) {
        src_type.length -= (src_type.length % mem_type.length);
-@@ -2477,7 +2662,7 @@ convert_alpha(struct gallivm_state *gallivm,
+@@ -2477,7 +2669,7 @@
   * Also generates the read & write from colour buffer
   */
  static void
@@ -2353,7 +2808,16 @@
                            unsigned rt,
                            struct lp_fragment_shader_variant *variant,
                            enum pipe_format out_format,
-@@ -2741,7 +2926,7 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+@@ -2645,6 +2837,8 @@
+          if (i < num_fs) {
+             fs_src[i][j] = LLVMBuildLoad2(builder, fs_vec_type,
+                                           fs_out_color[rt][swizzle[j]][i], "");
++            if (lp_unorm8_exact_store)
++               fs_src[i][j] = lp_build_unorm8_exact(gallivm, fs_type, lp_build_unorm8_code_exact(gallivm, fs_type, fs_src[i][j]));
+          } else {
+             fs_src[i][j] = undef_src_val;
+          }
+@@ -2741,7 +2935,7 @@
      * Note: for 16bit sizes really need matching pack conversion code
      */
     bool twiddle_after_convert = false;
@@ -2362,7 +2826,7 @@
        twiddle_after_convert = true;
     }
  
-@@ -2842,7 +3027,8 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+@@ -2842,7 +3036,8 @@
     lp_build_conv(gallivm, fs_type, blend_type, &blend_color, 1,
                   &blend_color, 1);
  
@@ -2372,7 +2836,7 @@
        /*
         * since blending is done with floats, there was no conversion.
         * However, the rules according to fixed point renderbuffers still
-@@ -3092,6 +3278,16 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+@@ -3092,6 +3287,16 @@
      * used for SRGB here and I think OpenGL expects this to work as expected
      * (that is incoming values converted to srgb then logic op applied).
      */
@@ -2389,7 +2853,7 @@
     for (unsigned i = 0; i < src_count; ++i) {
        dst[i] = lp_build_blend_aos(gallivm,
                                    &variant->key.blend,
-@@ -3110,8 +3306,14 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+@@ -3110,8 +3315,14 @@
                                    pad_inline ? 4 : dst_channels);
     }
  
@@ -2404,7 +2868,7 @@
  
     /* Split the blend rows back to memory rows */
     if (dst_count > src_count) {
-@@ -3157,6 +3359,60 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+@@ -3157,6 +3368,64 @@
  }
  
  
@@ -2450,12 +2914,16 @@
 +   lp_unorm8_small_float_blend = variant->key.blend.rt[rt].blend_enable &&
 +      !variant->key.blend.logicop_enable &&
 +      is_plain_unorm8_r_rg(util_format_description(out_format));
++   lp_unorm8_exact_store = !variant->key.blend.rt[rt].blend_enable &&
++      !variant->key.blend.logicop_enable && fs_type.floating && fs_type.width == 32 &&
++      (is_plain_unorm8_rgba(util_format_description(out_format)) || is_plain_unorm8_r_rg(util_format_description(out_format)));
 +   lp_unorm8_half_output = (lp_unorm8_float_blend || lp_unorm8_small_float_blend) &&
 +      color_output_is_half(variant->shader->base.ir.nir, rt);
 +   lp_blend_output_is_half = color_output_is_half(variant->shader->base.ir.nir, rt);
 +   generate_unswizzled_blend_impl(gallivm, rt, variant, out_format, num_fs, fs_type, fs_mask, fs_out_color,
 +                                  context_type, context_ptr, color_type, color_ptr, stride, partial_mask, do_branch);
 +   lp_unorm8_float_blend = false;
++   lp_unorm8_exact_store = false;
 +   lp_unorm8_small_float_blend = false;
 +   lp_unorm8_half_output = false;
 +   lp_blend_output_is_half = false;
@@ -2467,7 +2935,7 @@
   * Note that the function which we generate operates on a block of 16
 --- a/src/gallium/drivers/llvmpipe/meson.build
 +++ b/src/gallium/drivers/llvmpipe/meson.build
-@@ -62,6 +62,8 @@ files_llvmpipe = files(
+@@ -62,6 +62,8 @@
    'lp_setup_point.c',
    'lp_setup_rect.c',
    'lp_setup_tri.c',
