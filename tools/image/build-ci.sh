@@ -160,7 +160,8 @@ gatekeeper() {
 	say "Gatekeeper's service"
 	[ -f "$R/$job" ] || install -m 644 "${1:?the job of a Mac with this macOS: /$job}" "$R/$job"
 	/opt/swift/usr/bin/swift run -c release --package-path /root/juicebox/runtime --scratch-path /root/runtime-build applejuice trust-list "$R" | tail -1
-	rm -rf /root/runtime-build
+	# (what swift run leaves: its build, a file in the checkout, its own settings)
+	rm -rf /root/runtime-build /root/juicebox/runtime/Package.resolved /root/.swiftpm
 }
 
 # The logged-in user's wallpaper: the default's own still picture, not the default, a video, which here was decoded and
