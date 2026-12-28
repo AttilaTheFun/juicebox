@@ -88,6 +88,7 @@ jobs:
           juicebox-ci run --timeout 60 -- /bin/bash -c 'for d in $(grep -oE "_cache=/var/cache/[^ ]+" ~/.bazelrc | cut -d= -f2); do echo "$d"; [ -w "$d" ] || exit 1; done'
           juicebox-ci run --timeout 60 -- tools/calls/ps-cpu.sh
           tools/calls/pid-limit.sh
+          tools/calls/orphan-numbers.sh
           tools/calls/locked-login.sh
           juicebox-ci run --timeout 240 -- tools/calls/container-path.sh
           juicebox-ci run --timeout 240 -- /bin/bash -c 'xcrun swiftc -O -o /tmp/window-shadows tools/appkit/window-shadows.swift && /tmp/window-shadows'
