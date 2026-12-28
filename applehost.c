@@ -734,6 +734,8 @@ struct mach_msg_vector
 // libsystem would do the same, but by a second call that only receives, which nobody here takes for the answer of the
 // first. A buffer of the GPU's made while a signal came had no address (its assertion ended the program), and a
 // submission's results were copied back before it was done. The program's handlers run in between, as in any call.
+// (A call with a timeout gets its whole time again after a signal, where libsystem's second call does the same: signals
+// that keep coming can hold it past its time.)
 static long mach_msg_whole(long* args)
 {
 	for (;;)
@@ -2653,8 +2655,13 @@ static void note_started(long pid)
 	// (a child that has ended already is a zombie until launchd waits for it, so its start can be read still)
 	unsigned long long start = 0;
 	long parent;
-	if (pid > 0 && pid < PROCESS_IDS)
-		__atomic_store_n(&launchd_started[pid], process_start(pid, &start, &parent) && (uint32_t) start ? (uint32_t) start : START_UNKNOWN, __ATOMIC_RELAXED);
+	if (pid <= 0 || pid >= PROCESS_IDS)
+		return;
+	bool known = process_start(pid, &start, &parent) && (uint32_t) start;
+	__atomic_store_n(&launchd_started[pid], known ? (uint32_t) start : START_UNKNOWN, __ATOMIC_RELAXED);
+	// (a note without a start holds for whoever has the ID later, so an orphan could stay: not seen yet, said if it is)
+	if (!known)
+		LOG("applehost: process %ld, started by launchd, has no start that can be read: an orphan with its ID will stay\n", pid);
 }
 static void reap_orphans(void)
 {
