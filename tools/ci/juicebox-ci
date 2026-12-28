@@ -15,7 +15,8 @@
 #                                after that every call of every process fails, -111, and nothing finishes), and with
 #                                --timeout, with status 124 once the command has run that long; it and its processes
 #                                are killed then, unless JUICEBOX_CI_KEEP is set (to look at what hung).
-#   juicebox-ci down             end the boot.
+#   juicebox-ci down             end the boot. It fails if a process of the boot is still there after it: a job that fetches
+#                                keys afterwards asks this first, as macOS sees the container's whole disk.
 #   juicebox-ci status           up or down, and the boot's age.
 #   juicebox-ci unlocked         succeeds only if there is a desktop session and its screen isn't locked. Ask before
 #                                picturing the screen: behind a lock, `screencapture` of all of it pictures the lock
@@ -236,13 +237,29 @@ down() {
 	# (the boot's processes outlive boot.sh's own end: its server, then every Apple process)
 	for p in $(ps -eo pid,args | awk '/juicebox\/boo[t]\.sh/ {print $1}'); do kill -9 "$p" 2>/dev/null; done
 	P=$(pgrep -x darlingserver | tr '\n' ' '); [ -n "$P" ] && kill -9 $P 2>/dev/null
-	for i in 1 2 3 4 5; do P=$(pgrep -x mldr | tr '\n' ' '); [ -n "$P" ] || break; kill -9 $P 2>/dev/null; sleep 1; done
+	# (by the program they run: a process can change its name, and a zombie runs none)
+	for ((i = 0; i < 20; i++)); do
+		P=$(boot_processes); [ -n "$P" ] || break
+		kill -9 $P 2>/dev/null; sleep 0.5
+	done
 	# (and the boot's GPU host, which boot.sh started and only a next boot would stop: a CI job's runner found it still
 	# running after `down`, an orphan to clean up)
 	[ -f /tmp/macos-mtlvk.pid ] && kill "$(cat /tmp/macos-mtlvk.pid)" 2>/dev/null
 	rm -f /tmp/macos-mtlvk.pid
 	rm -f "$PIDFILE" "$Q/ready"
+	readlink /proc/1/exe > /dev/null || { echo "juicebox-ci: can't see what other processes run, so not whether the boot ended (as root it can)" >&2; return 1; }
+	P=$(boot_processes)
+	if [ -n "$P" ]; then
+		echo "juicebox-ci: still running after 10 s of SIGKILL:" >&2
+		ps -o pid=,stat=,comm= -p "$(echo $P | tr ' ' ',')" | head -n 20 >&2
+		return 1
+	fi
 	echo "juicebox-ci: down"
+}
+
+# The processes of macOS and Darling's server that still run a program, any thread of theirs: their IDs.
+boot_processes() {
+	ls -l /proc/[0-9]*/task/[0-9]*/exe 2>/dev/null | sed -nE 's#.* /proc/([0-9]+)/task/[0-9]+/exe -> .*/(mldr|darlingserver)( \(deleted\))?$#\1#p' | sort -un
 }
 
 status() {
