@@ -170,8 +170,8 @@ static uint32_t surface_connection;
 // translated, with neither; fseventsd takes the volume with MNT_ROOTFS for the one its event log is on and, finding
 // none, never finishes starting ("No global disk logger state?!"): every FSEvents stream then waits and fails.
 #define ROOT_MOUNT_FLAGS (0x4000u /* MNT_ROOTFS */ | 0x1000u /* MNT_LOCAL */)
-static bool on_data_volume(const char* path);
-static bool descriptor_on_data_volume(long fd);
+static bool on_system_volume(const char* path);
+static bool descriptor_on_system_volume(long fd);
 static bool audit_read(const char* name, uint8_t* info);
 static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_t room);
 static bool switch_file(const char* name);
@@ -3346,11 +3346,11 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			if (strcmp(fs + 88, "/") == 0)
 				*(uint32_t*) (fs + 64) |= ROOT_MOUNT_FLAGS;
 		}
-		// (a file of a Mac's Data volume isn't on the root's: no MNT_ROOTFS. The Security framework takes a bundle on
-		// the root's volume, which is sealed, for whole without a look at its files: codesign passed every app with
-		// files changed, added or gone. Its other fields are the root's still.)
+		// (Only what a Mac has on its system volume is said to be on it, MNT_ROOTFS. The Security framework takes a bundle
+		// there, on a sealed volume, for whole without a look at its files: codesign passed every app with files changed,
+		// added or gone. The other fields are the root's still.)
 		if (nr != 347 && ret == 0 && entries && (*(uint32_t*) (entries + 64) & 0x4000)
-			&& (nr == 345 ? on_data_volume((const char*) args[0]) : descriptor_on_data_volume(args[0])))
+			&& !(nr == 345 ? on_system_volume((const char*) args[0]) : descriptor_on_system_volume(args[0])))
 			*(uint32_t*) (entries + 64) &= ~0x4000u;
 		break;
 	}
@@ -5551,43 +5551,60 @@ static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_
 	return found;
 }
 
-// Whether a file is one of a Mac's Data volume, by its path: under one of the firmlinks (/usr/share/firmlinks) or the
-// links into /private. A relative path, or one with "..", is asked of the kernel.
-static bool on_data_volume(const char* path)
+// Whether a path is under one of these folders, or is it.
+static bool is_under(const char* path, const char* const* folders, unsigned count)
 {
-	static const char* const data[] = {
-		"/private", "/tmp", "/var", "/etc", "/Users", "/Applications", "/Library", "/Volumes", "/opt", "/cores", "/pkg", "/AppleInternal",
-		"/usr/local", "/usr/libexec/cups", "/usr/share/snmp", "/System/Volumes/Data", "/System/Library/Caches", "/System/Library/Assets",
-		"/System/Library/AssetsV2", "/System/Library/PreinstalledAssets", "/System/Library/PreinstalledAssetsV2", "/System/Library/Speech",
-		"/System/Library/CoreServices/CoreTypes.bundle/Contents/Library",
-	};
-	if (!path)
-		return false;
-	if (path[0] != '/' || strstr(path, "/.."))
+	for (unsigned i = 0; i < count; i++)
 	{
-		long opening[8] = { (long) path, 0x8000 /* O_EVTONLY */ };
-		long fd = bsd(5 /* open */, opening);
-		if (fd < 0)
-			return false;
-		bool found = descriptor_on_data_volume(fd);
-		long closing[8] = { fd };
-		bsd(6 /* close */, closing);
-		return found;
-	}
-	for (unsigned i = 0; i < sizeof(data) / sizeof(data[0]); i++)
-	{
-		size_t length = strlen(data[i]);
-		if (strncmp(path, data[i], length) == 0 && (path[length] == 0 || path[length] == '/'))
+		size_t length = strlen(folders[i]);
+		if (strncmp(path, folders[i], length) == 0 && (path[length] == 0 || path[length] == '/'))
 			return true;
 	}
 	return false;
 }
 
-static bool descriptor_on_data_volume(long fd)
+// Whether a file is on a Mac's system volume, by its whole path, links followed. Only what a Mac has there is named, and
+// every other path isn't on it (a folder of our own at the root, a mount, one nobody thought of): the wrong answer that
+// way has a bundle's files checked, the other way has them passed unread. Not on it: the Data volume's folders in /System
+// and /usr (/usr/share/firmlinks), and /System/Volumes, where the other volumes are.
+static bool path_on_system_volume(const char* path)
+{
+	static const char* const system[] = { "/System", "/usr", "/bin", "/sbin" };
+	static const char* const others[] = {
+		"/usr/local", "/usr/libexec/cups", "/usr/share/snmp", "/System/Volumes", "/System/Library/Caches", "/System/Library/Assets",
+		"/System/Library/AssetsV2", "/System/Library/PreinstalledAssets", "/System/Library/PreinstalledAssetsV2", "/System/Library/Speech",
+		"/System/Library/CoreServices/CoreTypes.bundle/Contents/Library",
+	};
+	return strcmp(path, "/") == 0 // (fseventsd looks for the volume with MNT_ROOTFS)
+		|| (is_under(path, system, sizeof(system) / sizeof(system[0])) && !is_under(path, others, sizeof(others) / sizeof(others[0])));
+}
+
+// (a descriptor's path is the kernel's: whole, links followed)
+static bool descriptor_on_system_volume(long fd)
 {
 	char path[1024] = "";
 	long asked[8] = { fd, 50 /* F_GETPATH */, (long) path };
-	return bsd(92 /* fcntl */, asked) == 0 && path[0] == '/' && !strstr(path, "/..") && on_data_volume(path);
+	return bsd(92 /* fcntl */, asked) == 0 && !strstr(path, "/..") && path_on_system_volume(path);
+}
+
+static bool on_system_volume(const char* path)
+{
+	if (!path)
+		return false;
+	if (strcmp(path, "/") == 0)
+		return true;
+	bool plain = path[0] == '/' && path[1] != '/' && !strstr(path, "/..");
+	if (plain && !path_on_system_volume(path))
+		return false;
+	// (named there, or not by a plain path: where it really is, since a link there may lead out)
+	long opening[8] = { (long) path, 0x8000 /* O_EVTONLY */ };
+	long fd = bsd(5 /* open */, opening);
+	if (fd < 0)
+		return plain; // (one of root's own there; what can't be opened can't be checked either)
+	bool found = descriptor_on_system_volume(fd);
+	long closing[8] = { fd };
+	bsd(6 /* close */, closing);
+	return found;
 }
 
 // Whether a code directory's hash is that of one of the system's own programs. The root's list has them

@@ -555,6 +555,10 @@ check() {
 	[ -x "${CHROME:-/opt/chrome/chrome}" ] && "${CHROME:-/opt/chrome/chrome}" --version
 	say "Bazel's C compiler is clang, with nothing set by the repository or the job"
 	bazel_clang
+	say "Gatekeeper's service, and the list of the system's own programs (applehost says yes to every program without it)"
+	local root=${CI_ROOT:-/root/macos2/root}
+	[ -f "$root/System/Library/LaunchDaemons/com.apple.security.syspolicy.plist" ]
+	[ "$(stat -c %s "$root/private/var/db/applehost-trusted")" -ge 200000 ] # (20 bytes each: 14,377 in 27.0.1)
 	say "plutil, with the PATH that rules_apple's actions have"
 	echo '{"a": 1}' > /tmp/plutil-check.json
 	[ "$(env -i PATH=/bin:/usr/bin plutil -convert binary1 -o - /tmp/plutil-check.json | head -c 6)" = bplist ]
