@@ -104,7 +104,19 @@ func cells(_ path: String) -> [(mean: Double, darkest: Int)]? {
         return (Double(sum) / 3 / 4500, darkest / 3)
     }
 }
-DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+/// The picture is taken once the window has the size its cells give it (a Mac: after 0.3 s; juicebox's first program with a
+/// window after a boot: 3 to 5 s, and at a fixed 4 s its picture caught the change) and kept it for 3 s; after 30 s, as it is.
+let began = Date()
+var laidOut: Date?
+Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { timer in
+    let now = Date()
+    if laidOut == nil, window.contentView!.frame.height != 290 { laidOut = now }
+    guard laidOut.map({ now.timeIntervalSince($0) >= 3 }) ?? (now.timeIntervalSince(began) >= 30) else { return }
+    timer.invalidate()
+    print(laidOut.map { String(format: "laid out after %.1f s", $0.timeIntervalSince(began)) } ?? "not laid out after 30 s")
+    take()
+}
+@MainActor func take() {
     let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
     p.arguments = ["-x", "-o", "-l\(window.windowNumber)", picture]; try? p.run(); p.waitUntilExit()
     guard p.terminationStatus == 0, let seen = cells(picture) else { print("window-shadows: no picture: WRONG"); exit(1) }
