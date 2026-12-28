@@ -175,6 +175,7 @@ static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_
 static bool switch_file(const char* name);
 static bool writable(uint64_t address, uint64_t length);
 static bool code_directory_hash(const char* path, uint8_t hash[32]);
+static bool is_the_systems(const uint8_t* hash, uint64_t length);
 static uint32_t big32(const uint8_t* p);
 static void program_uuid(int pid, uint8_t* uuid);
 static uint32_t program_platform(int pid);
@@ -3991,9 +3992,10 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		else if (args[0] && strcmp((const char*) args[0], "AMFI") == 0 && args[1] == 0x5f && args[2])
 		{
 			// amfi_interface_cdhash_in_trustcache: is a program (the hash of its code directory) one of the
-			// system's own? What is asked: the hash, its length, then where the answer goes. Yes: everything in
-			// this root is Apple's system. (containermanagerd otherwise calls its callers' signatures invalid.)
-			*(uint64_t*) ((char*) args[2] + 0x10) = 1;
+			// system's own? What is asked: the hash, its length, then where the answer goes.
+			// (containermanagerd otherwise calls its callers' signatures invalid.)
+			const uint64_t* asked = (const uint64_t*) args[2];
+			*(uint64_t*) ((char*) args[2] + 0x10) = is_the_systems((const uint8_t*) asked[0], asked[1]);
 			ret = 0;
 		}
 		else
@@ -5536,6 +5538,35 @@ static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_
 			}
 			break;
 		}
+	}
+	close(fd);
+	return found;
+}
+
+// Whether a code directory's hash is that of one of the system's own programs. The root's list has them
+// (/private/var/db/applehost-trusted: 20 bytes each, sorted; tools/image makes it from the root's files), for the
+// trust cache a Mac's kernel is given at boot. Without a list every program is: a root made before there was one.
+// (Said of every program, it made any signature Apple's: Gatekeeper accepted an app signed by nobody as "Apple System",
+// and codesign passed one with a file added.)
+static bool is_the_systems(const uint8_t* hash, uint64_t length)
+{
+	int fd = open("/private/var/db/applehost-trusted", O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return true;
+	bool found = false;
+	long low = 0, high = lseek(fd, 0, SEEK_END) / 20;
+	while (hash && length >= 20 && !found && low < high)
+	{
+		uint8_t entry[20];
+		long middle = low + (high - low) / 2;
+		if (pread(fd, entry, sizeof(entry), middle * 20) != sizeof(entry))
+			break;
+		int order = memcmp(hash, entry, sizeof(entry));
+		found = order == 0;
+		if (order < 0)
+			high = middle;
+		else
+			low = middle + 1;
 	}
 	close(fd);
 	return found;
