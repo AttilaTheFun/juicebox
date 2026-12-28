@@ -104,17 +104,27 @@ func cells(_ path: String) -> [(mean: Double, darkest: Int)]? {
         return (Double(sum) / 3 / 4500, darkest / 3)
     }
 }
-/// The picture is taken once the window has the size its cells give it (a Mac: after 0.3 s; juicebox's first program with a
-/// window after a boot: 3 to 5 s, and at a fixed 4 s its picture caught the change) and kept it for 3 s; after 30 s, as it is.
+/// The window server's idea of the window: its size, once it is on the screen.
+@MainActor func shown() -> CGSize? {
+    guard let listed = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(window.windowNumber)) as? [[String: Any]],
+          let it = listed.first, it[kCGWindowIsOnscreen as String] as? Bool == true,
+          let bounds = it[kCGWindowBounds as String] as? NSDictionary else { return nil }
+    return CGRect(dictionaryRepresentation: bounds)?.size
+}
+/// The picture is taken once the window has the size its cells give it, the window server shows it at that size, and both
+/// have stayed so for 3 s; after 40 s, as it is. (A Mac: after 0.3 s. juicebox's first program with a window after a boot:
+/// 3 to 7 s, and the window server has it 2 points too high, or not on the screen yet, for a second or two of them.)
 let began = Date()
-var laidOut: Date?
+var settled: Date?
 Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { timer in
-    let now = Date()
-    if laidOut == nil, window.contentView!.frame.height != 290 { laidOut = now }
-    guard laidOut.map({ now.timeIntervalSince($0) >= 3 }) ?? (now.timeIntervalSince(began) >= 30) else { return }
-    timer.invalidate()
-    print(laidOut.map { String(format: "laid out after %.1f s", $0.timeIntervalSince(began)) } ?? "not laid out after 30 s")
-    take()
+    MainActor.assumeIsolated {
+        let now = Date()
+        if window.contentView!.frame.height == 290 || shown() != window.frame.size { settled = nil } else if settled == nil { settled = now }
+        guard settled.map({ now.timeIntervalSince($0) >= 3 }) ?? (now.timeIntervalSince(began) >= 40) else { return }
+        timer.invalidate()
+        print(settled.map { String(format: "settled after %.1f s", $0.timeIntervalSince(began)) } ?? "not settled after 40 s")
+        take()
+    }
 }
 @MainActor func take() {
     let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")

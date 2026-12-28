@@ -106,4 +106,15 @@ while n < 4000 { let many = [1, 7, 130, 400][(n / 5) % 4]; var v = UInt8(0); for
     fc = queue.makeCommandBuffer()!; fb = fc.makeBlitCommandEncoder()!; fb.copy(from: ft, sourceSlice: 0, sourceLevel: 1, sourceOrigin: MTLOriginMake(0, 0, 0), sourceSize: MTLSizeMake(8, 8, 1), to: out, destinationOffset: 0, destinationBytesPerRow: 32, destinationBytesPerImage: 256); fb.endEncoding(); fc.commit(); fc.waitUntilCompleted()
     if out.contents().load(as: UInt8.self) != v { lost += 1 } }
 is_("filled \(n) times after the GPU drew into it: lost", [lost], [0])
+// more changes than the list holds (1,365 entries), with no command buffer among them: four levels each of 600 drawn textures
+let many = (0..<600).map { _ in device.makeTexture(descriptor: fd)! }
+for t in many { t.replace(region: MTLRegionMake2D(0, 0, 16, 16), mipmapLevel: 0, withBytes: [UInt8](repeating: 50, count: 1024), bytesPerRow: 64) }
+fc = queue.makeCommandBuffer()!; fb = fc.makeBlitCommandEncoder()!; for t in many { fb.generateMipmaps(for: t) }; fb.endEncoding(); fc.commit(); fc.waitUntilCompleted()
+func filled(_ k: Int, _ l: Int) -> UInt8 { UInt8(60 + (k * 4 + l) % 190) }
+for (k, t) in many.enumerated() { for l in 1...4 { let w = 16 >> l; t.replace(region: MTLRegionMake2D(0, 0, w, w), mipmapLevel: l, withBytes: [UInt8](repeating: filled(k, l), count: w * w * 4), bytesPerRow: w * 4) } }
+let all = device.makeBuffer(length: 2400 * 256, options: .storageModeShared)!
+fc = queue.makeCommandBuffer()!; fb = fc.makeBlitCommandEncoder()!
+for (k, t) in many.enumerated() { for l in 1...4 { let w = 16 >> l; fb.copy(from: t, sourceSlice: 0, sourceLevel: l, sourceOrigin: MTLOriginMake(0, 0, 0), sourceSize: MTLSizeMake(w, w, 1), to: all, destinationOffset: (k * 4 + l - 1) * 256, destinationBytesPerRow: w * 4, destinationBytesPerImage: w * w * 4) } }
+fb.endEncoding(); fc.commit(); fc.waitUntilCompleted()
+is_("2,400 levels filled before one command buffer: lost", [(0..<2400).filter { all.contents().load(fromByteOffset: $0 * 256, as: UInt8.self) != filled($0 / 4, $0 % 4 + 1) }.count], [0])
 exit(Int32(wrong))
