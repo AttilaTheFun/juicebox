@@ -124,7 +124,8 @@ What juicebox needs:
 - Apple's own Security framework, `syspolicyd`, `amfid` and the trust settings, running as on a Mac. In
   Darling today they run, but the kernel side of code signing (AMFI, CS flags, the code directory checks at
   exec) is Darling's, not Apple's.
-- `stapler` reads the ticket stapled to the app, which works offline. Notarization lookups go to Apple's
+- `stapler validate` needs Apple's server: without a network it fails here (exit 68). Offline, `spctl`
+  tells whether the ticket is stapled: with nothing cached it refuses the app without. Other lookups go to Apple's
   servers, through the job's egress.
 
 Proof of parity:
@@ -138,6 +139,11 @@ Proof of parity:
   - one with the wrong entitlements.
 - juicebox must give the same verdict and the same exit status for every artifact.
 - The corpus runs on every juicebox image change.
+
+Where it stands (2026-12-28, burndown.md's S72): ten apps get a Mac's verdicts and exit codes from `codesign`, `spctl`
+and `stapler`: notarized, changed program, changed `Info.plist`, a file added, no signature, ad hoc, no ticket,
+quarantined, and Apple's own. `tools/calls/gatekeeper.sh` repeats the part that needs no notarized app. Not tried: a
+changed nested framework, an expired or revoked certificate, wrong entitlements. AMFI's checks at launch stay with a Mac (D1).
 - The release jobs move only after the corpus has passed and one real release has shadowed cleanly.
 
 ### B. Release builds made with Xcode itself
