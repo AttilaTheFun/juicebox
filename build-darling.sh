@@ -15,6 +15,17 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 JOBS=${JOBS:-$(nproc)}
 log() { printf '\n==> %s\n' "$*"; }
 die() { printf 'build-darling.sh: %s\n' "$*" >&2; exit 1; }
+# A connection that stands still ends after a minute under 1,000 bytes a second (git has no such limit by itself), and the
+# download is tried again, three times in all.
+export GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=${STALLED_AFTER:-60}
+download() {   # download <what it is> <command> [arguments]
+	local what=$1 try; shift
+	for try in 1 2 3; do
+		"$@" && return 0
+		[ "$try" = 3 ] || { printf 'build-darling.sh: %s: the download failed, try %s of 3; again in 10 s\n' "$what" "$try" >&2; sleep 10; }
+	done
+	die "$what: the download failed three times"
+}
 [ "$(uname -m)" = aarch64 ] || die "arm64 Linux only (juicebox runs Apple's arm64 userland natively)"
 [ "$(id -u)" = 0 ] || die "run as root (Darling's prefix and its namespaces)"
 
@@ -35,14 +46,14 @@ fi
 
 log "Darling at ${DARLING_PIN:0:12}"
 if [ ! -d "$D/.git" ]; then
-	git clone -q https://github.com/AttilaTheFun/darling.git "$D"
+	download "Darling's repository" git clone -q https://github.com/AttilaTheFun/darling.git "$D"
 fi
 if [ "$(git -C "$D" rev-parse HEAD)" != "$DARLING_PIN" ]; then
-	git -C "$D" fetch -q origin juicebox-pins
+	download "Darling's pinned commit" git -C "$D" fetch -q origin juicebox-pins
 	git -C "$D" checkout -q "$DARLING_PIN"
 fi
 git -C "$D" submodule sync -q --recursive
-git -C "$D" submodule update -q --init --recursive --jobs 16
+download "Darling's submodules" git -C "$D" submodule update -q --init --recursive --jobs 16
 # (ICU's data and other large files are Git LFS objects: without git-lfs the checkout holds their pointers)
 git lfs install > /dev/null
 git -C "$D" submodule foreach -q --recursive 'git lfs pull > /dev/null 2>&1 || true'
@@ -60,5 +71,21 @@ NO_SWIFT_PATH=$(printf '%s\n' "$PATH" | tr ':' '\n' | while read -r p; do [ -x "
 M2V=$(sed -n 's/.*AttilaTheFun\/metal2vulkan", rev = "\([0-9a-f]*\)".*/\1/p' "$HERE/mtlvk/Cargo.toml" | head -1)
 log "mtlvk, with metal2vulkan at ${M2V:0:12}"
 command -v cargo > /dev/null || [ -x "$HOME/.cargo/bin/cargo" ] || die "no cargo: install Rust (rustup) first"
-(cd "$HERE/mtlvk" && PATH="$HOME/.cargo/bin:$PATH" cargo build --release --locked -q)
+export PATH="$HOME/.cargo/bin:$PATH"
+# (cargo takes the whole history of a git dependency: 376 MB for metal2vulkan, where the pinned commit alone is 47. A CI run
+# had spent 18 minutes on it, at 125 kB/s, when it was cancelled. cargo has no stable setting for this, so it fetches with
+# a git that adds --depth=1; it then finds the same commit as ever, which --locked checks)
+GIT_FOR_CARGO=$(mktemp -d) && export GIT_REAL=$(command -v git)
+cat > "$GIT_FOR_CARGO/git" <<'SHALLOW'
+#!/bin/bash
+args=(); for a; do args+=("$a"); [ "$a" != fetch ] || args+=(--depth=1); done
+exec "$GIT_REAL" "${args[@]}"
+SHALLOW
+chmod 755 "$GIT_FOR_CARGO/git"
+download "metal2vulkan and mtlvk's crates" env PATH="$GIT_FOR_CARGO:$PATH" CARGO_NET_GIT_FETCH_WITH_CLI=true \
+	cargo fetch --locked -q --manifest-path "$HERE/mtlvk/Cargo.toml" --target aarch64-unknown-linux-gnu
+rm -rf "$GIT_FOR_CARGO"
+# (from here on nothing is downloaded: --offline)
+echo "metal2vulkan: commit ${M2V:0:12}, $(du -sm "${CARGO_HOME:-$HOME/.cargo}"/git/db/metal2vulkan-* | awk '{ n += $1 } END { print n }') MB in cargo's store"
+(cd "$HERE/mtlvk" && cargo build --release --locked --offline -q)
 echo "build-darling.sh: done (Darling ${DARLING_PIN:0:12}, metal2vulkan ${M2V:0:12})"
