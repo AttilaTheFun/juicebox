@@ -5,6 +5,7 @@
 // or a listing takes over 10 ms (a Mac: under 0.01 ms).
 //
 //   clang -O1 -o process-group process-group.c && ./process-group
+#include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,6 +36,11 @@ static void ended(pid_t pid) {
 	int queue = kqueue(); struct kevent change, event;
 	EV_SET(&change, pid, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, 0); kevent(queue, &change, 1, &event, 1, NULL); close(queue);
 }
+// waits until launchd has waited for an orphan, and says how long that took: -1 after 30 s
+static int reaped(pid_t pid) {
+	for (int ms = 0; ms < 30000; ms += 10) { if (kill(pid, 0) && errno == ESRCH) return ms; usleep(10000); }
+	return -1;
+}
 int main(void) {
 	int up[2], numbers[2]; pid_t leader, both[2], p[3];
 	pipe(up); pipe(numbers);
@@ -54,7 +60,11 @@ int main(void) {
 	n = list(KERN_PROC_SESSION, leader, p, 3); say(n == 3 || n == -1, "the session (a Mac: -1, not offered)", n, 3);
 	kill(leader, SIGKILL); ended(leader);
 	n = list(KERN_PROC_PGRP, leader, p, 2); say(n == 2, "the leader has ended, not waited for", n, 2);
-	kill(p[1], SIGKILL); kill(p[2], SIGKILL); usleep(300000);
+	// (the other two are launchd's children now, and stay listed until it has waited for them: a moment on a busy machine)
+	kill(p[1], SIGKILL); kill(p[2], SIGKILL);
+	int first = reaped(p[1]), second = reaped(p[2]);
+	printf("%s launchd waited for the leader's children after %d and %d ms\n", first < 0 || second < 0 ? "WRONG" : "ok   ", first, second);
+	wrong += first < 0 || second < 0;
 	n = list(KERN_PROC_PGRP, leader, p, 1); say(n == 1, "only the ended leader is left", n, 1);
 	waitpid(leader, NULL, 0);
 	n = list(KERN_PROC_PGRP, leader, p, 0); say(n == 0, "the leader waited for: nobody", n, 0);
