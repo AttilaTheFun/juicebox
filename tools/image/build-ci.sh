@@ -13,12 +13,14 @@
 # `container_lease {image: <nimbus-base digest>, disk_gb: <the labels' largest>, cpus: 8, memory_gb: 16,
 # virtualization: true, rosetta: true}`. Run as root, stage by stage or all:
 #   build-ci.sh nodarwin        nimbus-base's darwin layer (agent-sim's Darling) out: juicebox's goes in its place
-#   build-ci.sh packages        Rosetta's amd64 libraries, isomer's packages, gh, buildah, Pillow, Rust (for mtlvk), Mesa's build
+#   build-ci.sh packages        Rosetta's amd64 libraries, isomer's packages, gh, buildah, Pillow, Rust (for mtlvk)
+#   build-ci.sh build_packages  what only juicebox's own builds need (Darling's and Mesa's headers and tools), in
+#                               /opt/build-packages: tools/ci/with-build-packages shows them to a command
 #   build-ci.sh juicebox [ref]  this repository at <ref> (default main) in /root/juicebox, built and installed
 #                               (install.sh: Darling at DARLING_PIN, mtlvk, applehost); juicebox-ci on PATH
 #                               (it runs `bazelrc` too: clang for Bazel in every repository, and plutil in /usr/bin)
 #   build-ci.sh mesa            juicebox's lavapipe (Mesa with mesa/lavapipe-like-metal.patch) at /opt/juicebox-mesa,
-#                               which boot.sh gives mtlvk (after packages and juicebox)
+#                               which boot.sh gives mtlvk (after build_packages and juicebox)
 #   build-ci.sh apple           Apple's root and the prefix, received as one tar stream on port 9000 from a juicebox
 #                               lease: there, `tar -C /root -cpf - --numeric-owner --xattrs --xattrs-include='*' --acls
 #                               macos2 .macos-prefix > /dev/tcp/<this lease's address>/9000`
@@ -70,12 +72,19 @@
 #      once more, and a search for credentials. Then the save.
 set -euo pipefail
 HERE=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)
+# (this script is also run as a copy, from outside its checkout)
+VIEW=$HERE/tools/ci/with-build-packages; [ -x "$VIEW" ] || VIEW=/root/juicebox/tools/ci/with-build-packages
 say() { printf '\n==> %s\n' "$*"; }
 
 # Debian packages added to what the image has, never in place of it: an image on a shared base must keep the base's own
 # versions, or a build finds other libraries here than in the images beside it (plain installs moved libc6 and git in
 # ci:1's build). apt says first what it would do; if that replaces or removes an installed package, nothing is done.
 add_packages() {
+	moves_nothing "$@" || return 1
+	DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-upgrade --no-install-recommends "$@"
+}
+
+moves_nothing() {
 	local plan moved
 	plan=$(apt-get -s install --no-upgrade --no-install-recommends "$@") || { printf '%s\n' "$plan" | tail -n 20 >&2; return 1; }
 	# ("Inst git [1:2.53.0-1] (1:2.53.0-2 Ubuntu:…)": the version it has in brackets, where it has one)
@@ -86,7 +95,6 @@ add_packages() {
 		printf 'The package lists are newer than the base: install from the snapshot of the archive the base was made from.\n' >&2
 		return 1
 	fi
-	DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-upgrade --no-install-recommends "$@"
 }
 
 nodarwin() {
@@ -124,24 +132,59 @@ packages() {
 	add_packages \
 		libc6:amd64 libstdc++6:amd64 zlib1g:amd64 \
 		pkg-config lld libsdl2-dev libsdl2-ttf-dev libgl-dev libegl-dev libgles-dev libglvnd-dev libgtk-3-dev libwebkit2gtk-4.1-dev \
-		xvfb zip openssl gzip gh python3-pil buildah patchelf
-	# juicebox's release job builds Mesa (lavapipe, with juicebox's patch) for the runtime bundle, and its egress has no
-	# apt mirror (Juicebox, 2026-12-18): Mesa's build dependencies here, and its source in /opt/src (checked by its hash),
-	# so the job installs and downloads nothing. patchelf and zstd were already here; listed so they stay. About 600 MB.
-	say "Mesa's build (juicebox's release job)"
-	add_packages \
-		meson python3-mako python3-yaml python3-ply glslang-tools libdrm-dev libelf-dev byacc flex bison \
-		llvm-22-dev libclang-cpp22-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-dri3-dev libxcb-present-dev \
-		libxcb-randr0-dev libxcb-shm0-dev libxcb-xfixes0-dev libxshmfence-dev libxrandr-dev libxext-dev libxxf86vm-dev \
-		libwayland-dev wayland-protocols libwayland-egl-backend-dev zlib1g-dev libzstd-dev libexpat1-dev pkg-config \
-		patchelf zstd
+		xvfb zip openssl gzip gh python3-pil buildah patchelf zstd
+	say "Rust (mtlvk is built with it)"
+	command -v cargo > /dev/null || [ -x "$HOME/.cargo/bin/cargo" ] || \
+		curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal
+}
+
+build_packages() {
+	# What only juicebox's own builds need (Darling's and Mesa's headers and tools), beside /usr rather than in it: a
+	# header or library in the CI image that an agent's container lacks makes the same build differ between the two.
+	# tools/ci/with-build-packages runs a command that sees them. juicebox's jobs have no apt mirror in their egress
+	# (2026-12-18), so everything they need is here.
+	local B=/opt/build-packages
+	local packages=(
+		# Darling (build-darling.sh's list)
+		ca-certificates git git-lfs curl xz-utils file python3 iproute2 cmake ninja-build automake autoconf bison flex
+		pkg-config clang lld llvm-dev libc++-dev libfuse-dev libudev-dev libcairo2-dev libgl1-mesa-dev libglu1-mesa-dev
+		libtiff5-dev libfreetype6-dev libelf-dev libxml2-dev libegl1-mesa-dev libfontconfig1-dev libbsd-dev libxrandr-dev
+		libxcursor-dev libgif-dev libavutil-dev libpulse-dev libavformat-dev libavcodec-dev libswresample-dev libdbus-1-dev
+		libxkbfile-dev libssl-dev libstdc++-12-dev libcap2-bin libvulkan-dev libxkbcommon-dev libcap-dev libbz2-dev
+		zlib1g-dev libxi-dev libxext-dev libxfixes-dev libxrender-dev libxtst-dev python3-pil cpio unzip zstd
+		# Mesa (lavapipe)
+		meson python3-mako python3-yaml python3-ply glslang-tools libdrm-dev byacc llvm-22-dev libclang-cpp22-dev
+		libx11-dev libx11-xcb-dev libxcb1-dev libxcb-dri3-dev libxcb-present-dev libxcb-randr0-dev libxcb-shm0-dev
+		libxcb-xfixes0-dev libxshmfence-dev libxxf86vm-dev libwayland-dev wayland-protocols libwayland-egl-backend-dev
+		libzstd-dev libexpat1-dev patchelf
+	)
+	say "What juicebox's own programs load when they run (in /usr: named among the exceptions)"
+	apt-get update -q
+	add_packages libllvm22 mesa-vulkan-drivers
+	say "Packages for juicebox's own builds, in $B"
+	moves_nothing "${packages[@]}"
+	# (fetched first: the image's /etc/resolv.conf can be a mount of its own, which the view below doesn't have)
+	DEBIAN_FRONTEND=noninteractive apt-get install -y -q -d --no-upgrade --no-install-recommends "${packages[@]}"
+	rm -rf "$B" && mkdir -p "$B"/{usr,etc,dpkg,work/{usr,etc,dpkg},local}
+	# apt and dpkg with what they write going into $B, over folders they see as the image has them
+	unshare --mount --propagation private bash -euc '
+		B=$1; shift
+		over() { mount -t overlay overlay -o "lowerdir=$2,upperdir=$B/$1,workdir=$B/work/$1" "$2"; }
+		over usr /usr; over etc /etc; over dpkg /var/lib/dpkg
+		DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-download --no-upgrade --no-install-recommends "$@"
+	' _ "$B" "${packages[@]}"
+	comm -13 <(dpkg-query -W -f '${binary:Package} ${Version}\n' | sort) \
+		<(dpkg-query --admindir="$B/dpkg" -W -f '${binary:Package} ${Version}\n' | sort) > "$B/packages.txt"
+	# (of /etc only the choices between programs of one name, yacc's, are needed; dpkg's own state would go stale)
+	mkdir -p "$B/alternatives"; [ ! -d "$B/etc/alternatives" ] || cp -a "$B/etc/alternatives/." "$B/alternatives/"
+	rm -rf "$B/etc" "$B/dpkg" "$B/work"
+	echo "$(wc -l < "$B/packages.txt") packages, $(du -sh "$B" | cut -f1)"
+	"$VIEW" bash -c 'command -v cmake ninja meson byacc glslangValidator llvm-config-22'
+	say "Mesa's source"
 	install -d -m 755 /opt/src
 	curl -fsSL -o /opt/src/mesa-26.2.4.tar.xz.part https://archive.mesa3d.org/mesa-26.2.4.tar.xz
 	echo "bce5f7fbebb934373b86c999a064d52fb5065878dc57f287f95346648ec832e9  /opt/src/mesa-26.2.4.tar.xz.part" | sha256sum -c -
 	mv /opt/src/mesa-26.2.4.tar.xz.part /opt/src/mesa-26.2.4.tar.xz
-	say "Rust (mtlvk is built with it)"
-	command -v cargo > /dev/null || [ -x "$HOME/.cargo/bin/cargo" ] || \
-		curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal
 }
 
 bazelrc() {
@@ -162,7 +205,7 @@ juicebox() {
 	git -C /root/juicebox log --oneline -1
 	# (Ubuntu's own clang, not the one in Swift's toolchain, which nimbus-base puts first on PATH)
 	PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$HOME/.cargo/bin" CC=/usr/bin/clang CXX=/usr/bin/clang++ \
-		bash /root/juicebox/install.sh > /root/install.log 2>&1 || { tail -30 /root/install.log; exit 1; }
+		"$VIEW" bash /root/juicebox/install.sh > /root/install.log 2>&1 || { tail -30 /root/install.log; exit 1; }
 	! grep -q "AssertionError" /root/install.log || { echo "install.sh reported errors: /root/install.log"; exit 1; }
 	ln -sfn /root/juicebox/tools/ci/juicebox-ci /usr/local/bin/juicebox-ci
 	# (an image that has noble's glibc already: the install made mldr anew)
@@ -192,18 +235,19 @@ still_wallpaper() {
 mesa() {
 	# juicebox's lavapipe (mesa/README.md): Mesa 26.2.4 from /opt/src with mesa/lavapipe-like-metal.patch, at
 	# /opt/juicebox-mesa. Only mtlvk uses it (boot.sh points its Vulkan loader there); the system's Vulkan is left as it
-	# is for every other job. After `packages` (its build dependencies and source) and `juicebox` (the patch).
+	# is for every other job. After `build_packages` (its build dependencies and source) and `juicebox` (the patch).
 	say "juicebox's lavapipe at /opt/juicebox-mesa"
 	echo "bce5f7fbebb934373b86c999a064d52fb5065878dc57f287f95346648ec832e9  /opt/src/mesa-26.2.4.tar.xz" | sha256sum -c -
 	local w=/root/mesa-build
 	rm -rf "$w" && mkdir -p "$w" && tar -C "$w" -xf /opt/src/mesa-26.2.4.tar.xz
 	(cd "$w/mesa-26.2.4" && patch -p1 -s < /root/juicebox/mesa/lavapipe-like-metal.patch &&
 		printf "[binaries]\nllvm-config = '/usr/lib/llvm-22/bin/llvm-config'\n" > native.ini &&
-		meson setup build --native-file native.ini -Dprefix=/opt/juicebox-mesa -Dbuildtype=release -Dgallium-drivers= \
+		"$VIEW" meson setup build --native-file native.ini -Dprefix=/opt/juicebox-mesa -Dbuildtype=release -Dgallium-drivers= \
 			-Dvulkan-drivers=swrast -Dplatforms=x11,wayland -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false \
 			-Dgles1=disabled -Dgles2=disabled -Dllvm=enabled -Dshared-llvm=enabled -Dvideo-codecs= -Dvulkan-layers= -Dtools= \
 			-Dbuild-tests=false > /root/mesa-build.log 2>&1 &&
-		ninja -C build -j "${JOBS:-8}" >> /root/mesa-build.log 2>&1 && ninja -C build install >> /root/mesa-build.log 2>&1) ||
+		"$VIEW" ninja -C build -j "${JOBS:-8}" >> /root/mesa-build.log 2>&1 &&
+		"$VIEW" ninja -C build install >> /root/mesa-build.log 2>&1) ||
 		{ tail -30 /root/mesa-build.log; exit 1; }
 	rm -rf "$w" /root/mesa-build.log
 	ls /opt/juicebox-mesa/share/vulkan/icd.d/
@@ -543,8 +587,8 @@ check() {
 	say "gh, buildah, adb, Chrome"
 	gh --version | head -1; buildah --version; command -v adb android-start
 	say "Mesa's build (juicebox's release job): its tools, LLVM 22 and its source"
-	meson --version; llvm-config-22 --version; glslangValidator --version | head -1; command -v byacc flex bison patchelf zstd
-	python3 -c 'import mako, yaml, ply'
+	"$VIEW" bash -euc 'meson --version; llvm-config-22 --version; glslangValidator --version | head -1
+		command -v cmake ninja byacc flex bison patchelf zstd; python3 -c "import mako, yaml, ply"'
 	echo "bce5f7fbebb934373b86c999a064d52fb5065878dc57f287f95346648ec832e9  /opt/src/mesa-26.2.4.tar.xz" | sha256sum -c -
 	say "juicebox's lavapipe, which mtlvk's boots use"
 	ls /opt/juicebox-mesa/share/vulkan/icd.d/lvp_icd.*.json
@@ -610,6 +654,6 @@ check() {
 	say "check passed"
 }
 
-[ $# -gt 0 ] || { sed -n '2,32p' "$0"; exit 2; }
+[ $# -gt 0 ] || { sed -n '2,57p' "$0"; exit 2; }
 stage=$1; shift
 "$stage" "$@"

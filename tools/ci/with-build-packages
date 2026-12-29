@@ -1,0 +1,16 @@
+#!/bin/bash
+# with-build-packages <command> [argument...]: runs a command that sees the Debian packages only juicebox's own builds
+# need (tools/image/build-ci.sh's build_packages), which the CI image keeps in /opt/build-packages and not in /usr. They
+# are laid over /usr in the command's own mount namespace; /usr itself is read-only there, but /usr/local is the real
+# one. Where the image has no such folder (it has the packages in /usr, or build-darling.sh installs them), the command
+# just runs.
+B=/opt/build-packages
+[ -d "$B/usr" ] || exec "$@"
+exec unshare --mount --propagation private bash -euc '
+	B=$1; shift
+	mount --bind /usr/local "$B/local"
+	mount -t overlay overlay -o "ro,lowerdir=$B/usr:/usr" /usr
+	mount --move "$B/local" /usr/local
+	mount -t overlay overlay -o "ro,lowerdir=$B/alternatives:/etc/alternatives" /etc/alternatives
+	exec "$@"
+' _ "$B" "$@"
