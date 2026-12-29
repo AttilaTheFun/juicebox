@@ -190,7 +190,9 @@ build_packages() {
 bazelrc() {
 	# Bazel's settings for the whole image (Nimbus, 2026-12-23): its C compiler is gcc where CC isn't set, and nothing
 	# in the image's own environment can be set here (a save keeps the environment of the image it came from).
-	printf '%s\n' "# rules_swift refuses gcc, which Bazel picks when CC isn't set." 'common --repo_env=CC=clang' > /etc/bazel.bazelrc
+	# (added to the base's own file, never in its place: the base may keep a cache space of its own there)
+	grep -qx 'common --repo_env=CC=clang' /etc/bazel.bazelrc 2> /dev/null ||
+		printf '%s\n' "# rules_swift refuses gcc, which Bazel picks when CC isn't set." 'common --repo_env=CC=clang' >> /etc/bazel.bazelrc
 	# rules_apple compiles .plist resources with plutil from the action's PATH, which these repositories set to /bin and
 	# /usr/bin; Swift's toolchain has the only one (images' release build on ci:14: "plutil: command not found")
 	ln -sfn /opt/swift/usr/bin/plutil /usr/bin/plutil
