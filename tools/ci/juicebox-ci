@@ -124,11 +124,12 @@ up() {
 # (a zombie has ended too: where nothing reaps it, it stayed and a run waited for its whole limit)
 server_runs() { ps -o stat= -C darlingserver | grep -qv '^Z'; }
 
-# How darlingserver ends, for whoever finds it gone: into the queue's `server-ended`. It isn't a child of ours, but Linux
-# (6.15 and later) tells whoever holds a process's pidfd its exit status, reaped or not. With its memory, looked at every
-# second, and whether Linux killed anything for want of memory: that is SIGKILL too.
+# How darlingserver ends, for whoever finds it gone: into the queue's `server-ended.<boot's process ID>` (its own: an old
+# boot's watcher can write after `up` has emptied the queue for a new one). It isn't a child of ours, but its zombie's
+# stat has its exit status, and once that is reaped Linux (6.15 and later) gives it to whoever holds the process's pidfd.
+# With its memory, looked at every second, and whether Linux killed anything for want of memory: that is SIGKILL too.
 watch_server() {
-	setsid python3 - "$(pgrep -o -x darlingserver)" "$Q/server-ended" > /dev/null 2>&1 <<'PY' &
+	setsid python3 - "$(pgrep -o -x darlingserver)" "$Q/server-ended.$(cat "$PIDFILE")" > /dev/null 2>&1 <<'PY' &
 import fcntl, os, select, signal, struct, sys, time
 pid, said = int(sys.argv[1]), sys.argv[2]
 def oom_kills():
@@ -173,9 +174,9 @@ PY
 }
 
 server_ended() {
-	local i
-	for ((i = 0; i < 20; i++)); do [ -f "$Q/server-ended" ] && break; sleep 0.1; done
-	cat "$Q/server-ended" 2>/dev/null || echo "darlingserver ended"
+	local i said; said=$Q/server-ended.$(cat "$PIDFILE" 2>/dev/null)
+	for ((i = 0; i < 20; i++)); do [ -f "$said" ] && break; sleep 0.1; done
+	cat "$said" 2>/dev/null || echo "darlingserver ended"
 }
 
 # The job's files are the runner's, i.e. root's, and permission bits count for `tester`: in the boot's own mount
