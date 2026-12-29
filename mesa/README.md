@@ -22,10 +22,10 @@ as a Mac's GPU does (measured black-box, tools/gpu-precision/FINDINGS.md):
   - 8-bit sRGB in a Mac's 4,096 linear steps (k / 4095): a texel is read as the step nearest its linear value, a linear
     sample is rounded half up to a step, and a color is stored as the code nearest that of its step, blended or not.
     llvmpipe's polynomials are off by up to 0.35 of a code. An 8-bit unorm value stored without blending is the nearest
-    code, halves up. The rule between two mipmap levels of an sRGB texture is taken from the others, not measured;
+    code, halves up. Between two mipmap levels of an sRGB texture the rule is the same (levels-between.swift);
   - a 2D texture's level of detail: a footprint edge's length is, of its longer part M and shorter part m, the larger
     of M + 3/16 m and 49/64 M + 21/32 m, its logarithm is taken from a line between five points, and the level is
-    rounded to 1/256 (other kinds of texture keep llvmpipe's);
+    rounded to 1/256; a level that the shader names is cut to 1/64 (other kinds of texture keep llvmpipe's);
   - float32 reciprocal, reciprocal square root, division and square root as a Mac's: measured a function of the
     mantissa (and, for rsqrt, the exponent's parity), `a / b = a · rcp(b)`, `sqrt(x) = x · rsqrt(x)`
     (`lp_bld_apple_math.c`). Their values come from a table per function and binade, one float per mantissa, made when
