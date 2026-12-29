@@ -12,7 +12,8 @@
 #                                GITHUB_OUTPUT, GITHUB_ENV, GITHUB_PATH, GITHUB_STATE) are files the Mac can write, added
 #                                to the runner's when the command ends.
 #                                It fails at once (status 125) if darlingserver goes while the command runs (juicebox#175:
-#                                after that every call of every process fails, -111, and nothing finishes), and with
+#                                after that every call of every process fails, -111, and nothing finishes), as does one
+#                                started later, and says how darlingserver ended (exit status or signal, its memory). With
 #                                --timeout, with status 124 once the command has run that long; it and its processes
 #                                are killed then, unless JUICEBOX_CI_KEEP is set (to look at what hung).
 #   juicebox-ci down             end the boot. It fails if a process of the boot is still there after it: a job that fetches
@@ -84,7 +85,8 @@ EOF
 up() {
 	local wait=${1:-600}
 	if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null && [ -f "$Q/ready" ]; then
-		echo "juicebox-ci: up since $(cat "$Q/ready")"; return 0
+		if server_runs; then echo "juicebox-ci: up since $(cat "$Q/ready")"; return 0; fi
+		echo "juicebox-ci: $(server_ended); booting anew" >&2
 	fi
 	down > /dev/null 2>&1
 	mkdir -p "$Q" && chmod 1777 "$Q" && rm -f "$Q"/*
@@ -114,8 +116,66 @@ up() {
 		[ $((SECONDS - s)) -lt "$wait" ] || die "no answer from the boot's agent after ${wait} s"
 		sleep 1
 	done
+	watch_server
 	host_owners || echo "juicebox-ci: the host's files keep root for an owner: tester can't write them" >&2
 	echo "juicebox-ci: up after $((SECONDS - s)) s"
+}
+
+# (a zombie has ended too: where nothing reaps it, it stayed and a run waited for its whole limit)
+server_runs() { ps -o stat= -C darlingserver | grep -qv '^Z'; }
+
+# How darlingserver ends, for whoever finds it gone: into the queue's `server-ended`. It isn't a child of ours, but Linux
+# (6.15 and later) tells whoever holds a process's pidfd its exit status, reaped or not. With its memory, looked at every
+# second, and whether Linux killed anything for want of memory: that is SIGKILL too.
+watch_server() {
+	setsid python3 - "$(pgrep -o -x darlingserver)" "$Q/server-ended" > /dev/null 2>&1 <<'PY' &
+import fcntl, os, select, signal, struct, sys, time
+pid, said = int(sys.argv[1]), sys.argv[2]
+def oom_kills():
+	with open("/proc/vmstat") as f: return next((int(l.split()[1]) for l in f if l.startswith("oom_kill ")), 0)
+fd, began, before, most, last = os.pidfd_open(pid), time.monotonic(), oom_kills(), 0, 0
+poll = select.poll()
+poll.register(fd, select.POLLIN)
+while not poll.poll(1000):
+	try:
+		with open(f"/proc/{pid}/statm") as f: last = int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") or last
+	except OSError: pass
+	most = max(most, last)
+ran, how = int(time.monotonic() - began), "ended"
+try:
+	info = bytearray(64) # struct pidfd_info, asked with PIDFD_INFO_EXIT; its exit_code comes last
+	code = None
+	for _ in range(10):
+		# (until it's reaped the status is only in its zombie's stat, the last field)
+		try:
+			with open(f"/proc/{pid}/stat") as f: fields = f.read().rsplit(")", 1)[1].split()
+			if fields[0] in "ZX":
+				code = int(fields[-1])
+				break
+		except OSError: pass
+		struct.pack_into("Q", info, 0, 8)
+		try: fcntl.ioctl(fd, 3 << 30 | 64 << 16 | 0xFF << 8 | 11, info)
+		except OSError: pass
+		if struct.unpack_from("Q", info)[0] & 8:
+			code = struct.unpack_from("i", info, 60)[0]
+			break
+		time.sleep(0.05)
+	if code is None: raise OSError
+	status = os.waitstatus_to_exitcode(code)
+	how = f"ended by {signal.Signals(-status).name}" if status < 0 else f"exited with status {status}"
+except (OSError, ValueError): how = "ended (how isn't known)"
+killed = oom_kills() - before
+with open(said + ".tmp", "w") as f:
+	f.write(f"darlingserver {how} after {ran // 60} min {ran % 60} s, with {last / 1e9:.1f} GB of memory (at most {most / 1e9:.1f} GB)"
+		+ (f"; Linux killed {killed} process(es) for want of memory meanwhile" if killed else ""))
+os.rename(said + ".tmp", said)
+PY
+}
+
+server_ended() {
+	local i
+	for ((i = 0; i < 20; i++)); do [ -f "$Q/server-ended" ] && break; sleep 0.1; done
+	cat "$Q/server-ended" 2>/dev/null || echo "darlingserver ended"
 }
 
 # The job's files are the runner's, i.e. root's, and permission bits count for `tester`: in the boot's own mount
@@ -201,10 +261,9 @@ run() {
 	local began=$SECONDS
 	while [ ! -f "$Q/$id.rc" ]; do
 		kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null || { kill -9 $tailer; die "the boot ended under the command"; }
-		# (a zombie has ended too: where nothing reaps it, it stayed and this waited for the whole limit)
-		if ! ps -o stat= -C darlingserver | grep -qv '^Z'; then
+		if ! server_runs; then
 			sleep 1; kill -9 $tailer 2>/dev/null
-			echo "juicebox-ci: darlingserver ended under the command: every call fails from here (juicebox#175); failing now" >&2
+			echo "juicebox-ci: $(server_ended). Every call of the macOS side fails from here (juicebox#175); failing now" >&2
 			exit 125
 		fi
 		if [ -n "$limit" ] && [ $((SECONDS - began)) -ge "$limit" ]; then
@@ -263,7 +322,7 @@ boot_processes() {
 }
 
 status() {
-	if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null && [ -f "$Q/ready" ]; then
+	if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null && [ -f "$Q/ready" ] && server_runs; then
 		echo "up since $(cat "$Q/ready")"
 	else
 		echo down; return 1
