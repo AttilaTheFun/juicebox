@@ -97,6 +97,8 @@ jobs:
           check 60 tools/surfaces/surface-unmap.c -framework IOSurface -framework CoreFoundation
           check 120 tools/metal/buffers-freed.m -framework Foundation -framework Metal
           check 240 tools/metal/own-memory.m -framework Foundation -framework Metal
+          # (a texture's mipmap levels and slices, a sampler's levels: ci:30 and after)
+          juicebox-ci run --timeout 240 -- /bin/bash -c 'xcrun swiftc -O -o /tmp/texture-levels tools/metal/texture-levels.swift && /tmp/texture-levels'
       - name: Swift packages in macOS (build_tools, server_kit, swift_sql)
         env:
           DARLING_FDCHECK: log
