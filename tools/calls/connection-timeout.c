@@ -2,7 +2,8 @@
 // ends a connect nobody answers with ETIMEDOUT at that time, whether the program waits in connect() or not, and says nothing
 // about a connection that stands: one whose data nobody reads for longer than the limit lives on. juicebox refused the
 // option (ENOTSUP). Exits with 1 when an answer isn't a Mac's. All on the loopback address: a listener whose queue is full
-// answers no more connects. Takes about 10 seconds.
+// answers no more connects. (On Linux: a Mac resets those at once, so its middle checks, run there, say WRONG; against an
+// address nobody answers at, a Mac gave the same times.) Takes about 10 seconds.
 //
 //   clang -O1 -o connection-timeout connection-timeout.c && ./connection-timeout
 #include <arpa/inet.h>
