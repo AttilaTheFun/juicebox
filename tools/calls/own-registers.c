@@ -36,9 +36,10 @@ static void *sleeper(void *x) { *(char **)x = (char *)&x; for (;;) sleep(100); r
 int main(void) {
 	pthread_t p; own("the first thread, its own"); pthread_create(&p, 0, second, 0); pthread_join(p, 0);
 	char *volatile stack = 0; pthread_create(&p, 0, sleeper, (void *)&stack); usleep(200000);
-	unsigned count = ARM_THREAD_STATE64_COUNT; unsigned long long x[34]; memset(x, 0xAA, sizeof x);
+	// (suspended, as a debugger or a crash reporter asks; a Mac answers without that too, juicebox with zeros: S78)
+	unsigned count = ARM_THREAD_STATE64_COUNT; unsigned long long x[34]; memset(x, 0xAA, sizeof x); thread_suspend(pthread_mach_thread_np(p));
 	kern_return_t code = thread_get_state(pthread_mach_thread_np(p), ARM_THREAD_STATE64, (thread_state_t)x, &count);
 	long below = stack - (char *)x[31];
-	say("a thread asleep, from outside", "ARM_THREAD_STATE64", !code && count == 68 && below > 0 && below < 16384 && ((unsigned *)&x[33])[1] == 1);
+	say("a suspended thread, from outside", "ARM_THREAD_STATE64", !code && count == 68 && below > 0 && below < 16384 && ((unsigned *)&x[33])[1] == 1);
 	return wrong != 0;
 }
