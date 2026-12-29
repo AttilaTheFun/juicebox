@@ -72,6 +72,23 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)
 say() { printf '\n==> %s\n' "$*"; }
 
+# Debian packages added to what the image has, never in place of it: an image on a shared base must keep the base's own
+# versions, or a build finds other libraries here than in the images beside it (plain installs moved libc6 and git in
+# ci:1's build). apt says first what it would do; if that replaces or removes an installed package, nothing is done.
+add_packages() {
+	local plan moved
+	plan=$(apt-get -s install --no-upgrade --no-install-recommends "$@") || { printf '%s\n' "$plan" | tail -n 20 >&2; return 1; }
+	# ("Inst git [1:2.53.0-1] (1:2.53.0-2 Ubuntu:…)": the version it has in brackets, where it has one)
+	moved=$(printf '%s\n' "$plan" | awk '$1 == "Remv" { print "  " $2 " " $3 " would be removed" }
+		$1 == "Inst" && $3 ~ /^\[/ { print "  " $2 " " $3 " would become " substr($4, 2) }')
+	if [ -n "$moved" ]; then
+		printf 'build-ci.sh: this install would change what the image already has, so nothing was installed:\n%s\n' "$moved" >&2
+		printf 'The package lists are newer than the base: install from the snapshot of the archive the base was made from.\n' >&2
+		return 1
+	fi
+	DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-upgrade --no-install-recommends "$@"
+}
+
 nodarwin() {
 	# nimbus-base's darwin layer (agent-sim's Darling, its iOS simulator, the shims beside it) installs where juicebox's
 	# Darling goes: out, before juicebox is installed. juicebox brings Darling, the simulator (Xcode's own simctl) and
@@ -104,7 +121,7 @@ packages() {
 	# libraries, the Linux Storybook's build, the headful tests' X server, job_tools' small tools, gh, Pillow; Visor's
 	# agent image: buildah
 	say "Packages"
-	apt-get install -y -q --no-install-recommends \
+	add_packages \
 		libc6:amd64 libstdc++6:amd64 zlib1g:amd64 \
 		pkg-config lld libsdl2-dev libsdl2-ttf-dev libgl-dev libegl-dev libgles-dev libglvnd-dev libgtk-3-dev libwebkit2gtk-4.1-dev \
 		xvfb zip openssl gzip gh python3-pil buildah patchelf
@@ -112,7 +129,7 @@ packages() {
 	# apt mirror (Juicebox, 2026-12-18): Mesa's build dependencies here, and its source in /opt/src (checked by its hash),
 	# so the job installs and downloads nothing. patchelf and zstd were already here; listed so they stay. About 600 MB.
 	say "Mesa's build (juicebox's release job)"
-	apt-get install -y -q --no-install-recommends \
+	add_packages \
 		meson python3-mako python3-yaml python3-ply glslang-tools libdrm-dev libelf-dev byacc flex bison \
 		llvm-22-dev libclang-cpp22-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-dri3-dev libxcb-present-dev \
 		libxcb-randr0-dev libxcb-shm0-dev libxcb-xfixes0-dev libxshmfence-dev libxrandr-dev libxext-dev libxxf86vm-dev \
@@ -370,7 +387,7 @@ apksim() {
 	say "their docker/Dockerfile through their scripts/docker-build.sh, with buildah"
 	# (buildah makes its build containers through netavark even with --network host; nimbus-base's buildah has none)
 	command -v netavark > /dev/null || [ -x /usr/lib/podman/netavark ] || \
-		DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends netavark
+		add_packages netavark
 	# (a `docker` for docker-build.sh: `buildx version` answers, `buildx build` is buildah's bud without --load and
 	# --allow, which only docker has)
 	mkdir -p "$B/shim" && cat > "$B/shim/docker" <<'SHIM'
@@ -415,7 +432,7 @@ WRAP
 	local h264=libopenh264-7 vpx=libvpx9
 	apt-cache show libopenh264-7 > /dev/null 2>&1 || h264=libopenh264-8
 	apt-cache show libvpx9 > /dev/null 2>&1 || vpx=libvpx12
-	apt-get install -y -q --no-install-recommends libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri "$h264" "$vpx" libopus0
+	add_packages libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri "$h264" "$vpx" libopus0
 	printf 'apksim %s (github.com/aglose/apksim %s, Apache-2.0; LICENSE, NOTICE, THIRD-PARTY-NOTICES.md in /opt/apksim), built from source; FFmpeg 7.1.5 by SHA-256, LGPL-2.1+ (no --enable-gpl or --enable-nonfree; ENABLE_X264=0); Temurin 24.0.2 JRE; no VP9 stream (libvpx 12)\n' \
 		"$APKSIM_VERSION" "$APKSIM_COMMIT" > /etc/ci-image-apksim
 	cd / && rm -rf "$B" /root/.gradle /var/lib/containers/storage
