@@ -714,6 +714,84 @@ static bool mach_vm_map_request(uint32_t* message, uint32_t id, uint32_t remote,
 	return true;
 }
 
+// thread_get_state for the calling thread itself (message 3603; S77): darlingserver knows a thread's registers only once
+// the thread has been stopped, and answered with zeros. They are here, in the trap's frame, and a Mac gives just those:
+// the pc after mach_msg2_trap's svc, x16 its number. (Only by this trap with the send and the receive in one, as the
+// library's call makes it: a Mac ends a program that sends the message with the older one.) The other flavors, and
+// other threads, are darlingserver's to answer.
+#define FLAVOR_unified 1
+#define FLAVOR_thread64 6
+#define FLAVOR_neon64 17
+#define FPSIMD_MAGIC 0x46508001u
+// (own_port is 0 for a process's first thread, which has no thread of the kernel side's to know it from: then the kernel
+// side is asked, and the send right that comes with its answer given back)
+static bool own_registers(const long* a, const struct linux_mcontext* mc, bool trap, uint32_t own_port)
+{
+	uint32_t* message = (uint32_t*) a[0];
+	const uint64_t options = a[1];
+	const uint32_t id = (uint32_t) ((uint64_t) a[4] >> 32), send_size = (uint32_t) ((uint64_t) a[2] >> 32);
+	const uint32_t remote = (uint32_t) a[3], local = (uint32_t) ((uint64_t) a[3] >> 32), room = (uint32_t) a[6];
+	if (id != 3603 || !message || send_size != 40 || (options & 3) != 3
+			|| (options & 0x0000000100000000ull /* MACH64_MSG_VECTOR */) || ((uint32_t) a[2] & 0x1f) != 19 /* MACH_MSG_TYPE_COPY_SEND */)
+		return false;
+	if (!own_port && task_self_name)
+	{
+		long none[9] = { 0 };
+		own_port = (uint32_t) mach(27 /* thread_self */, none);
+		long release[9] = { task_self_name, own_port };
+		mach(18 /* mach_port_deallocate */, release);
+	}
+	if (!own_port || remote != own_port)
+		return false;
+	const uint32_t flavor = message[8], asked = message[9];
+	uint32_t state[132], count, *at = state;
+	if (flavor == FLAVOR_thread64 || flavor == FLAVOR_unified)
+	{
+		count = flavor == FLAVOR_unified ? 70 : 68;
+		if (flavor == FLAVOR_unified)
+		{
+			*at++ = FLAVOR_thread64;
+			*at++ = 68;
+		}
+		memcpy(at, mc->x, 31 * 8);
+		memcpy(at + 62, &mc->sp, 8);
+		memcpy(at + 64, &mc->pc, 8);
+		at[66] = (uint32_t) mc->pstate;
+		at[67] = 1; // __DARWIN_ARM_THREAD_STATE64_FLAGS_NO_PTRAUTH, an arm64 program's
+	}
+	else if (flavor == FLAVOR_neon64 && trap)
+	{
+		// (Linux's records after the general registers, on a 16-byte boundary: { magic, size }; the vector registers'
+		// is { fpsr, fpcr, v0 to v31 }, always there)
+		const uint32_t* record = (const uint32_t*) (((uint64_t) (mc + 1) + 15) & ~15ull);
+		while (record[0] && record[0] != FPSIMD_MAGIC && record[1])
+			record = (const uint32_t*) ((const char*) record + record[1]);
+		if (record[0] != FPSIMD_MAGIC)
+			return false;
+		count = 132;
+		memcpy(state, record + 4, 512);
+		state[128] = record[2];
+		state[129] = record[3];
+		state[130] = state[131] = 0;
+	}
+	else
+		return false;
+	if (asked < count || room < 40 + 4 * count + 8)
+		return false; // darlingserver's error
+	message[0] = 0x1200; // the reply, as it would arrive (mach_vm_map_request)
+	message[1] = 40 + 4 * count;
+	message[2] = 0;
+	message[3] = local;
+	message[4] = 0;
+	message[5] = 3703;
+	message[6] = 0;
+	message[7] = 1;
+	message[8] = 0;
+	message[9] = count;
+	memcpy(&message[10], state, 4 * count);
+	return true;
+}
+
 // mach_msg2_trap (macOS 13's mach_msg): the message's header travels in registers and the options are 64 bits wide.
 // Darling's emulation has the trap it replaced, mach_msg_overwrite_trap, which reads the header from the message.
 #define MACH_TRAP_vm_deallocate 12
@@ -4649,7 +4727,7 @@ __attribute__((used, noinline)) static void serve(struct linux_mcontext* mc, voi
 		else if (-nr == MACH_TRAP_vm_map && (args[4] & VM_FLAGS_ANYWHERE) && args[1])
 			mc->x[0] = low_map((uint64_t*) args[1], args[2], args[3], (int) args[5]);
 		else if (-nr == MACH_TRAP_mach_msg2)
-			mc->x[0] = mach_msg2(args);
+			mc->x[0] = own_registers(args, mc, uc != NULL, t->port) ? 0 : mach_msg2(args);
 		else if (-nr == MACH_TRAP_iokit_user_client)
 			mc->x[0] = user_client_trap(args);
 		else if (-nr == 89 && args[0])
