@@ -3338,14 +3338,25 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		// The mount table as a Mac has it: the root first, and without the host's own mounts, which the emulation
 		// lists where the container sees them (below /Volumes/SystemRoot: its disks, /proc, /sys, cgroups...).
 		// DiskArbitration and CarbonCore take every entry for a volume to describe.
-		enum { MOST = 48, ENTRY = 2168 };
-		char* all = mmap(NULL, MOST * ENTRY, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+		// (As many as there are, and some more for those that come meanwhile: the root comes after the host's own, and
+		// a container that covers parts of its /proc one by one has more than a hundred before it. With the root left
+		// out no path has a volume, and loginwindow stops before it logs in.)
+		enum { ENTRY = 2168 };
+		long count_args[9] = { 0, 0, args[2] };
+		long most = bsd(nr, count_args);
+		if (most < 0)
+		{
+			ret = most;
+			break;
+		}
+		most += 16;
+		char* all = mmap(NULL, most * ENTRY, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
 		if (all == MAP_FAILED)
 		{
 			ret = -12;
 			break;
 		}
-		long all_args[9] = { (long) all, MOST * ENTRY, args[2] };
+		long all_args[9] = { (long) all, most * ENTRY, args[2] };
 		long count = bsd(nr, all_args);
 		char* out = (char*) args[0];
 		long room = out ? args[1] / ENTRY : 0, kept = 0;
@@ -3365,8 +3376,9 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				if (system_root)
 					*(uint32_t*) (fs + 64) |= 0x00100000; // MNT_DONTBROWSE
 				// (Linux's /proc, which Darling mounts in the container: no volume of a Mac's. fseventsd took it for
-				// one, could not make its event log there and never finished starting.)
-				if (strcmp(fs + 88, "/proc") == 0)
+				// one, could not make its event log there and never finished starting. Nor what a container mounts over
+				// parts of it: with twelve such covers listed as volumes the login never reached the Dock.)
+				if (strcmp(fs + 88, "/proc") == 0 || strncmp(fs + 88, "/proc/", 6) == 0)
 					continue;
 				if (strcmp(fs + 1112, "/dev/overlay") == 0 || strcmp(fs + 1112, "overlay") == 0 || strcmp(fs + 72, "overlay") == 0)
 				{
@@ -3405,7 +3417,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				kept++;
 		}
 		ret = count < 0 ? count : kept;
-		munmap(all, MOST * ENTRY);
+		munmap(all, most * ENTRY);
 		break;
 	}
 	case 345: // statfs64
