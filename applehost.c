@@ -723,14 +723,25 @@ static bool mach_vm_map_request(uint32_t* message, uint32_t id, uint32_t remote,
 #define FLAVOR_thread64 6
 #define FLAVOR_neon64 17
 #define FPSIMD_MAGIC 0x46508001u
+// (own_port is 0 for a process's first thread, which has no thread of the kernel side's to know it from: then the kernel
+// side is asked, and the send right that comes with its answer given back)
 static bool own_registers(const long* a, const struct linux_mcontext* mc, bool trap, uint32_t own_port)
 {
 	uint32_t* message = (uint32_t*) a[0];
 	const uint64_t options = a[1];
 	const uint32_t id = (uint32_t) ((uint64_t) a[4] >> 32), send_size = (uint32_t) ((uint64_t) a[2] >> 32);
 	const uint32_t remote = (uint32_t) a[3], local = (uint32_t) ((uint64_t) a[3] >> 32), room = (uint32_t) a[6];
-	if (id != 3603 || !own_port || remote != own_port || !message || send_size != 40 || (options & 3) != 3
+	if (id != 3603 || !message || send_size != 40 || (options & 3) != 3
 			|| (options & 0x0000000100000000ull /* MACH64_MSG_VECTOR */) || ((uint32_t) a[2] & 0x1f) != 19 /* MACH_MSG_TYPE_COPY_SEND */)
+		return false;
+	if (!own_port && task_self_name)
+	{
+		long none[9] = { 0 };
+		own_port = (uint32_t) mach(27 /* thread_self */, none);
+		long release[9] = { task_self_name, own_port };
+		mach(18 /* mach_port_deallocate */, release);
+	}
+	if (!own_port || remote != own_port)
 		return false;
 	const uint32_t flavor = message[8], asked = message[9];
 	uint32_t state[132], count, *at = state;
