@@ -89,6 +89,8 @@ jobs:
           juicebox-ci run --timeout 60 -- tools/calls/ps-cpu.sh
           tools/calls/pid-limit.sh
           tools/calls/orphan-numbers.sh
+          # (it boots among many mounts of its own, and ends that boot)
+          tools/calls/many-mounts.sh
           # (it ends the server and leaves a new boot behind)
           tools/calls/server-ended.sh
           tools/calls/locked-login.sh
