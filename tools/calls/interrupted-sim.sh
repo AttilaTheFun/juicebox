@@ -9,4 +9,5 @@ P
 S="xcrun simctl spawn $U"
 $S launchctl bootout user/foreground/$N 2>/dev/null; $S launchctl bootstrap user/foreground $O/p.plist; echo "bootstrap $?"
 $S $O/i ${2:-12}; r=$?
+[ $r = 0 ] || { echo "its log's end:"; tail -80 /private/tmp/interrupted-sim.log | cut -c1-400; }
 $S launchctl bootout user/foreground/$N; exit $r
