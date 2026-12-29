@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <libproc.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -101,6 +102,57 @@ int main(void)
 	int size = proc_pidinfo(1, PROC_PIDT_SHORTBSDINFO, 0, &info, sizeof(info));
 	snprintf(line, sizeof(line), "proc_pidinfo: launchd's user %d, real %d", info.pbsi_uid, info.pbsi_ruid);
 	check(line, size == sizeof(info) && info.pbsi_uid == 0 && info.pbsi_ruid == 0);
+
+	// a process that has ended, until its parent collects it
+	int came[2];
+	char none;
+	pipe(came);
+	pid_t child = fork();
+	if (child == 0)
+		_exit(0);
+	close(came[1]);
+	read(came[0], &none, 1); // (the end of the pipe: the child is gone)
+	close(came[0]);
+	usleep(100000);
+	user = real = -1;
+	known = owner(child, &user, &real, &group, &real_group);
+	snprintf(line, sizeof(line), "a child that has ended is its user's: listed %d, user %d, real %d", known, user, real);
+	check(line, known && user == me && real == getuid());
+	check("  and among this user's processes, not root's", table_has(KERN_PROC_UID, me, child) && (me == 0 || (!table_has(KERN_PROC_UID, 0, child) && !list_has(PROC_UID_ONLY, 0, child))));
+	waitpid(child, NULL, 0);
+
+	// processes that start and end while the tables are read: 300 of them, by a child
+	pid_t starter = fork();
+	if (starter == 0)
+	{
+		char* arguments[] = { "/usr/bin/true", NULL };
+		for (int i = 0; i < 300; i++)
+		{
+			pid_t one;
+			if (posix_spawn(&one, arguments[0], NULL, NULL, arguments, NULL) != 0)
+				_exit(1);
+			waitpid(one, NULL, 0);
+		}
+		_exit(0);
+	}
+	int seen = 0, others = 0, lists = 0, status = 0;
+	while (waitpid(starter, &status, WNOHANG) == 0)
+	{
+		int count;
+		struct kinfo_proc* list = table(KERN_PROC_ALL, 0, &count);
+		for (int i = 0; i < count; i++)
+		{
+			if (list[i].kp_eproc.e_ppid != starter)
+				continue;
+			seen++;
+			if (list[i].kp_eproc.e_ucred.cr_uid != me || list[i].kp_eproc.e_pcred.p_ruid != getuid())
+				others++;
+		}
+		free(list);
+		lists++;
+	}
+	printf("      (%d lists had %d of them)\n", lists, seen);
+	check("processes that start and end while the tables are read are their user's", status == 0 && seen > 0 && others == 0);
 
 	if (me != 0)
 	{
