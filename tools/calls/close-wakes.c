@@ -1,5 +1,5 @@
 // A descriptor closed (or shut down) while another thread waits in accept, read or recv on it: the Mac's kernel wakes
-// the thread; Linux's lets it wait on. Exits 1 if a thread still waits a second after a close.
+// the thread; Linux's lets it wait on. Exits 1 if a thread still waits ten seconds after a close (it would for ever).
 //   xcrun clang -o close-wakes close-wakes.c && ./close-wakes
 #include <errno.h>
 #include <netinet/in.h>
@@ -71,7 +71,7 @@ int main(void)
 			usleep(200000);
 			errno = 0;
 			int ended = shut ? shutdown(fd, SHUT_RDWR) : close(fd), why = errno;
-			for (int i = 0; i < 20 && !done; i++)
+			for (int i = 0; i < (shut ? 20 : 200) && !done; i++) // (a Mac leaves accept waiting after a shutdown)
 				usleep(50000);
 			printf("%s, %s (%s): ", names[kind], shut ? "shutdown" : "close", ended ? strerror(why) : "ok");
 			if (done)

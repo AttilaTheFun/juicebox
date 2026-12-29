@@ -69,13 +69,15 @@ static void started(const char *what, int way, int with_ignored) {
 
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 
-// /bin/sh -c script, SIGTERM to the shell alone after a second: how long it ran (whole seconds) and how it ended
+// /bin/sh -c script, SIGTERM to the shell alone once the script says on descriptor 3 that its traps are set (and a moment
+// later, for the command after that to begin): whether it ran its 3 seconds, and how it ended
 static void shell(const char *script, const char *want) {
-	fflush(stdout); double start = now(); pid_t child = fork();
-	if (!child) { setpgid(0, 0); execl("/bin/sh", "sh", "-c", script, (char *) 0); _exit(3); }
-	sleep(1); kill(child, SIGTERM); int status = 0; waitpid(child, &status, 0);
+	int ready[2]; char c; fflush(stdout); pipe(ready); double start = now(); pid_t child = fork();
+	if (!child) { setpgid(0, 0); dup2(ready[1], 3); execl("/bin/sh", "sh", "-c", script, (char *) 0); _exit(3); }
+	close(ready[1]); read(ready[0], &c, 1); close(ready[0]);
+	usleep(300000); kill(child, SIGTERM); int status = 0; waitpid(child, &status, 0);
 	char got[80];
-	snprintf(got, sizeof got, "%.0f s, %s %d", now() - start, WIFSIGNALED(status) ? "signal" : "exit", WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));
+	snprintf(got, sizeof got, "%s, %s %d", now() - start >= 3 ? "3 s" : "at once", WIFSIGNALED(status) ? "signal" : "exit", WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));
 	check(script, got, want);
 }
 
@@ -84,10 +86,10 @@ int main(int argc, char **argv) {
 	if (argc > 1) { dispositions(got); write(1, got, 31); return 0; }
 	for (int s = 1; s < 32; s++) signal(s, SIG_DFL);
 	started("nothing ignored, exec", 0, 0);
-	shell("sleep 3; exit 7", "1 s, signal 15");
-	shell("trap '' TERM; sleep 3; exit 7", "3 s, exit 7");
-	shell("trap '' TERM; exec sleep 3", "3 s, exit 0");
-	shell("trap 'exit 5' TERM; sleep 3; exit 7", "3 s, exit 5"); // the shell alone gets it, and waits for its child
+	shell("echo >&3; sleep 3; exit 7", "at once, signal 15");
+	shell("trap '' TERM; echo >&3; sleep 3; exit 7", "3 s, exit 7");
+	shell("trap '' TERM; echo >&3; exec sleep 3", "3 s, exit 0");
+	shell("trap 'exit 5' TERM; echo >&3; sleep 3; exit 7", "3 s, exit 5"); // the shell alone gets it, and waits for its child
 	for (size_t i = 0; i < COUNT; i++) if (ignored[i] != SIGCHLD) signal(ignored[i], SIG_IGN);
 	signal(SIGCHLD, SIG_IGN); signal(SIGUSR2, handler);
 	started("fork and exec", 0, 1);
