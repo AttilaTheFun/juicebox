@@ -4,8 +4,9 @@
 //
 //   swiftc -O -o home-screen home-screen.swift && ./home-screen picture.png
 //
-// Six icons are looked at by their colors (the blank icon is gray lines on white, and the glass before it shows the wallpaper):
-// Calendar's, Wallet's, Siri's and Settings' have too few. Exit status 0 when all are there.
+// Every icon is looked at: once only the last two, Siri and Settings, were missing. What stands in for an icon is either gray lines
+// on white or a glass that the wallpaper shows through: neither has strong colors or black, and the glass is part gray where the
+// wallpaper is. Exit status 0 when all are there.
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -27,7 +28,7 @@ context.draw(picture, in: CGRect(x: 0, y: 0, width: width, height: height))
 let bytes = context.data!.assumingMemoryBound(to: UInt8.self)
 
 /// The share of the square's pixels, in percent, that `counts` says yes to: it gets the smallest and the largest of red, green and blue.
-func share(_ x: Int, _ y: Int, _ half: Int, where counts: (Int, Int) -> Bool) -> Double {
+func share(_ x: Int, _ y: Int, _ half: Int, where counts: (_ smallest: Int, _ largest: Int) -> Bool) -> Double {
     var number = 0
     for row in (y - half)...(y + half) {
         for column in (x - half)...(x + half) {
@@ -40,12 +41,16 @@ func share(_ x: Int, _ y: Int, _ half: Int, where counts: (Int, Int) -> Bool) ->
 
 var wrong = false
 func check(_ name: String, _ found: Double, atLeast wanted: Double) {
-    print(found >= wanted ? "ok   " : "WRONG", name, String(format: "%.1f%%, at least %.0f%%", found, wanted))
+    print(found >= wanted ? "ok   " : "WRONG", name, String(format: "%.1f%%, at least %.1f%%", found, wanted))
     if found < wanted { wrong = true }
 }
-for (name, x, y) in [("Photos", 177, 369), ("Maps", 283, 369), ("News", 389, 369), ("Health", 71, 484), ("Safari", 180, 921), ("Messages", 280, 921)] {
+for (name, x, y) in [("Photos", 177, 369), ("Maps", 283, 369), ("News", 389, 369), ("Health", 71, 484), ("Wallet", 177, 484), ("Safari", 180, 921), ("Messages", 280, 921)] {
     check("the icon of \(name) is in color:", share(x, y, 30) { $1 - $0 > 120 }, atLeast: 5)
 }
+for (name, x, y) in [("Calendar", 71, 369), ("Siri", 283, 484)] {
+    check("the icon of \(name) has black in it:", share(x, y, 30) { $1 < 60 }, atLeast: 5)
+}
+check("the icon of Settings is gray:", share(389, 484, 30) { $1 - $0 < 14 && (71..<215).contains($1) }, atLeast: 60)
 check("the Maps widget shows a map:", share(124, 197, 80) { $1 - $0 > 60 }, atLeast: 50)
 check("the Calendar widget is a white page,", share(336, 197, 80) { low, _ in low > 250 }, atLeast: 60)
 check("... with something written on it:", share(336, 197, 80) { $1 < 100 }, atLeast: 0.5)
