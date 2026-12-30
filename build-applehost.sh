@@ -19,6 +19,11 @@ SDKB=$D/build/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
 LD=$D/build/src/external/cctools-port/cctools/ld64/src/aarch64-apple-darwin20-ld
 CFLAGS=(-target arm64-apple-macos11 -nostdinc -isystem "$(clang -print-resource-dir)/include" -isystem "$SDKB/usr/include" -isystem "$SDK/usr/include"
 	-O1 -Wall -Wno-deprecated-declarations -fno-stack-protector)
+# (which commits it is from is said in the program itself; "-changed": with changes to its own sources beside the commit's)
+commit() { git -C "$1" rev-parse HEAD 2> /dev/null || echo unknown; }
+CHANGED=$(git -C "$HERE" diff --quiet HEAD -- applehost.c applehost-libc.c build-applehost.sh 2> /dev/null || echo -changed)
+FROM="juicebox $(commit "$HERE")$CHANGED, Darling $(commit "$D")"
+CFLAGS+=("-DAPPLEHOST_BUILT_FROM=\"$FROM\"")
 if [ -n "$APPLEHOST_DYNAMIC" ]; then
 	clang "${CFLAGS[@]}" --ld-path="$LD" -nostdlib -o "$OUT.new" "$HERE/applehost.c" \
 		-L/usr/local/libexec/darling/usr/lib -lSystem -Wl,-syslibroot,/usr/local/libexec/darling -Wl,-image_base,0x470000000000 \
@@ -46,3 +51,4 @@ else
 fi
 mv "$OUT.new" "$OUT"
 file "$OUT" | cut -c1-120
+grep -aoE "applehost built from juicebox [0-9a-z-]+, Darling [0-9a-z]+" "$OUT"
