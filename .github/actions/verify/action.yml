@@ -91,7 +91,8 @@ runs:
         check 240 tools/metal/own-memory.m -framework Foundation -framework Metal
         # (a texture's mipmap levels and slices, a sampler's levels: ci:30 and after)
         juicebox-ci run --timeout 240 -- /bin/bash -c 'xcrun swiftc -O -o /tmp/texture-levels tools/metal/texture-levels.swift && /tmp/texture-levels'
-    - name: Swift packages in macOS (build_tools, server_kit, swift_sql)
+    # (the box is another macOS beside this one, with a copy of the prefix: it mostly waits, and the packages take as long)
+    - name: Swift packages in macOS (build_tools, server_kit, swift_sql), and beside them macOS in a box
       env:
         DARLING_FDCHECK: log
       shell: bash -e {0}
@@ -100,7 +101,12 @@ runs:
         swiftc -O tools/ci/hang-sampler.swift -o "$RUNNER_TEMP/hang-sampler"
         "$RUNNER_TEMP/hang-sampler" --after 300 --out "$RUNNER_TEMP/hang" &
         sampler=$!
-        trap 'kill $sampler 2>/dev/null' EXIT
+        juicebox-ci down
+        cp -a "$HOME/.macos-prefix" "$RUNNER_TEMP/box-prefix"
+        juicebox-ci up
+        IMAGE_PREFIX="$RUNNER_TEMP/box-prefix" tools/ci/box-test.sh box > "$RUNNER_TEMP/box.log" 2>&1 < /dev/null &
+        box=$!
+        trap 'kill $sampler 2>/dev/null; cat "$RUNNER_TEMP/box.log"' EXIT
         for r in build_tools server_kit swift_sql; do
           git clone -q --depth 1 "https://github.com/AttilaTheFun/$r.git" "$RUNNER_TEMP/$r"
           cd "$RUNNER_TEMP/$r"
@@ -110,10 +116,11 @@ runs:
         if grep -q 'darling fdcheck' "$RUNNER_TEMP/swift.log"; then
           echo "::warning::stray closes of Darling's descriptors (juicebox#179): $(grep -c 'darling fdcheck' "$RUNNER_TEMP/swift.log")"
         fi
+        wait $box
     # (last, as it makes the prefix a read-only layer; in this container, whatever its kernel: no machine of its own)
-    - name: Read-only layers, and macOS in a box
+    - name: macOS over read-only layers
       shell: bash -e {0}
-      run: tools/ci/box-test.sh
+      run: tools/ci/box-test.sh prepared
     - name: Hung commands' snapshots (juicebox#179)
       if: always()
       shell: bash -e {0}

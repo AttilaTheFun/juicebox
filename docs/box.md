@@ -16,7 +16,7 @@ change, whatever their owner.
 | Folders to read | the system's, juicebox', and both of Apple's layers **with the box's owners** (a mount with `MOUNT_ATTR_IDMAP` and the same map) |
 | Folders to write | `/work`, `/tmp`, `/var/tmp`, `/var/lib`, all in the box's own folder |
 | `/proc` | its own, with the parts about the machine covered and `sys` only to read. Every mount is locked, so the box can't uncover them |
-| A second process | the first of another process namespace, whose `/proc` is at `/run/box/second/proc`. It waits on the pipe `/run/box/start` for a program and its arguments, each ended by a zero byte, and becomes that program, once. What it writes is in `/run/box/second/log` |
+| A second process | the first of another process namespace, whose `/proc` is at `/run/box/second/proc`. It waits on the pipe `/run/box/start` for a program and its arguments, each ended by a zero byte, and becomes that program, once. What it writes is in `/run/box/second/log`. Its maker sets the namespace's `pid_max` to 100000, as macOS has no process ID above 99999; `darlingserver` does so only for a namespace it makes itself |
 | Outside | `fs.inotify.max_user_instances` at 8192: the usual 128 end a desktop with a simulator |
 
 The second process is there because the kernel refuses a new `/proc` to a namespace whose own has covered parts. macOS' `launchd` needs
@@ -46,5 +46,5 @@ With a file `disks` beside `boot.sh`, `juicebox-ci up` first compares each layer
 
 ## The test
 
-`tools/ci/box-test.sh`, as root, the last step of both CI jobs, in the job's own container: a boot over the prepared layer, then one in a box, made in a container with the few
+`tools/ci/box-test.sh`, as root, in both CI jobs, in the job's own container (the box beside the Swift packages' tests, with a copy of the prefix): a boot over the prepared layer, then one in a box, made in a container with the few
 rights an agent has. Passed on 2026-12-30 on the plain kernel, desktop and simulator included.

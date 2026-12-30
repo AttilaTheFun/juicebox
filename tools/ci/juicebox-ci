@@ -131,6 +131,7 @@ up() {
 	local s=$SECONDS
 	while [ ! -f "$Q/ready" ]; do
 		kill -0 "$(cat "$PIDFILE")" 2>/dev/null || { tail -20 "$Q/boot.log" >&2; die "the boot ended before its agent answered"; }
+		! server_failed || { tail -20 "$Q/boot.log" >&2; down > /dev/null 2>&1; die "darlingserver ended during its start"; }
 		[ $((SECONDS - s)) -lt "$wait" ] || die "no answer from the boot's agent after ${wait} s"
 		sleep 1
 	done
@@ -149,6 +150,8 @@ up() {
 
 # (a zombie has ended too: where nothing reaps it, it stayed and a run waited for its whole limit)
 server_runs() { ps -o stat= -C darlingserver | grep -qv '^Z'; }
+# (during a start it is the launcher's child, which doesn't notice its end)
+server_failed() { local l; l=$(pgrep -d, -x darling) && ps -o stat=,args= --ppid "$l" | grep -q '^Z.*darlingserver'; }
 
 # How darlingserver ends, for whoever finds it gone: into the queue's `server-ended.<boot's process ID>` (its own: an old
 # boot's watcher can write after `up` has emptied the queue for a new one). It isn't a child of ours, but its zombie's

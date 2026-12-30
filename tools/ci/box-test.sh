@@ -4,7 +4,9 @@
 #      stays deleted, and nothing was written into the two layers below.
 #   2. In a box (docs/box.md), made by tools/box/make-box.c in a container that has only the rights an agent has: it boots, a
 #      program builds and runs, the desktop and a simulator draw, and the box can't undo what its maker covered.
-# It takes the image's own prefix for the prepared layer. Its marks are finished for that, so run this last in a job.
+# It takes the image's own prefix for the prepared layer, or IMAGE_PREFIX, a copy of it. Its marks are finished for that, so a
+# job runs this last, or with a copy. The box, with a copy, can run beside a boot of this container's own (which must not end
+# meanwhile: `juicebox-ci down` ends every server it sees).
 # usage: box-test.sh [prepared|box]     (both by default)
 set -uo pipefail
 here=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
@@ -25,7 +27,7 @@ while [ $SECONDS -lt 700 ]; do
 	sleep 3
 done; cat found.txt; echo "not all there after $SECONDS s"; exit 1'
 
-juicebox-ci down > /dev/null 2>&1
+[ -n "${IMAGE_PREFIX:-}" ] && [ "${1:-}" = box ] || juicebox-ci down > /dev/null 2>&1
 mkdir -p "$T"
 [ -x "$T/overlay-marks" ] || swiftc -O -static-stdlib "$here/tools/image/overlay-marks.swift" -o "$T/overlay-marks" || exit 2
 "$T/overlay-marks" "$IMAGE" "$ROOT" || exit 1
