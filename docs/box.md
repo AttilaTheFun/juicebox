@@ -4,6 +4,9 @@ juicebox needs rights to mount and to make namespaces. In a CI job's container i
 own. Where many share one container, nobody gets them. There juicebox runs in a **box**: a sandbox that the engine makes on request,
 from outside the container, and in which macOS boots once.
 
+juicebox itself isn't a security barrier: the container or the box around it is. A box must only be given writable folders that it may
+change, whatever their owner.
+
 ## What the box's maker provides
 
 | | |
@@ -44,4 +47,4 @@ With a file `disks` beside `boot.sh`, `juicebox-ci up` first compares each layer
 ## The test
 
 `tools/ci/box-test.sh`, as root on a machine of its own: a boot over the prepared layer, then one in a box, made in a container with the few
-rights an agent has.
+rights an agent has. Passed on 2026-12-30 on the plain kernel, desktop and simulator included.
