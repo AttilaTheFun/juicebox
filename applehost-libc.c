@@ -1172,10 +1172,42 @@ static void sha256_round(uint32_t* h, const uint8_t* block)
 		h[i] += v[i];
 }
 
+// The same with the processor's own instructions for it, some ten times as fast: each page of each program and library is hashed
+// once a boot (applehost.c, code signatures).
+#include <arm_neon.h>
+__attribute__((target("sha2"))) static void sha256_round_by_processor(uint32_t* h, const uint8_t* block)
+{
+	uint32x4_t abcd = vld1q_u32(h), efgh = vld1q_u32(h + 4), was_abcd = abcd, was_efgh = efgh, w[4];
+	for (int i = 0; i < 4; i++)
+		w[i] = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block + 16 * i)));
+	for (int i = 0; i < 16; i++)
+	{
+		uint32x4_t sum = vaddq_u32(w[i % 4], vld1q_u32(sha256_constants + 4 * i)), before = abcd;
+		abcd = vsha256hq_u32(abcd, efgh, sum);
+		efgh = vsha256h2q_u32(efgh, before, sum);
+		if (i < 12)
+			w[i % 4] = vsha256su1q_u32(vsha256su0q_u32(w[i % 4], w[(i + 1) % 4]), w[(i + 2) % 4], w[(i + 3) % 4]);
+	}
+	vst1q_u32(h, vaddq_u32(abcd, was_abcd));
+	vst1q_u32(h + 4, vaddq_u32(efgh, was_efgh));
+}
+
+static bool processor_has_sha256(void)
+{
+	static int answer; // (Linux answers this register to programs)
+	if (!answer)
+	{
+		uint64_t features;
+		__asm__("mrs %0, id_aa64isar0_el1" : "=r"(features));
+		answer = (features >> 12 & 15) ? 1 : 2;
+	}
+	return answer == 1;
+}
+
 unsigned char* CC_SHA256(const void* data, uint32_t length, unsigned char* digest)
 {
 	uint32_t h[8] = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 };
-	blocks(data, length, h, sha256_round);
+	blocks(data, length, h, processor_has_sha256() ? sha256_round_by_processor : sha256_round);
 	for (int i = 0; i < 32; i++)
 		digest[i] = (uint8_t) (h[i / 4] >> (24 - 8 * (i % 4)));
 	return digest;

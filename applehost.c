@@ -162,6 +162,20 @@ struct thread_entry
 static void patch_image_text(const struct mach_header_64* mh, uint64_t slide);
 static bool program_of(int pid, char* path, size_t room);
 static bool entitled(const char* name);
+
+// Memory for one call. (Not a buffer of the program's under a lock: the child of a fork, or a signal's handler, would wait for ever for a
+// thread that has it.)
+static void* scratch(long length)
+{
+	long at = linux_syscall(0, length, 3 /* read, write */, 0x22 /* MAP_PRIVATE, MAP_ANONYMOUS */, -1, 0, 222 /* mmap */);
+	return at > 0 ? (void*) at : NULL;
+}
+static void scratch_done(void* memory, long length)
+{
+	if (memory)
+		linux_syscall((long) memory, length, 0, 0, 0, 0, 215 /* munmap */);
+}
+
 static uint8_t audit_mine[48];
 static void audit_resolve(void);
 static void audit_store(void);
@@ -184,6 +198,7 @@ static bool descriptor_on_system_volume(long fd);
 static bool audit_read(const char* name, uint8_t* info);
 static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_t room);
 static bool switch_file(const char* name);
+static uint64_t slice_offset(int fd);
 static bool writable(uint64_t address, uint64_t length);
 static bool code_directory_hash(const char* path, uint8_t hash[32]);
 static bool is_the_systems(const uint8_t* hash, uint64_t length);
@@ -3141,6 +3156,445 @@ static void quarantine_hold(const char* path)
 		linux_syscall(0, 0, 0, 0, 0, 0, 73 /* ppoll: until a signal ends it */);
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Code signatures, as a Mac's kernel enforces them when a program starts and a library is loaded (tools/calls/signatures.sh): a
+// file without one doesn't run, and neither does a program that asks for an entitlement it may not have; one whose
+// pages were changed runs until it touches such a page. The system's own files are left out: on a Mac they are sealed.
+// Who signed is codesign's and Gatekeeper's to say, as on a Mac.
+#include "code-signatures.h"
+
+struct signature { bool mach_o, present, apple; uint32_t flags, team; uint32_t page_size, bad_count; uint64_t* bad; }; // (bad: from the file's start)
+
+// The files looked at that are in order, for all processes of this boot, by what Linux says of them (their number, size and times:
+// a file that is written to has another time): two words an entry, of which the second is the first and the key mixed, so
+// that one half written is no entry.
+#define SIGNATURES 0x10000
+static uint64_t (*signatures_known)[2];
+
+static uint64_t signature_mix(uint64_t v)
+{
+	v = (v ^ (v >> 32)) * 0xd6e8feb86659fd93ull;
+	v = (v ^ (v >> 32)) * 0xd6e8feb86659fd93ull;
+	return v ^ (v >> 32);
+}
+
+static uint64_t (*signature_table(void))[2]
+{
+	uint64_t (*table)[2] = __atomic_load_n(&signatures_known, __ATOMIC_ACQUIRE);
+	if (table)
+		return table;
+	long fd = linux_syscall(-100, (long) "/dev/shm/applehost-signatures", 02000102 /* read and write, create, close on exec */, 0600, 0, 0, 56 /* openat */);
+	if (fd < 0)
+		return NULL;
+	if (linux_syscall(fd, SIGNATURES * 16, 0, 0, 0, 0, 46 /* ftruncate */) == 0)
+	{
+		long at = linux_syscall(0, SIGNATURES * 16, 3 /* read, write */, 1 /* MAP_SHARED */, fd, 0, 222 /* mmap */);
+		if (at > 0)
+			__atomic_store_n(&signatures_known, (void*) at, __ATOMIC_RELEASE);
+	}
+	linux_syscall(fd, 0, 0, 0, 0, 0, 57 /* close */);
+	return __atomic_load_n(&signatures_known, __ATOMIC_ACQUIRE);
+}
+
+// One of the files that are the system's on a Mac, on its sealed volume (or juicebox's own)
+static bool is_system_file(const char* path)
+{
+	static const char* const roots[] = { "/System/", "/usr/lib/", "/usr/libexec/", "/usr/bin/", "/usr/sbin/", "/usr/share/", "/bin/", "/sbin/", "/Volumes/SystemRoot/usr/local/libexec/darling/" };
+	if (strncmp(path, "/System/Volumes/Data/", 21) == 0)
+		return false;
+	for (unsigned i = 0; i < sizeof(roots) / sizeof(roots[0]); i++)
+		if (strncmp(path, roots[i], strlen(roots[i])) == 0)
+			return true;
+	return false;
+}
+
+static bool file_path(int fd, char path[1024])
+{
+	long get[9] = { fd, 50 /* F_GETPATH */, (long) path };
+	return bsd(92 /* fcntl */, get) >= 0;
+}
+
+struct file_key { uint64_t device, inode, size, key; };
+
+static bool file_key(int fd, struct file_key* key)
+{
+	uint64_t about[32]; // (Linux's struct stat)
+	if (linux_syscall(fd, (long) about, 0, 0, 0, 0, 80 /* fstat */) != 0 || ((uint32_t) about[2] & 0170000) != 0100000 /* a file */)
+		return false;
+	key->device = about[0];
+	key->inode = about[1];
+	key->size = about[6];
+	uint64_t mixed = 0;
+	static const char words[] = { 0, 1, 6, 11, 12, 13, 14 }; // (the times it was written to and changed, in seconds and nanoseconds)
+	for (unsigned i = 0; i < sizeof(words); i++)
+		mixed = signature_mix(mixed ^ about[(int) words[i]]) + i;
+	key->key = mixed | 1;
+	return true;
+}
+
+// The files with changed pages that this process has mapped, and where those pages are in its memory: they have no
+// access, and touching one ends the process.
+// Without a lock, which a fork's child or a signal's handler could wait for: who adds to a list takes a place in it first,
+// and what is there counts when its last word is (`ready`, `to`).
+static struct { struct file_key file; struct signature is; uint64_t slice; bool ready; } changed_files[8]; // (slice: where the part that runs here starts)
+static unsigned changed_count; // (places taken, also past the last one)
+static struct { uint64_t from, to; } changed_pages[1024];
+static unsigned changed_page_count;
+
+static const struct signature* changed_file_of(const struct file_key* key)
+{
+	for (unsigned i = 0; i < __atomic_load_n(&changed_count, __ATOMIC_ACQUIRE) && i < sizeof(changed_files) / sizeof(changed_files[0]); i++)
+		if (__atomic_load_n(&changed_files[i].ready, __ATOMIC_ACQUIRE) && changed_files[i].file.device == key->device && changed_files[i].file.inode == key->inode
+			&& changed_files[i].file.key == key->key)
+			return &changed_files[i].is;
+	return NULL;
+}
+
+// The file's signature, with every page looked at once. False: it can't be read (nothing is said about it).
+static bool signature_of(int fd, struct signature* is)
+{
+	struct file_key key;
+	memset(is, 0, sizeof(*is));
+	if (!file_key(fd, &key) || !key.size)
+		return false;
+	const struct signature* changed = changed_file_of(&key);
+	if (changed)
+	{
+		*is = *changed;
+		return true;
+	}
+	uint64_t (*table)[2] = signature_table();
+	uint64_t place = signature_mix(key.key);
+	for (unsigned i = 0; table && i < 4; i++)
+	{
+		uint64_t* entry = table[(place + i) % SIGNATURES];
+		uint64_t value = __atomic_load_n(&entry[0], __ATOMIC_RELAXED), mixed = __atomic_load_n(&entry[1], __ATOMIC_RELAXED);
+		if (!value || (mixed ^ signature_mix(value)) != key.key)
+			continue;
+		is->mach_o = value & 1;
+		is->present = value & 2;
+		is->apple = value & 4;
+		is->team = (uint32_t) (value >> 8) & 0xffffff;
+		is->flags = (uint32_t) (value >> 32);
+		return true;
+	}
+	uint64_t slice = slice_offset(fd);
+	if (slice >= key.size)
+		return false;
+	uint64_t size = key.size - slice;
+	const uint8_t* file = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, (off_t) slice);
+	if (file == MAP_FAILED)
+		return false;
+	struct signed_file of;
+	is->mach_o = signed_file_read(file, size, true, NULL, 0, &of);
+	is->present = of.present;
+	is->apple = of.present && !(of.team && *of.team) && signed_by_apple(&of);
+	is->flags = of.flags;
+	uint64_t team = 0;
+	for (const char* p = of.signature ? of.team : NULL; p && *p; p++)
+		team = signature_mix(team ^ (uint8_t) *p) | 1;
+	is->team = (uint32_t) team & 0xffffff;
+	if (of.bad_count)
+	{
+		uint64_t* bad = mmap(NULL, of.bad_count * 8, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+		if (bad == MAP_FAILED)
+		{
+			munmap((void*) file, size);
+			return false;
+		}
+		struct signed_file again;
+		signed_file_read(file, size, true, bad, of.bad_count, &again);
+		is->bad = bad;
+		is->bad_count = again.bad_count < of.bad_count ? again.bad_count : of.bad_count;
+		is->page_size = of.page_size;
+		for (uint32_t i = 0; i < is->bad_count; i++)
+			bad[i] += slice;
+	}
+	munmap((void*) file, size);
+	struct file_key after;
+	if (table && !of.bad_count && file_key(fd, &after) && after.key == key.key)
+	{
+		uint64_t value = (is->mach_o ? 1 : 0) | (is->present ? 2 : 0) | (is->apple ? 4 : 0) | 8 | (uint64_t) is->team << 8 | (uint64_t) is->flags << 32;
+		unsigned i = 0;
+		while (i < 3 && __atomic_load_n(&table[(place + i) % SIGNATURES][0], __ATOMIC_RELAXED))
+			i++;
+		__atomic_store_n(&table[(place + i) % SIGNATURES][1], key.key ^ signature_mix(value), __ATOMIC_RELAXED);
+		__atomic_store_n(&table[(place + i) % SIGNATURES][0], value, __ATOMIC_RELAXED);
+	}
+	return true;
+}
+
+static void signature_kill(const char* format, const char* what, const char* detail, int length) __attribute__((noreturn));
+static void signature_kill(const char* format, const char* what, const char* detail, int length)
+{
+	char why[400];
+	snprintf(why, sizeof(why), format, what, length, detail);
+	long pid = linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */);
+	last_words("process %ld is ended, as on a Mac: %s\n", pid, why);
+	for (;;)
+	{
+		linux_syscall(pid, 9 /* SIGKILL */, 0, 0, 0, 0, 129 /* kill */);
+		linux_syscall(0, 0, 0, 0, 0, 0, 73 /* ppoll */);
+	}
+}
+
+static void changed_fault(int sig, void* info, void* uc);
+static struct linux_sigaction previous_fault[32];
+
+// (in front of whatever handles the signal now; put there again when the program sets it to the default)
+static void changed_pages_watch(void)
+{
+	static const int signals[] = { 7, 11 }; // Linux's SIGBUS, SIGSEGV
+	for (int i = 0; i < 2; i++)
+	{
+		struct linux_sigaction now;
+		if (linux_syscall(signals[i], 0, (long) &now, 8, 0, 0, LINUX_NR_rt_sigaction) != 0 || now.handler == changed_fault)
+			continue;
+		struct linux_sigaction ours = { .handler = changed_fault, .flags = LINUX_SA_SIGINFO | 0x08000000 /* SA_ONSTACK */ };
+		if (linux_syscall(signals[i], (long) &ours, (long) &now, 8, 0, 0, LINUX_NR_rt_sigaction) == 0)
+			previous_fault[signals[i]] = now;
+	}
+}
+
+static unsigned changed_pages_there(void)
+{
+	const unsigned most = sizeof(changed_pages) / sizeof(changed_pages[0]), taken = __atomic_load_n(&changed_page_count, __ATOMIC_ACQUIRE);
+	return taken < most ? taken : most;
+}
+
+static bool is_changed_page(uint64_t address)
+{
+	for (unsigned i = 0; i < changed_pages_there(); i++)
+		if (address < __atomic_load_n(&changed_pages[i].to, __ATOMIC_ACQUIRE) && address >= changed_pages[i].from)
+			return true;
+	return false;
+}
+
+static void changed_page_touched(uint64_t address)
+{
+	char at[32];
+	snprintf(at, sizeof(at), "0x%llx", (unsigned long long) address);
+	signature_kill("a page that isn't as it was signed, %s%.*s", "at ", at, (int) strlen(at));
+}
+
+static void changed_fault(int sig, void* info, void* uc)
+{
+	uint64_t tp = get_tp();
+	struct thread_entry* t = thread_entry(linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid), false);
+	bool apple = t && t->native_tp && tp != t->native_tp;
+	if (apple)
+		set_tp(t->native_tp);
+	if (is_changed_page(MCONTEXT(uc)->fault_address))
+		changed_page_touched(MCONTEXT(uc)->fault_address);
+	// (another fault: whoever was there before is next, and later ones come through signal_enter)
+	linux_syscall(sig, (long) &previous_fault[sig], 0, 8, 0, 0, LINUX_NR_rt_sigaction);
+	if (apple)
+		set_tp(tp);
+}
+
+static void changed_pages_add(uint64_t from, uint64_t to)
+{
+	unsigned n = __atomic_fetch_add(&changed_page_count, 1, __ATOMIC_ACQ_REL);
+	if (n < sizeof(changed_pages) / sizeof(changed_pages[0])) // (without a place: no access either, and the program ends by the fault's own signal)
+	{
+		changed_pages[n].from = from;
+		__atomic_store_n(&changed_pages[n].to, to, __ATOMIC_RELEASE);
+	}
+	linux_syscall(from, to - from, 0 /* PROT_NONE */, 0, 0, 0, LINUX_NR_mprotect);
+}
+
+// `length` bytes of the file, from `offset`, are at `at`: the changed ones among them lose all access.
+static void changed_pages_close(const struct signature* is, uint64_t at, uint64_t length, uint64_t offset)
+{
+	uint64_t run_from = 0, run_to = 0; // (pages that follow each other take one place)
+	for (uint32_t i = 0; i < is->bad_count; i++)
+	{
+		uint64_t from = is->bad[i], to = is->page_size ? from + is->page_size : ~0ull;
+		if (to <= offset || from >= offset + length)
+			continue;
+		from = at + (from > offset ? from - offset : 0);
+		to = to - offset < length ? at + (to - offset) : at + length;
+		from &= ~(HOST_PAGE - 1);
+		to = (to + HOST_PAGE - 1) & ~(HOST_PAGE - 1);
+		if (!run_to)
+			changed_pages_watch();
+		if (run_to && from > run_to)
+			changed_pages_add(run_from, run_to);
+		if (!run_to || from > run_to)
+			run_from = from;
+		run_to = to;
+	}
+	if (run_to)
+		changed_pages_add(run_from, run_to);
+}
+
+// Memory has a new protection, or something else is there now: the changed pages in it stay closed, or are none any more.
+static void changed_pages_again(uint64_t at, uint64_t length, bool gone)
+{
+	for (unsigned i = 0; i < changed_pages_there(); i++)
+	{
+		uint64_t from = changed_pages[i].from > at ? changed_pages[i].from : at, to = changed_pages[i].to < at + length ? changed_pages[i].to : at + length;
+		if (from >= to)
+			continue;
+		if (!gone)
+			linux_syscall(from, to - from, 0 /* PROT_NONE */, 0, 0, 0, LINUX_NR_mprotect);
+		else if (from == changed_pages[i].from)
+			changed_pages[i].from = to;
+		else
+			changed_pages[i].to = from;
+	}
+}
+
+static const struct signature* changed_file(int fd)
+{
+	struct file_key key;
+	return changed_count && file_key(fd, &key) ? changed_file_of(&key) : NULL;
+}
+
+// (two threads that come with one file at once may both put it there: either is as good)
+static const struct signature* changed_file_keep(int fd, const struct signature* is)
+{
+	struct file_key key;
+	if (!file_key(fd, &key))
+		return NULL;
+	const struct signature* known = changed_file_of(&key);
+	if (known)
+		return known;
+	unsigned n = __atomic_fetch_add(&changed_count, 1, __ATOMIC_ACQ_REL);
+	if (n >= sizeof(changed_files) / sizeof(changed_files[0]))
+		return NULL;
+	changed_files[n].file = key;
+	changed_files[n].is = *is;
+	changed_files[n].slice = slice_offset(fd);
+	__atomic_store_n(&changed_files[n].ready, true, __ATOMIC_RELEASE);
+	return &changed_files[n].is;
+}
+
+// The program's own changed pages, in its segments as they were mapped at its start
+static void changed_program_close(const struct mach_header_64* program)
+{
+	const struct load_command* lc = (const struct load_command*) (program + 1);
+	uint64_t slice = changed_files[0].slice;
+	for (uint32_t i = 0; i < program->ncmds; i++, lc = (const struct load_command*) ((const char*) lc + lc->cmdsize))
+	{
+		const struct segment_command_64* seg = (const struct segment_command_64*) lc;
+		// (a program is mapped where it was linked for)
+		if (lc->cmd == LC_SEGMENT_64 && seg->filesize)
+			changed_pages_close(&changed_files[0].is, seg->vmaddr, seg->filesize, slice + seg->fileoff);
+	}
+}
+
+static struct signature program_signature;
+
+// The program that starts here: its signature, and what it asks for. Said and ended here if a Mac wouldn't run it.
+static void signature_check_program(const char* given)
+{
+	char path[1024];
+	int fd = open(given, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return;
+	if (!file_path(fd, path))
+		snprintf(path, sizeof(path), "%s", given);
+	struct signature is;
+	if (is_system_file(path) || !signature_of(fd, &is) || !is.mach_o)
+	{
+		close(fd);
+		return;
+	}
+	if (!is.present)
+		signature_kill("%s has no code signature%.*s", path, "", 0);
+	uint64_t slice = slice_offset(fd), size = (uint64_t) lseek(fd, 0, SEEK_END) - slice;
+	const uint8_t* file = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, (off_t) slice);
+	struct signed_file of;
+	if (file != MAP_FAILED && signed_file_read(file, size, false, NULL, 0, &of) && of.entitlements)
+	{
+		// (an app's profile is in its Contents)
+		char profile_path[1100];
+		struct signed_text profile = { NULL, NULL }, refused;
+		snprintf(profile_path, sizeof(profile_path), "%s", path);
+		char* program = strstr(profile_path, "/Contents/MacOS/");
+		for (char* next = program; next && (next = strstr(next + 1, "/Contents/MacOS/")); )
+			program = next; // (the innermost)
+		long length = 0;
+		if (program && of.signature)
+		{
+			strcpy(program + 10, "embedded.provisionprofile");
+			int fd = open(profile_path, O_RDONLY | O_CLOEXEC);
+			length = fd >= 0 ? lseek(fd, 0, SEEK_END) : 0;
+			const char* text = length > 0 ? mmap(NULL, length, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+			if (text != MAP_FAILED)
+				profile = (struct signed_text) { text, text + length };
+			if (fd >= 0)
+				close(fd);
+		}
+		char now[32];
+		struct { long seconds, nanoseconds; } clock = { 0, 0 };
+		linux_syscall(0 /* CLOCK_REALTIME */, (long) &clock, 0, 0, 0, 0, LINUX_NR_clock_gettime);
+		signed_time(clock.seconds, now);
+		const char* why = "";
+		if (signed_entitlement_refused(&of, profile, now, &refused, &why))
+		{
+			char text[200];
+			snprintf(text, sizeof(text), "%.*s, and %s", (int) (refused.to - refused.from < 120 ? refused.to - refused.from : 120), refused.from, why);
+			signature_kill("%s asks for the entitlement %.*s", path, text, (int) strlen(text));
+		}
+		if (profile.from)
+			munmap((void*) profile.from, length);
+	}
+	if (file != MAP_FAILED)
+		munmap((void*) file, size);
+	if (is.bad_count)
+		changed_file_keep(fd, &is);
+	close(fd);
+}
+
+// Does this program take only libraries of the system's and its own team's? (one with the hardened runtime, unless it is
+// entitled to others)
+static bool program_is_hardened(void)
+{
+	static int answer;
+	if (!answer)
+	{
+		char path[1024];
+		int fd = program_of(getpid(), path, sizeof(path)) ? open(path, O_RDONLY | O_CLOEXEC) : -1;
+		struct signature is = { 0 };
+		if (fd >= 0)
+		{
+			signature_of(fd, &is);
+			close(fd);
+		}
+		program_signature = is;
+		answer = (is.flags & 0x12000 /* CS_RUNTIME, CS_REQUIRE_LV */) && !entitled("com.apple.security.cs.disable-library-validation")
+			&& !entitled("com.apple.private.security.clear-library-validation") ? 1 : 2;
+	}
+	return answer == 1;
+}
+
+// A file is about to be mapped as code: may it be? (`EPERM`, and dlopen says the library can't be loaded)
+static bool signature_allows_library(int fd)
+{
+	char path[1024] = "?";
+	if (file_path(fd, path) && is_system_file(path))
+		return true;
+	struct signature is;
+	if (!signature_of(fd, &is) || !is.mach_o)
+		return true;
+	long pid = linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */);
+	if (!is.present)
+	{
+		last_words("process %ld may not load %s: it has no code signature, as on a Mac\n", pid, path);
+		return false;
+	}
+	if (program_is_hardened() && !is.apple && !(is.team && is.team == program_signature.team))
+	{
+		last_words("process %ld may not load %s: the program is hardened and the library not of its team, as on a Mac\n", pid, path);
+		return false;
+	}
+	if (is.bad_count && !changed_file_keep(fd, &is))
+		signature_kill("%s isn't as it was signed%.*s", path, "", 0);
+	return true;
+}
+
 // dyld is about to load a library (it hands the kernel the signature of an open file): one that is flagged and not
 // approved is asked about on a Mac, and the program waits for the answer.
 static void quarantine_hold_library(int fd)
@@ -3365,6 +3819,12 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		timers_to_nanoseconds((void*) args[1], args[2]);
 	switch (nr)
 	{
+	case 197: // mmap
+		if ((args[2] & 4 /* PROT_EXEC */) && !(args[3] & 0x1000 /* MAP_ANON */) && (int) args[4] >= 0 && !signature_allows_library((int) args[4]))
+			ret = -1; // EPERM
+		else
+			ret = bsd(nr, args);
+		break;
 	case SYS_madvise:
 		if (args[2] == 7 || args[2] == 8 || args[2] == 11)
 		{
@@ -3372,6 +3832,11 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			// what comes back reads as zero, which is what malloc counts on for memory it then hands out as cleared.
 			// Linux's MADV_DONTNEED does that for private anonymous memory; reuse has nothing left to do.
 			uint64_t start = (args[0] + HOST_PAGE - 1) & ~(uint64_t) (HOST_PAGE - 1), end = (args[0] + args[1]) & ~(uint64_t) (HOST_PAGE - 1);
+			if (args[2] == 11 && args[1]) // (XNU's MADV_ZERO: every page that the range touches)
+			{
+				start = args[0] & ~(uint64_t) (HOST_PAGE - 1);
+				end = (args[0] + args[1] + HOST_PAGE - 1) & ~(uint64_t) (HOST_PAGE - 1);
+			}
 			ret = 0;
 			// (no file is asked about here: two experiments' switches were, with access(), and a C++ compile, whose
 			// malloc gives memory back some 350 times, listed /private/var/db 700 times for names that are not there)
@@ -3379,18 +3844,18 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				linux_syscall((long) start, (long) (end - start), 4 /* MADV_DONTNEED */, 0, 0, 0, 233 /* madvise */);
 			break;
 		}
-		// fall through
+		// XNU: the pages the range touches, whatever its start (Linux wants an aligned one)
+		args[1] += args[0] & (HOST_PAGE - 1);
+		args[0] &= ~(HOST_PAGE - 1);
+		ret = bsd(nr, args);
+		break;
 	case SYS_msync:
 	case SYS_munmap:
 	case SYS_mprotect:
-	{
-		// XNU: the pages the range touches, whatever its start (Linux wants an aligned start)
-		uint64_t offset = args[0] & (HOST_PAGE - 1);
-		args[0] -= offset;
-		args[1] += offset;
-		ret = bsd(nr, args);
+		ret = (args[0] & (HOST_PAGE - 1)) || (nr == SYS_msync && !args[1]) ? -22 /* EINVAL */ : bsd(nr, args);
+		if (nr == SYS_mprotect && changed_page_count && ret == 0)
+			changed_pages_again((uint64_t) args[0], (uint64_t) args[1], false);
 		break;
-	}
 	case SYS_shared_region_check_np:
 		// the cache is mapped, at its own address. (-1 is not an address: dyld says it is done with
 		// map_with_linking_np; NULL neither: it gives its shared region up.)
@@ -3469,6 +3934,8 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			without.mask &= ~(1u << (12 - 1));
 			long changed[9] = { args[0], (long) &without, args[2], args[3], args[4], args[5], args[6], args[7], args[8] };
 			ret = bsd(nr, changed);
+			if (changed_page_count && (args[0] == 10 /* SIGBUS */ || args[0] == 11 /* SIGSEGV */) && without.handler <= 1)
+				changed_pages_watch();
 			break;
 		}
 		ret = bsd(nr, args);
@@ -3821,16 +4288,14 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		// _AllowedClients turned its own client away. One too large for the buffer is left to the emulation.)
 		if (args[1] == 7 || args[1] == 16 || args[1] == 10)
 		{
-			static uint8_t blob[0x400000];
-			static char taken;
+			const long room = 0x400000;
+			uint8_t* blob = scratch(room);
 			char path[1024] = "";
 			long length = 0;
-			while (__atomic_test_and_set(&taken, __ATOMIC_ACQUIRE))
-				;
 			const uint32_t* token = nr == 170 ? (const uint32_t*) args[4] : NULL;
-			if (program_of(args[0] ? (int) args[0] : token && token[5] ? (int) token[5] : (int) getpid(), path, sizeof(path)))
-				length = signature_blob(path, args[1] == 7 ? 0xfade7171u : args[1] == 16 ? 0xfade7172u : 0xfade0cc0u, blob, sizeof(blob));
-			if ((size_t) length > sizeof(blob))
+			if (blob && program_of(args[0] ? (int) args[0] : token && token[5] ? (int) token[5] : (int) getpid(), path, sizeof(path)))
+				length = signature_blob(path, args[1] == 7 ? 0xfade7171u : args[1] == 16 ? 0xfade7172u : 0xfade0cc0u, blob, room);
+			if (length > room)
 				length = 0;
 			if (verbose)
 				LOG("applehost[%d]: csops %ld of process %ld (%s): %ld bytes of entitlements\n", trace_pid, args[1], args[0], path, length);
@@ -3850,10 +4315,10 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 					memcpy((void*) args[2], blob, length);
 					ret = 0;
 				}
-				__atomic_clear(&taken, __ATOMIC_RELEASE);
+				scratch_done(blob, room);
 				break;
 			}
-			__atomic_clear(&taken, __ATOMIC_RELEASE);
+			scratch_done(blob, room);
 		}
 		if (args[1] == 6 && args[2] && (uint64_t) args[3] >= 8)
 		{
@@ -3895,22 +4360,20 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			// (operation 11, the signing identifier, and 14, the team's: strings of the signature's code directory,
 			// answered after an 8-byte header that holds the whole length; containermanagerd knows its callers by
 			// the first)
-			static uint8_t directory[0x40000];
-			static char held;
+			const long room = 0x40000;
+			uint8_t* directory = scratch(room);
 			char path[1024] = "";
 			const uint32_t* token = nr == 170 ? (const uint32_t*) args[4] : NULL;
 			int pid = args[0] ? (int) args[0] : token && token[5] ? (int) token[5] : (int) getpid();
 			long length = 0;
 			const char* string = NULL;
-			while (__atomic_test_and_set(&held, __ATOMIC_ACQUIRE))
-				;
-			if (program_of(pid, path, sizeof(path)))
-				length = signature_blob(path, 0xfade0c02u, directory, sizeof(directory));
+			if (directory && program_of(pid, path, sizeof(path)))
+				length = signature_blob(path, 0xfade0c02u, directory, room);
 			// (its strings are at its start, before the hashes of the program's pages: a large program's directory,
 			// Nimbus' 440 KB, is longer than this. Taken for "no such string" before, and secinitd then stopped the
 			// app in libsecinit, before its main.)
-			if ((size_t) length > sizeof(directory))
-				length = sizeof(directory);
+			if (length > room)
+				length = room;
 			if (length >= 52)
 			{
 				uint32_t version = big32(directory + 8);
@@ -3938,10 +4401,10 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 						ret = 0;
 					}
 				}
-				__atomic_clear(&held, __ATOMIC_RELEASE);
+				scratch_done(directory, room);
 				break;
 			}
-			__atomic_clear(&held, __ATOMIC_RELEASE);
+			scratch_done(directory, room);
 			if (path[0] && !string)
 			{
 				ret = -2; // ENOENT: no such string in its signature (or no signature)
@@ -4304,18 +4767,16 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			// (+0xa0), where its code starts in its file (+0xa8), whether it is the system's (+0xc0).
 			uint64_t* asked = (uint64_t*) args[2];
 			int pid = (int) asked[0];
-			static char path[1024];
-			static uint8_t directory[0x40000];
-			static char held;
-			while (__atomic_test_and_set(&held, __ATOMIC_ACQUIRE))
-				;
+			char path[1024];
+			const long room = 0x40000;
+			uint8_t* directory = scratch(room);
 			const char* identifier = "";
 			path[0] = 0;
-			if (program_of(pid, path, sizeof(path)))
+			if (directory && program_of(pid, path, sizeof(path)))
 			{
-				long length = signature_blob(path, 0xfade0c02u, directory, sizeof(directory));
-				if ((size_t) length > sizeof(directory))
-					length = sizeof(directory); // (its strings are at its start)
+				long length = signature_blob(path, 0xfade0c02u, directory, room);
+				if (length > room)
+					length = room; // (its strings are at its start)
 				if (length >= 52)
 				{
 					uint32_t at = big32(directory + 20);
@@ -4357,7 +4818,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				*(uint64_t*) asked[0xb0 / 8] = 0;
 			if (asked[0xc0 / 8])
 				*(uint8_t*) asked[0xc0 / 8] = 1;
-			__atomic_clear(&held, __ATOMIC_RELEASE);
+			scratch_done(directory, room);
 			if (verbose)
 				LOG("applehost[%d]: who answers for process %d: itself, %s (%s)\n", trace_pid, pid, path, identifier);
 			ret = 0;
@@ -4784,6 +5245,15 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				patch_image_text(image, (uint64_t) ret - seg->vmaddr);
 			break;
 		}
+	}
+	if (changed_page_count && ((nr == 197 && ret > 0 && (args[3] & 0x10 /* MAP_FIXED */)) || (nr == SYS_munmap && ret == 0)))
+		changed_pages_again((uint64_t) args[0], (uint64_t) args[1], true);
+	if (changed_count && nr == 197 && ret > 0 && !(args[3] & 0x1000 /* MAP_ANON */) && (args[3] & 0x10) && (int) args[4] >= 0)
+	{
+		// (dyld maps a library's segments one by one, each to its place)
+		const struct signature* is = changed_file((int) args[4]);
+		if (is)
+			changed_pages_close(is, (uint64_t) ret, (uint64_t) args[1], (uint64_t) args[5]);
 	}
 	if (verbose && !trace_terse && (nr == 220 || nr == 228 || nr == 476) && args[nr == 476 ? 2 : 1])
 	{
@@ -5550,6 +6020,8 @@ static void* signal_enter(int sig, void* info, void* uc)
 	bool apple = t && t->native_tp && tp != t->native_tp;
 	if (apple)
 		set_tp(t->native_tp);
+	if (changed_page_count && uc && (sig == 7 || sig == 11) && is_changed_page(MCONTEXT(uc)->fault_address))
+		changed_page_touched(MCONTEXT(uc)->fault_address);
 	// (tracing: a fault, said here too: the program's own handlers, set through the emulation, replaced fault())
 	if (verbose && uc && (sig == 4 || sig == 5 || sig == 7 || sig == 8 || sig == 11))
 		report_fault(sig, uc, apple);
@@ -6013,12 +6485,18 @@ static uint32_t big32(const uint8_t* p)
 
 // One blob of the code signature of a program's file (of its arm64e part), by its magic number: its length, with
 // the blob in `out`, or as much of its start as fits; 0 when there is none.
+#define COMMANDS_ROOM 0x8000
 static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_t room)
 {
-	static uint8_t commands[0x8000]; // (under the caller's lock)
+	uint8_t* commands = scratch(COMMANDS_ROOM);
 	int fd = open(path, O_RDONLY);
-	if (fd < 0)
+	if (fd < 0 || !commands)
+	{
+		if (fd >= 0)
+			close(fd);
+		scratch_done(commands, COMMANDS_ROOM);
 		return 0;
+	}
 	long found = 0;
 	uint64_t base = 0;
 	uint8_t head[1024];
@@ -6033,7 +6511,7 @@ static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_
 		}
 	}
 	struct mach_header_64 mh;
-	if (pread(fd, &mh, sizeof(mh), base) == sizeof(mh) && mh.magic == MH_MAGIC_64 && mh.sizeofcmds <= sizeof(commands)
+	if (pread(fd, &mh, sizeof(mh), base) == sizeof(mh) && mh.magic == MH_MAGIC_64 && mh.sizeofcmds <= COMMANDS_ROOM
 		&& pread(fd, commands, mh.sizeofcmds, base + sizeof(mh)) == (ssize_t) mh.sizeofcmds)
 	{
 		const struct load_command* lc = (const struct load_command*) commands;
@@ -6072,20 +6550,19 @@ static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_
 		}
 	}
 	close(fd);
+	scratch_done(commands, COMMANDS_ROOM);
 	return found;
 }
 
 // Whether this program's signature grants it an entitlement (a property list: the key, and <true/> after it).
 static bool entitled(const char* name)
 {
-	static char list[0x10000];
-	static char taken;
+	const long room = 0x10000;
+	char* list = scratch(room);
 	char path[1024], key[256];
 	bool found = false;
-	while (__atomic_test_and_set(&taken, __ATOMIC_ACQUIRE))
-		;
-	long length = program_of(getpid(), path, sizeof(path)) ? signature_blob(path, 0xfade7171u, (uint8_t*) list, sizeof(list) - 1) : 0;
-	if (length > 8 && length < (long) sizeof(list))
+	long length = list && program_of(getpid(), path, sizeof(path)) ? signature_blob(path, 0xfade7171u, (uint8_t*) list, room - 1) : 0;
+	if (length > 8 && length < room)
 	{
 		list[length] = 0;
 		snprintf(key, sizeof(key), "<key>%s</key>", name);
@@ -6098,7 +6575,7 @@ static bool entitled(const char* name)
 			found = strncmp(at, "<true/>", 7) == 0;
 		}
 	}
-	__atomic_clear(&taken, __ATOMIC_RELEASE);
+	scratch_done(list, room);
 	return found;
 }
 
@@ -6212,17 +6689,15 @@ static bool is_the_systems(const uint8_t* hash, uint64_t length)
 // or its SHA-1 for an old one). False for a program with no signature.
 static bool code_directory_hash(const char* path, uint8_t hash[32])
 {
-	static uint8_t directory[0x1000000]; // (32 bytes for each 4 KB of the program: room for one of 2 GB)
-	static char held;
-	while (__atomic_test_and_set(&held, __ATOMIC_ACQUIRE))
-		;
-	long length = signature_blob(path, 0xfade0c02u, directory, sizeof(directory));
-	bool hashed = length >= 44 && (size_t) length <= sizeof(directory);
+	const long room = 0x1000000; // (32 bytes for each 4 KB of the program: enough for one of 2 GB)
+	uint8_t* directory = scratch(room);
+	long length = directory ? signature_blob(path, 0xfade0c02u, directory, room) : 0;
+	bool hashed = length >= 44 && length <= room;
 	if (hashed && directory[37] == 1)
 		CC_SHA1(directory, (uint32_t) length, hash);
 	else if (hashed)
 		CC_SHA256(directory, (uint32_t) length, hash);
-	__atomic_clear(&held, __ATOMIC_RELEASE);
+	scratch_done(directory, room);
 	return hashed;
 }
 
@@ -6273,11 +6748,8 @@ static void program_uuid(int pid, uint8_t* uuid)
 		return;
 	uint64_t base = slice_offset(fd);
 	struct mach_header_64 mh;
-	static uint8_t commands[0x8000];
-	static char held;
-	while (__atomic_test_and_set(&held, __ATOMIC_ACQUIRE))
-		;
-	if (pread(fd, &mh, sizeof(mh), base) == sizeof(mh) && mh.magic == MH_MAGIC_64 && mh.sizeofcmds <= sizeof(commands)
+	uint8_t* commands = scratch(COMMANDS_ROOM);
+	if (commands && pread(fd, &mh, sizeof(mh), base) == sizeof(mh) && mh.magic == MH_MAGIC_64 && mh.sizeofcmds <= COMMANDS_ROOM
 		&& pread(fd, commands, mh.sizeofcmds, base + sizeof(mh)) == (ssize_t) mh.sizeofcmds)
 	{
 		const struct load_command* lc = (const struct load_command*) commands;
@@ -6289,7 +6761,7 @@ static void program_uuid(int pid, uint8_t* uuid)
 				break;
 			}
 	}
-	__atomic_clear(&held, __ATOMIC_RELEASE);
+	scratch_done(commands, COMMANDS_ROOM);
 	close(fd);
 }
 
@@ -6307,11 +6779,8 @@ static uint32_t program_platform(int pid)
 		return platform;
 	uint64_t base = slice_offset(fd);
 	struct mach_header_64 mh;
-	static uint8_t commands[0x8000];
-	static char held;
-	while (__atomic_test_and_set(&held, __ATOMIC_ACQUIRE))
-		;
-	if (pread(fd, &mh, sizeof(mh), base) == sizeof(mh) && mh.magic == MH_MAGIC_64 && mh.sizeofcmds <= sizeof(commands)
+	uint8_t* commands = scratch(COMMANDS_ROOM);
+	if (commands && pread(fd, &mh, sizeof(mh), base) == sizeof(mh) && mh.magic == MH_MAGIC_64 && mh.sizeofcmds <= COMMANDS_ROOM
 		&& pread(fd, commands, mh.sizeofcmds, base + sizeof(mh)) == (ssize_t) mh.sizeofcmds)
 	{
 		const struct load_command* lc = (const struct load_command*) commands;
@@ -6331,7 +6800,7 @@ static uint32_t program_platform(int pid)
 				platform = 4;
 		}
 	}
-	__atomic_clear(&held, __ATOMIC_RELEASE);
+	scratch_done(commands, COMMANDS_ROOM);
 	close(fd);
 	return platform;
 }
@@ -7139,6 +7608,7 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	}
 #endif
 	// (after the server knows the process, as a Mac's is there while the person is asked: `open` returns)
+	signature_check_program(path);
 	quarantine_hold(path);
 	long tid = linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid);
 	struct thread_entry* t = thread_entry(tid, true);
@@ -7190,6 +7660,8 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	}
 	if (say_faults)
 		report_faults();
+	if (changed_count)
+		changed_program_close((const struct mach_header_64*) program);
 	if (verbose)
 		LOG("applehost: the program at 0x%llx, Apple's dyld at 0x%llx, entry 0x%llx\n", program, dyld, entry);
 	// the stack mldr built (the program's header, argc, argv, envp, apple), remade for Apple's dyld

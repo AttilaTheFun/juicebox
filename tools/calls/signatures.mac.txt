@@ -1,0 +1,51 @@
+== programs
+  the linker's signature: ran;  status 0
+  ad hoc: ran;  status 0
+  no signature:  status 137
+    codesign -v: c: code object is not signed at all
+  a changed byte in the first pages, not read:  status 137
+  the same, read:  status 137
+    codesign -v: d: invalid signature (code or signature have been modified)
+  a changed byte in data, not read: ran;  status 0
+  the same, read:  status 137
+  bytes added at the end: ran;  status 0
+  changed in place after it ran:  status 137
+  a copy made with cat: ran;  status 0
+== libraries
+  the linker's signature: dlopen ok;  status 0
+  no signature: dlopen refused;  status 3
+  a changed byte:  status 137
+  hardened program: ran;  status 0
+  hardened program, ad hoc library: dlopen refused;  status 3
+== entitlements, ad hoc
+  get-task-allow: ran;  status 0
+  an app group: ran;  status 0
+  keychain groups:  status 137
+  an application identifier: ran;  status 0
+  iCloud containers:  status 137
+  push:  status 137
+  a private one of Apple's:  status 137
+  network extension:  status 137
+  hypervisor: ran;  status 0
+  virtual networking:  status 137
+  an unknown one:  status 137
+  a changed byte in the list:  status 137
+  a changed byte in the list's second form:  status 137
+  a changed name: ran;  status 0
+== apps
+  good, by its path: ran;  status 0
+  good, with open: status 0  ran; codesign -v: 
+  a changed resource, by its path: ran;  status 0
+  a changed resource, with open: status 0  ran; codesign -v: B.app: a sealed resource is missing or invalid
+  an added resource, by its path: ran;  status 0
+  an added resource, with open: status 0  ran; codesign -v: C.app: a sealed resource is missing or invalid
+  a changed Info.plist, by its path: ran;  status 0
+  a changed Info.plist, with open: status 0  ran; codesign -v: D.app: invalid Info.plist (plist or signature have been modified)
+  a changed program, by its path:  status 137
+  a changed program, with open: status 0  didn't run; codesign -v: E.app: invalid signature (code or signature have been modified)
+  no signature, by its path:  status 137
+  no signature, with open: status 1  didn't run; codesign -v: F.app: code object is not signed at all
+  no list of resources, by its path: ran;  status 0
+  no list of resources, with open: status 0  ran; codesign -v: G.app: invalid resource directory (directory or signature have been modified)
+  a restricted entitlement, by its path:  status 137
+  a restricted entitlement, with open: status 1  didn't run; codesign -v: 
