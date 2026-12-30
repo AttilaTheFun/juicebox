@@ -1,0 +1,82 @@
+#!/bin/bash
+# box-test.sh (Linux side, root, on a machine of its own): macOS over read-only layers, then the same in a box.
+#   1. In the container itself, with a new, empty prefix over the prepared one: it boots to a desktop, what macOS had deleted
+#      stays deleted, and nothing was written into the two layers below.
+#   2. In a box (docs/box.md), made by tools/box/make-box.c in a container that has only the rights an agent has: it boots, a
+#      program builds and runs, the desktop and a simulator draw, and the box can't undo what its maker covered.
+# It takes the image's own prefix for the prepared layer. Its marks are finished for that, so run this last in a job.
+# usage: box-test.sh [prepared|box]     (both by default)
+set -uo pipefail
+here=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
+ROOT=${ROOT:-/root/macos2/root} IMAGE=${IMAGE_PREFIX:-$HOME/.macos-prefix} T=/root/box-test bad=0
+R=Library/Developer/CoreSimulator/Profiles/Runtimes
+ok() { echo "ok    $*"; }
+wrong() { echo "WRONG $*"; bad=1; }
+is() { if [ "$2" = "$3" ]; then ok "$1: $2"; else wrong "$1: $2, not $3"; fi; }     # <what> <found> <wanted>
+desktop='for i in $(seq 60); do pgrep -qx Dock && break; sleep 1; done; for i in $(seq 40); do screencapture -x "$1" && [ $(stat -f %z "$1") -gt 2000000 ] && exit 0; sleep 1; done; exit 1'
+
+juicebox-ci down > /dev/null 2>&1
+mkdir -p "$T"
+[ -x "$T/overlay-marks" ] || swiftc -O "$here/tools/image/overlay-marks.swift" -o "$T/overlay-marks" || exit 2
+"$T/overlay-marks" "$IMAGE" "$ROOT" || exit 1
+
+prepared() {
+	local gone
+	echo "== over the prepared layer, in the container ($(date -u +%T))"
+	rm -rf "$T/prefix" "$T/prefix.workdir"; mkdir -p "$T/work"; chmod 777 "$T/work"; touch "$T/began"
+	export DPREFIX=$T/prefix PREPARED=$IMAGE ROOT
+	# (a file that is Apple's, whose deletion is in the prepared layer)
+	gone=$(find "$IMAGE" -xdev -type c -printf '%P\n' 2>/dev/null | while read -r f; do [ -e "$ROOT/$f" ] && { echo "$f"; break; }; done)
+	juicebox-ci up || { wrong "it doesn't boot"; return; }
+	cd "$T/work" || exit 2
+	is "the version" "$(juicebox-ci run --timeout 60 -- sw_vers -productVersion)" "$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["ProductVersion"])' "$ROOT/System/Library/CoreServices/SystemVersion.plist")"
+	juicebox-ci run --timeout 150 -- /bin/bash -c "$desktop" desktop desktop.png && ok "the desktop is drawn" || wrong "no desktop"
+	[ -z "$gone" ] || { juicebox-ci run --root --timeout 60 -- /bin/test -e "/$gone"; is "a deleted file is there (/$gone), test's exit status" $? 1; }
+	juicebox-ci down
+	is "files written below" "$(find "$ROOT" "$IMAGE" -xdev -cnewer "$T/began" 2>/dev/null | head -5 | tr '\n' ' ')" ""
+	cd /; unset DPREFIX PREPARED
+}
+
+# the container an agent has: few rights, parts of /proc covered or only to read
+like_an_agents() {
+	unshare --net --mount --pid --fork --kill-child --propagation private bash -c '
+		mount -t proc proc /proc
+		for f in keys timer_list; do [ ! -e /proc/$f ] || mount --bind /dev/null /proc/$f; done
+		for d in bus fs irq sys; do mount --bind /proc/$d /proc/$d; mount -o remount,bind,ro /proc/$d; done
+		ip link set lo up
+		exec setpriv --ambient-caps=-all --bounding-set='"$RIGHTS"' --inh-caps=-all sleep 77777'
+}
+RIGHTS=-all,+chown,+dac_override,+fowner,+fsetid,+kill,+setgid,+setuid,+setpcap,+net_bind_service,+net_raw,+sys_chroot,+audit_write,+setfcap
+
+box() {
+	local C P shot
+	echo "== in a box ($(date -u +%T))"
+	cc -static -O1 -o "$T/make-box" "$here/tools/box/make-box.c" || exit 2
+	echo 8192 > /proc/sys/fs/inotify/max_user_instances
+	rm -rf "$T/boxes"; mkdir -p "$T/boxes/one"; chown 501:20 "$T/boxes/one"
+	like_an_agents & local unshared=$!
+	for i in $(seq 50); do C=$(ps -eo pid=,args= | awk '$2 == "sleep" && $3 == 77777 { print $1; exit }'); [ -n "$C" ] && break; sleep 0.1; done
+	P=$("$T/make-box" "$C" one "$T/boxes" /usr /etc /opt "$here" "+$ROOT" "+$IMAGE") || { wrong "no box"; kill $unshared; return; }
+	P=$(awk '{ print $4 }' <<< "$P")   # (its number in the container)
+	inside() { nsenter -t "$C" -m -p -n setpriv --ambient-caps=-all --bounding-set=$RIGHTS --inh-caps=-all nsenter -t "$P" -U -m -p -n -i -u \
+		env -i HOME=/work PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin DPREFIX="$T/boxes/one/prefix" PREPARED="$IMAGE" ROOT="$ROOT" setsid -w sh -c 'cd /work && exec "$@"' in "$@" < /dev/null; }
+	mac() { inside "$here/tools/ci/juicebox-ci" run "$@"; }
+	inside "$here/tools/ci/juicebox-ci" up 240 || { wrong "it doesn't boot"; inside cat /run/box/second/log /var/tmp/juicebox-ci/boot.log | tail -20; kill $unshared; return; }
+	is "who runs there" "$(mac --timeout 60 -- /usr/bin/id -un)" tester
+	mac --timeout 200 -- /bin/bash -c 'echo "print(6 * 7)" > six.swift && xcrun swiftc six.swift -o six && ./six' | tail -1 | { read -r n; is "a program built there says" "$n" 42; [ $bad = 0 ]; } || bad=1
+	is "its file's owner, outside" "$(stat -c %u:%g "$T/boxes/one/work/six")" 0:0
+	mac --timeout 150 -- /bin/bash -c "$desktop" desktop desktop.png && ok "the desktop is drawn" || wrong "no desktop"
+	mac --timeout 400 -- /bin/bash -c 'U=$(xcrun simctl create box "iPhone 17 Pro") && xcrun simctl boot $U && xcrun simctl bootstatus $U > /dev/null; for i in $(seq 60); do xcrun simctl io $U screenshot home.png > /dev/null 2>&1 && [ $(stat -f %z home.png) -gt 1000000 ] && exit 0; sleep 2; done; exit 1' \
+		&& ok "the simulator's Home Screen is drawn" || wrong "no Home Screen"
+	# what the box's root can't do
+	inside sh -c 'cat /proc/kcore | head -c 1 | wc -c' | { read -r n; is "bytes of the kernel's memory" "$n" 0; [ $bad = 0 ]; } || bad=1
+	inside sh -c 'echo x > /proc/sys/kernel/core_pattern' 2> /dev/null && wrong "a setting of the kernel was written" || ok "the kernel's settings can't be written"
+	inside sh -c 'mkdir -p /work/p && mount -t proc proc /work/p' 2> /dev/null && wrong "a /proc of its own was mounted" || ok "no /proc of its own"
+	inside umount /proc/kcore 2> /dev/null && wrong "a cover was taken away" || ok "a cover stays"
+	inside touch "$ROOT/box-was-here" 2> /dev/null && wrong "Apple's files were written" || ok "Apple's files can't be written"
+	kill $unshared; wait $unshared 2> /dev/null
+}
+
+for part in ${1:-prepared box}; do $part; done
+echo "== done ($(date -u +%T))"
+exit $bad

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Boots a container on Apple's root with a program of the root as its first process (Apple's launchd by default) for
+# Boots a container on Apple's root (and, with PREPARED, macOS as its first start left it: tools/harness/layers.sh) with a program of the root as its first process (Apple's launchd by default) for
 # some seconds, and shows what that process wrote. APPLEHOST_VERBOSE=1: every system call of every Apple process.
 #   boot.sh <Apple root> [program, default /sbin/launchd] [seconds, default 30]
 # Passed on to darlingserver: JUICEBOX_CRASH_REPORTS (crash reports: 0 off, else the seconds a crashing process waits
@@ -11,25 +11,40 @@ export DPREFIX=${DPREFIX:-$HOME/.macos-prefix}
 LOG=$(mktemp /tmp/macos-boot.XXXXXX)
 stop() { for p in $(ps -eo pid,args | awk -v d="darlingserver $DPREFIX" 'index($0, d) && !/awk/ {print $1}'); do kill -9 "$p"; done; }
 stop; sleep 1
+. "$(dirname "${BASH_SOURCE[0]}")/tools/harness/layers.sh"
+# (what is changed below, where a prepared layer has it)
+prefix_file "Library/Application Support/com.apple.TCC/TCC.db"{,-wal,-shm} \
+	"Users/tester/Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist" \
+	Library/Preferences/SystemConfiguration/com.apple.DiskArbitration.diskarbitrationd.plist Library/Preferences/com.apple.loginwindow.plist \
+	System/Library/LaunchDaemons/dev.agent-sim.iokitd.plist private/etc/hosts
+if [ -n "$PREPARED" ]; then
+	for f in "$PREPARED"/private/var/db/com.apple.xpc.launchd/disabled*.plist; do prefix_file "${f#"$PREPARED/"}"; done
+	prefix_folder Users/Shared
+	# (the shader caches of the prepared layer's own boots; mtlvk and Mesa add to theirs)
+	for f in "$PREPARED"/../cache/*; do
+		[ -e "$f" ] && [ ! -e "$HOME/.cache/$(basename "$f")" ] && mkdir -p "$HOME/.cache" && cp -a "$f" "$HOME/.cache/"
+	done
+fi
 # iokitd's trace (every GPU command, into /tmp/iokitd.err) only with IOKITD_TRACE=1, and then this boot's alone. It
-# was on in every root, and kept across boots: 5.3 GB on a lease that had booted all day, its disk 95% full.
+# was on in every root, and kept across boots: 5.3 GB on a lease that had booted all day, its disk 95% full. Apple's
+# root itself is never written at a boot: other boots may share it, read-only. What differs goes into the prefix.
+prefix_folder System/Library/LaunchDaemons
 python3 - "$ROOT/System/Library/LaunchDaemons/dev.agent-sim.iokitd.plist" "$DPREFIX/System/Library/LaunchDaemons/dev.agent-sim.iokitd.plist" "${IOKITD_TRACE:-}" <<'PY'
 import os, plistlib, sys
-for path in sys.argv[1:3]:
-    if not os.path.exists(path):
-        continue
-    with open(path, "rb") as f:
+root, ours = sys.argv[1:3]
+seen = ours if os.path.exists(ours) else root
+if os.path.exists(seen):
+    with open(seen, "rb") as f:
         plist = plistlib.load(f)
     env = plist.setdefault("EnvironmentVariables", {})
     wanted = sys.argv[3] == "1"
-    if wanted == ("IOKITD_TRACE" in env):
-        continue
-    if wanted:
-        env["IOKITD_TRACE"] = "1"
-    else:
-        del env["IOKITD_TRACE"]
-    with open(path, "wb") as f:
-        plistlib.dump(plist, f)
+    if wanted != ("IOKITD_TRACE" in env):
+        if wanted:
+            env["IOKITD_TRACE"] = "1"
+        else:
+            del env["IOKITD_TRACE"]
+        with open(ours, "wb") as f:
+            plistlib.dump(plist, f)
 PY
 : > /tmp/iokitd.err
 # the system jobs kept from starting, which crash again and again in the container (tools/harness/disabled-jobs.py)
@@ -54,8 +69,12 @@ fi
 # The Mac's UUID (gethostuuid, IOPlatformUUID) is made from Linux's machine ID, which a container's image leaves
 # empty. Without one gethostuuid fails, and clang, whose lock on a module being built names its owner by that UUID,
 # gives the lock up: compiles that run side by side each build the same modules into the shared cache and read each
-# other's half-written ones ("module 'os_object' is defined in both X and X"). One is made here, once.
-[ -s /etc/machine-id ] || tr -d - < /proc/sys/kernel/random/uuid > /etc/machine-id 2>/dev/null || echo "boot.sh: no /etc/machine-id, and none could be made" >&2
+# other's half-written ones ("module 'os_object' is defined in both X and X"). One is made here, once; the prefix's own,
+# which darlingserver reads after the system's, where /etc can't be written.
+if [ ! -s /etc/machine-id ] && ! { tr -d - < /proc/sys/kernel/random/uuid > /etc/machine-id; } 2>/dev/null; then
+	mkdir -p "$DPREFIX" && { [ -s "$DPREFIX/.darling-machine-id" ] || tr -d - < /proc/sys/kernel/random/uuid > "$DPREFIX/.darling-machine-id"; } \
+		|| echo "boot.sh: no /etc/machine-id, and none could be made" >&2
+fi
 # The network as Linux has it, for configd (dev.agent-sim.network, made by make-root.sh, runs this at boot): the
 # default route's interface, its address and mask, the router, resolv.conf's name servers. Said again until configd
 # has taken it (it starts beside this).
@@ -67,7 +86,8 @@ if [ -n "$NET_IF" ] && [ -n "$NET_CIDR" ] && [ -d "$ROOT/private/var/db" ]; then
 	NET_ADDR=${NET_CIDR%/*}
 	bits=${NET_CIDR#*/}; mask=$(( 0xffffffff << (32 - bits) & 0xffffffff ))
 	NET_MASK=$(( mask >> 24 & 255 )).$(( mask >> 16 & 255 )).$(( mask >> 8 & 255 )).$(( mask & 255 ))
-	cat > "$ROOT/private/var/db/agent-sim-network.sh" <<NETWORK
+	prefix_folder private/var/db
+	cat > "$DPREFIX/private/var/db/agent-sim-network.sh" <<NETWORK
 for try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
 /usr/sbin/scutil <<END
 d.init
@@ -95,19 +115,20 @@ fi
 # The container's own names (its /etc/hosts: a Nimbus CI runner's nimbus.internal, the Bazel cache's host) for the
 # Mac's resolver, which reads its own /etc/hosts and otherwise asks the name servers, which don't know them: a build in
 # the Mac then can't reach the cache (and a Visor job once sat 37 minutes with its cache lookups pending after that
-# failure). The Mac's own file is kept as it came (hosts.mac) and the container's IPv4 names, but localhost's, are
-# added after it on every boot. Loopback names too: a Nimbus runner with no network names nimbus.internal 127.0.0.1
+# failure). The Mac's own file comes first, and the container's IPv4 names, but localhost's, are added after it on every
+# boot, in the prefix's copy. Loopback names too: a Nimbus runner with no network names nimbus.internal 127.0.0.1
 # (its egress-forward listens there), and the Mac shares the container's loopback.
 if [ -f "$ROOT/private/etc/hosts" ] && [ -r /etc/hosts ]; then
-	[ -f "$ROOT/private/etc/hosts.mac" ] || cp -p "$ROOT/private/etc/hosts" "$ROOT/private/etc/hosts.mac"
-	{ cat "$ROOT/private/etc/hosts.mac"
+	prefix_folder private/etc
+	hosts=$DPREFIX/private/etc/hosts; [ -f "$hosts" ] || hosts=$ROOT/private/etc/hosts
+	{ sed "/^# the container's names (juicebox/,\$d" "$hosts"
 	  echo "# the container's names (juicebox boot.sh)"
 	  awk '$1 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {
 		out = $1; n = 0
 		for (i = 2; i <= NF && $i !~ /^#/; i++) if ($i !~ /^localhost/) { out = out " " $i; n++ }
 		if (n) print out
 	  }' /etc/hosts
-	} > "$ROOT/private/etc/hosts.new" && mv "$ROOT/private/etc/hosts.new" "$ROOT/private/etc/hosts" \
+	} > "$DPREFIX/private/etc/hosts.new" && chmod 644 "$DPREFIX/private/etc/hosts.new" && mv "$DPREFIX/private/etc/hosts.new" "$DPREFIX/private/etc/hosts" \
 		|| echo "boot.sh: the container's names could not be given to the Mac (/etc/hosts)" >&2
 fi
 # IPv6 that leads nowhere: a Nimbus container has a unique local address (fd..) and a default route its router
@@ -268,7 +289,7 @@ if [ -z "$METAL_HOST_READY" ] && [ -x "$MTLVK_BIN" ]; then
 	for i in $(seq 1 50); do [ -S "$MTLVK_SOCKET" ] && break; sleep 0.1; done
 fi
 # (a small environment: process 1 inherits it)
-env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" DPREFIX="$DPREFIX" ${APPLEHOST_VERBOSE:+APPLEHOST_VERBOSE=1} ${JUICEBOX_CRASH_REPORTS:+JUICEBOX_CRASH_REPORTS="$JUICEBOX_CRASH_REPORTS"} ${DSERVER_LOG_CATEGORIES:+DSERVER_LOG_CATEGORIES="$DSERVER_LOG_CATEGORIES"} ${DTAPE_LOG_SAFE_STUBS:+DTAPE_LOG_SAFE_STUBS=1} DARLING_LOWER_PATH="$ROOT" DSERVER_INIT_LOG="$LOG" DSERVER_INIT="$INIT" setsid timeout "$WAIT" darling shell true > /dev/null 2>&1 < /dev/null &
+env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" DPREFIX="$DPREFIX" ${APPLEHOST_VERBOSE:+APPLEHOST_VERBOSE=1} ${JUICEBOX_CRASH_REPORTS:+JUICEBOX_CRASH_REPORTS="$JUICEBOX_CRASH_REPORTS"} ${DSERVER_LOG_CATEGORIES:+DSERVER_LOG_CATEGORIES="$DSERVER_LOG_CATEGORIES"} ${DTAPE_LOG_SAFE_STUBS:+DTAPE_LOG_SAFE_STUBS=1} DARLING_LOWER_PATH="${PREPARED:+$PREPARED:}$ROOT" DSERVER_INIT_LOG="$LOG" DSERVER_INIT="$INIT" setsid timeout "$WAIT" darling shell true > /dev/null 2>&1 < /dev/null &
 sleep "$WAIT"; sleep 1
 stop
 [ -f /tmp/macos-mtlvk.pid ] && kill "$(cat /tmp/macos-mtlvk.pid)" 2>/dev/null
