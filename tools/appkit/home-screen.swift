@@ -51,7 +51,10 @@ for (name, x, y) in [("Calendar", 71, 369), ("Siri", 283, 484)] {
     check("the icon of \(name) has black in it:", share(x, y, 30) { $1 < 60 }, atLeast: 5)
 }
 check("the icon of Settings is gray:", share(389, 484, 30) { $1 - $0 < 14 && (71..<215).contains($1) }, atLeast: 60)
-check("the Maps widget shows a map:", share(124, 197, 80) { $1 - $0 > 60 }, atLeast: 50)
+// (without a network the widget draws the squared paper that maps lie on: light, a little yellow. Blank it's white, and with the GPU's
+// results lost black)
+let map = share(124, 197, 80) { $1 - $0 > 60 }, paper = share(124, 197, 80) { $0 > 215 && (5..<25).contains($1 - $0) }
+if map >= 50 { check("the Maps widget shows a map:", map, atLeast: 50) } else { check("the Maps widget shows a map, or its squared paper:", paper, atLeast: 85) }
 check("the Calendar widget is a white page,", share(336, 197, 80) { low, _ in low > 250 }, atLeast: 60)
 check("... with something written on it:", share(336, 197, 80) { $1 < 100 }, atLeast: 0.5)
 exit(wrong ? 1 : 0)

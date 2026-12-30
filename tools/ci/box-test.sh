@@ -15,16 +15,15 @@ wrong() { echo "WRONG $*"; bad=1; }
 is() { if [ "$2" = "$3" ]; then ok "$1: $2"; else wrong "$1: $2, not $3"; fi; }     # <what> <found> <wanted>
 desktop='for i in $(seq 60); do pgrep -qx Dock && break; sleep 1; done; for i in $(seq 40); do screencapture -x "$1" && [ $(stat -f %z "$1") -gt 2000000 ] && exit 0; sleep 1; done; exit 1'
 
-# (its icons load one by one, with pauses: it is at rest when nothing below the clock has changed for a minute. Whether they are
-# the icons, tools/appkit/home-screen.swift looks at: what stands in for them is at rest too)
-phone='U=$(xcrun simctl create box "iPhone 17 Pro") && xcrun simctl boot $U && xcrun simctl bootstatus $U > /dev/null || exit 1
-last= since=$SECONDS
+# (its icons are drawn one by one and put on the screen together: on a busy machine nothing changed for two minutes, with five of them
+# still to come (2026-12-30). So it waits for the icons and widgets themselves, not for the screen to be still, and says what is missing
+# when the time is over.)
+phone='xcrun swiftc -O -o home-screen "$2" || exit 2
+U=$(xcrun simctl create box "iPhone 17 Pro") && xcrun simctl boot $U && xcrun simctl bootstatus $U > /dev/null || { echo "it does not boot"; exit 1; }
 while [ $SECONDS -lt 700 ]; do
-	xcrun simctl io $U screenshot "$1" > /dev/null 2>&1; now=$(sips -s format bmp -c 2300 1206 --cropOffset 300 0 "$1" --out rest.bmp > /dev/null 2>&1; md5 -q rest.bmp)
-	if [ "$now" != "$last" ] || [ $(stat -f %z "$1") -le 1000000 ]; then last=$now since=$SECONDS; cp "$1" "$SECONDS-$1"; fi
-	[ $((SECONDS - since)) -ge 60 ] && { echo "at rest since second $since"; rm -f rest.bmp; exit 0; }
+	xcrun simctl io $U screenshot "$1" > /dev/null 2>&1; ./home-screen "$1" > found.txt && { cat found.txt; echo "all there after $SECONDS s"; exit 0; }
 	sleep 3
-done; exit 1'
+done; cat found.txt; echo "not all there after $SECONDS s"; exit 1'
 
 juicebox-ci down > /dev/null 2>&1
 mkdir -p "$T"
@@ -78,9 +77,8 @@ box() {
 	mac --timeout 200 -- /bin/bash -c 'echo "print(6 * 7)" > six.swift && xcrun swiftc six.swift -o six && ./six' | tail -1 | { read -r n; is "a program built there says" "$n" 42; [ $bad = 0 ]; } || bad=1
 	is "its file's owner, outside" "$(stat -c %u:%g "$T/boxes/one/work/six")" 0:0
 	mac --timeout 150 -- /bin/bash -c "$desktop" desktop desktop.png && ok "the desktop is drawn" || wrong "no desktop"
-	mac --timeout 720 -- /bin/bash -c "$phone" phone home.png && ok "the simulator's Home Screen is drawn and at rest" || wrong "no Home Screen, or it never came to rest"
-	mac --timeout 200 -- /bin/bash -c 'xcrun swiftc -O -o home-screen "$1" && ./home-screen home.png' look "/Volumes/SystemRoot$here/tools/appkit/home-screen.swift" &&
-		ok "its icons and widgets are there" || wrong "icons or widgets are missing: look at boxes/one/work/home.png"
+	mac --timeout 800 -- /bin/bash -c "$phone" phone home.png "/Volumes/SystemRoot$here/tools/appkit/home-screen.swift" &&
+		ok "the simulator's Home Screen has its icons and widgets" || wrong "no Home Screen, or icons or widgets are missing: look at boxes/one/work/home.png"
 	# what the box's root can't do
 	inside sh -c 'cat /proc/kcore | head -c 1 | wc -c' | { read -r n; is "bytes of the kernel's memory" "$n" 0; [ $bad = 0 ]; } || bad=1
 	inside sh -c 'echo x > /proc/sys/kernel/core_pattern' 2> /dev/null && wrong "a setting of the kernel was written" || ok "the kernel's settings can't be written"
