@@ -117,6 +117,8 @@ up() {
 		sleep 1
 	done
 	watch_server
+	# (what the boot goes on without, such as the GPU's host in a checkout that build-darling.sh hasn't built)
+	grep -a '^boot\.sh: ' "$Q/boot.log" >&2 || true
 	host_owners || echo "juicebox-ci: the host's files keep root for an owner: tester can't write them" >&2
 	# (which source the kernel side of this boot is from, for whoever reads the job's log; an image up to ci:31 has no such line)
 	LC_ALL=C grep -aoE -m1 'applehost built from juicebox [0-9a-z-]+, Darling [0-9a-z]+' /usr/local/libexec/darling/usr/libexec/darling/applehost || true
