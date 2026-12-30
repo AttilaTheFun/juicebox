@@ -1,5 +1,5 @@
 #!/bin/bash
-# box-test.sh (Linux side, root, on a machine of its own): macOS over read-only layers, then the same in a box.
+# box-test.sh (Linux side, root, in a CI job or a leased container): macOS over read-only layers, then the same in a box.
 #   1. In the container itself, with a new, empty prefix over the prepared one: it boots to a desktop, what macOS had deleted
 #      stays deleted, and nothing was written into the two layers below.
 #   2. In a box (docs/box.md), made by tools/box/make-box.c in a container that has only the rights an agent has: it boots, a

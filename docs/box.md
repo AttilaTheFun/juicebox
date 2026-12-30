@@ -46,5 +46,5 @@ With a file `disks` beside `boot.sh`, `juicebox-ci up` first compares each layer
 
 ## The test
 
-`tools/ci/box-test.sh`, as root on a machine of its own: a boot over the prepared layer, then one in a box, made in a container with the few
+`tools/ci/box-test.sh`, as root, the last step of both CI jobs, in the job's own container: a boot over the prepared layer, then one in a box, made in a container with the few
 rights an agent has. Passed on 2026-12-30 on the plain kernel, desktop and simulator included.

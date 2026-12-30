@@ -110,6 +110,10 @@ runs:
         if grep -q 'darling fdcheck' "$RUNNER_TEMP/swift.log"; then
           echo "::warning::stray closes of Darling's descriptors (juicebox#179): $(grep -c 'darling fdcheck' "$RUNNER_TEMP/swift.log")"
         fi
+    # (last, as it makes the prefix a read-only layer; in this container, whatever its kernel: no machine of its own)
+    - name: Read-only layers, and macOS in a box
+      shell: bash -e {0}
+      run: tools/ci/box-test.sh
     - name: Hung commands' snapshots (juicebox#179)
       if: always()
       shell: bash -e {0}
