@@ -237,12 +237,14 @@ still_wallpaper() {
 mesa() {
 	# juicebox's lavapipe (mesa/README.md): Mesa 26.2.4 from /opt/src with mesa/lavapipe-like-metal.patch, at
 	# /opt/juicebox-mesa. Only mtlvk uses it (boot.sh points its Vulkan loader there); the system's Vulkan is left as it
-	# is for every other job. After `build_packages` (its build dependencies and source) and `juicebox` (the patch).
+	# is for every other job. After `build_packages` (its build dependencies and source) and `juicebox` (the patch). CI's
+	# verify runs it too, from its own checkout: the image's lavapipe is the last commit's.
 	say "juicebox's lavapipe at /opt/juicebox-mesa"
 	echo "bce5f7fbebb934373b86c999a064d52fb5065878dc57f287f95346648ec832e9  /opt/src/mesa-26.2.4.tar.xz" | sha256sum -c -
-	local w=/root/mesa-build
+	local w=/root/mesa-build changes=$HERE/mesa/lavapipe-like-metal.patch; [ -f "$changes" ] || changes=/root/juicebox/mesa/lavapipe-like-metal.patch
+	sha256sum "$changes"
 	rm -rf "$w" && mkdir -p "$w" && tar -C "$w" -xf /opt/src/mesa-26.2.4.tar.xz
-	(cd "$w/mesa-26.2.4" && patch -p1 -s < /root/juicebox/mesa/lavapipe-like-metal.patch &&
+	(cd "$w/mesa-26.2.4" && patch -p1 -s < "$changes" &&
 		printf "[binaries]\nllvm-config = '/usr/lib/llvm-22/bin/llvm-config'\n" > native.ini &&
 		"$VIEW" meson setup build --native-file native.ini -Dprefix=/opt/juicebox-mesa -Dbuildtype=release -Dgallium-drivers= \
 			-Dvulkan-drivers=swrast -Dplatforms=x11,wayland -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false \
@@ -251,7 +253,8 @@ mesa() {
 		"$VIEW" ninja -C build -j "${JOBS:-8}" >> /root/mesa-build.log 2>&1 &&
 		"$VIEW" ninja -C build install >> /root/mesa-build.log 2>&1) ||
 		{ tail -30 /root/mesa-build.log; exit 1; }
-	rm -rf "$w" /root/mesa-build.log
+	# (mtlvk's pipelines are kept by the device's name, which stays the same: none made with the lavapipe before)
+	rm -rf "$w" /root/mesa-build.log /root/.cache/metal2vulkan-rt /root/.cache/mesa_shader_cache*
 	ls /opt/juicebox-mesa/share/vulkan/icd.d/
 }
 

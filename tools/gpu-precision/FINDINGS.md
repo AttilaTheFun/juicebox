@@ -461,7 +461,7 @@ outside the repository; the Mac's outputs stay with the session that measured th
 | Straight source-over onto sRGB is computed in float from the 12-bit destination and written the same way | 99.88% |
 | A linear sample of an sRGB texture is the exact sum of its 12-bit texels by weights in 1/256, rounded half up to 1/4095; its alpha to 1/4080 | 196,567 of 196,608 color values, alpha all |
 | Between two levels, a sample of an sRGB texture is the two levels' 12-bit values mixed by the level's fraction, rounded half up to 1/4095; one of RGBA8Unorm, to 1/4080 | levels-between.swift, 24 pairs of codes at 513 levels each: 36,936 of 36,936 color values, 49,248 of 49,248 |
-| A level that the shader names (`level(x)`) is cut to 1/64, not rounded to 1/256 | the same. **lavapipe doesn't do this yet**: it takes the level as it is given |
+| A level that the shader names (`level(x)`) is cut to 1/64, not rounded to 1/256 | the same. lavapipe does it too since 2026-12-29's change, for 2D textures, as measured |
 | In perspective, q = 1/w (float) has a plane as in `tile25`, and so has RN32(a · q); the pixel's value is RZ(plane of a·q) · rcp(RZ(plane of q)) | 48 random triangles, w from 0.5 to 20: 1/w within 1 ulp for over 90% of the pixels in 41 of them |
 | A triangle is not clipped at the viewport's edge | the same planes hold for triangles that leave it by up to 10% (farther wasn't measured) |
 | Which pixels small and thin triangles cover | 4,000 onto 256 × 256 pixels: juicebox's already identical |
