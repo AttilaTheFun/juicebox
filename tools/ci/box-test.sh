@@ -17,7 +17,7 @@ desktop='for i in $(seq 60); do pgrep -qx Dock && break; sleep 1; done; for i in
 
 juicebox-ci down > /dev/null 2>&1
 mkdir -p "$T"
-[ -x "$T/overlay-marks" ] || swiftc -O "$here/tools/image/overlay-marks.swift" -o "$T/overlay-marks" || exit 2
+[ -x "$T/overlay-marks" ] || swiftc -O -static-stdlib "$here/tools/image/overlay-marks.swift" -o "$T/overlay-marks" || exit 2
 "$T/overlay-marks" "$IMAGE" "$ROOT" || exit 1
 
 prepared() {
@@ -51,17 +51,18 @@ RIGHTS=-all,+chown,+dac_override,+fowner,+fsetid,+kill,+setgid,+setuid,+setpcap,
 box() {
 	local C P shot
 	echo "== in a box ($(date -u +%T))"
-	cc -static -O1 -o "$T/make-box" "$here/tools/box/make-box.c" || exit 2
+	cc -static -O1 -Wno-unused-result -o "$T/make-box" "$here/tools/box/make-box.c" || exit 2
 	echo 8192 > /proc/sys/fs/inotify/max_user_instances
 	rm -rf "$T/boxes"; mkdir -p "$T/boxes/one"; chown 501:20 "$T/boxes/one"
-	like_an_agents & local unshared=$!
+	like_an_agents &
 	for i in $(seq 50); do C=$(ps -eo pid=,args= | awk '$2 == "sleep" && $3 == 77777 { print $1; exit }'); [ -n "$C" ] && break; sleep 0.1; done
-	P=$("$T/make-box" "$C" one "$T/boxes" /usr /etc /opt "$here" "+$ROOT" "+$IMAGE") || { wrong "no box"; kill $unshared; return; }
+	[ -n "$C" ] || { wrong "no container"; return; }
+	P=$("$T/make-box" "$C" one "$T/boxes" /usr /etc /opt "$here" "+$ROOT" "+$IMAGE") || { wrong "no box"; kill -9 $C; return; }
 	P=$(awk '{ print $4 }' <<< "$P")   # (its number in the container)
 	inside() { nsenter -t "$C" -m -p -n setpriv --ambient-caps=-all --bounding-set=$RIGHTS --inh-caps=-all nsenter -t "$P" -U -m -p -n -i -u \
 		env -i HOME=/work PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin DPREFIX="$T/boxes/one/prefix" PREPARED="$IMAGE" ROOT="$ROOT" setsid -w sh -c 'cd /work && exec "$@"' in "$@" < /dev/null; }
 	mac() { inside "$here/tools/ci/juicebox-ci" run "$@"; }
-	inside "$here/tools/ci/juicebox-ci" up 240 || { wrong "it doesn't boot"; inside cat /run/box/second/log /var/tmp/juicebox-ci/boot.log | tail -20; kill $unshared; return; }
+	inside "$here/tools/ci/juicebox-ci" up 240 || { wrong "it doesn't boot"; inside cat /run/box/second/log /var/tmp/juicebox-ci/boot.log | tail -20; kill -9 $C; return; }
 	is "who runs there" "$(mac --timeout 60 -- /usr/bin/id -un)" tester
 	mac --timeout 200 -- /bin/bash -c 'echo "print(6 * 7)" > six.swift && xcrun swiftc six.swift -o six && ./six' | tail -1 | { read -r n; is "a program built there says" "$n" 42; [ $bad = 0 ]; } || bad=1
 	is "its file's owner, outside" "$(stat -c %u:%g "$T/boxes/one/work/six")" 0:0
@@ -74,7 +75,7 @@ box() {
 	inside sh -c 'mkdir -p /work/p && mount -t proc proc /work/p' 2> /dev/null && wrong "a /proc of its own was mounted" || ok "no /proc of its own"
 	inside umount /proc/kcore 2> /dev/null && wrong "a cover was taken away" || ok "a cover stays"
 	inside touch "$ROOT/box-was-here" 2> /dev/null && wrong "Apple's files were written" || ok "Apple's files can't be written"
-	kill $unshared; wait $unshared 2> /dev/null
+	kill -9 "$C"; wait   # (the first process of the container: everything in it ends with it, the box too)
 }
 
 for part in ${1:-prepared box}; do $part; done

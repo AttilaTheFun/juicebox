@@ -76,6 +76,12 @@ static void graft(const char *from, const char *to, int readonly, int isfile, in
 	must(syscall(SYS_move_mount, tree, "", AT_FDCWD, to, MOVE_MOUNT_F_EMPTY_PATH), "move_mount %s", to);
 	close(tree); close(fd);
 }
+// an absolute path without a step to . or ..
+static int plain(const char *p) {
+	if (p[0] != '/' || strlen(p) > 150) return 0;
+	for (const char *s = p; (s = strstr(s, "/.")); s++) if (!s[2] || s[2] == '/' || (s[2] == '.' && (!s[3] || s[3] == '/'))) return 0;
+	return 1;
+}
 static void dir(const char *p) { char b[512]; snprintf(b, sizeof b, "%s", p); for (char *s = b + 1; *s; s++) if (*s == '/') { *s = 0; mkdir(b, 0755); *s = '/'; } if (mkdir(b, 0755) && errno != EEXIST) die("mkdir %s", p); }
 #define N "/tmp"  // where the tree is built, in a mount namespace no one else is in
 // What is hidden of a /proc: what tells about the machine or steers it, and what only root may read (tester in the box is the
@@ -160,8 +166,8 @@ int main(int argc, char **argv) {
 	// the whole form: a name of small letters, digits and hyphens
 	if (argc < 4 || !argv[2][0] || strlen(argv[2]) > 40 || strspn(argv[2], "abcdefghijklmnopqrstuvwxyz0123456789-") != strlen(argv[2])) { fprintf(stderr, "make-box: a name of a-z, 0-9 and - only\n"); return 2; }
 	// the rest is said by whoever runs the container, never by an agent: the folder of the boxes, the system's folders
-	for (int i = 3; i < argc; i++) if (argv[i][i > 3 && argv[i][0] == '+'] != '/' || strstr(argv[i], "/.") || strlen(argv[i]) > 150) { fprintf(stderr, "make-box: %s: not a plain absolute path\n", argv[i]); return 2; }
-	const char *name = argv[2], *boxes = argv[3]; char *const *system = argv + 4; char from[256], to[256]; pid_t of = atoi(argv[1]);
+	for (int i = 3; i < argc; i++) if (!plain(argv[i] + (i > 3 && argv[i][0] == '+'))) { fprintf(stderr, "make-box: %s: not a plain absolute path\n", argv[i]); return 2; }
+	const char *name = argv[2], *boxes = argv[3]; char *const *system = argv + 4; char from[256], to[512]; pid_t of = atoi(argv[1]);
 	procfd = must(open("/proc", O_PATH | O_DIRECTORY | O_CLOEXEC), "/proc");
 	int container = must(syscall(SYS_pidfd_open, of, 0), "the container");
 	must(setns(container, CLONE_NEWNS), "the container's mounts");

@@ -8,6 +8,9 @@
 // An overlay in a user namespace reads its own marks only, as user.*, and doesn't take the first two at all: such a file would
 // be empty and such a folder would lack what is below. So those files and folders get their contents here, and an
 // opaque folder gets its mark in both forms. (What is deleted is a character device 0/0, which every overlay knows.)
+//
+// One redirect stays: a simulator runtime's Contents, whose folder is new and which points at its own path below. That is
+// 18 GB of Apple's files, and a box mounts them there itself (tools/ci/juicebox-ci, box_mounts).
 import Glibc
 
 // (Linux' own calls, which Swift's Glibc module leaves out)
@@ -39,15 +42,18 @@ func value(_ path: String, _ name: String) -> [UInt8] {
 
 /// The paths of a folder and what is in it with each of the marks, folders before their contents.
 struct Marks {
-	var metacopy: [String] = [], redirect: [String] = [], opaque: [String] = []
+	var metacopy: [String] = [], redirect: [String] = [], opaque: [String] = [], runtimes: [String] = []
+	private let top: String
 
-	init(in folder: String) { look(at: folder, folder: true) }
+	init(in folder: String) { top = folder; look(at: folder, folder: true) }
 
 	private mutating func look(at path: String, folder: Bool) {
 		for name in attributes(path) {
 			switch name {
 			case "trusted.overlay.metacopy": metacopy.append(path)
-			case "trusted.overlay.redirect" where folder: redirect.append(path)
+			case "trusted.overlay.redirect" where folder:
+				let same = value(path, name) == Array(path.utf8.dropFirst(top.utf8.count))
+				if same && path.hasSuffix(".simruntime/Contents") { runtimes.append(path) } else { redirect.append(path) }
 			case "trusted.overlay.opaque" where value(path, name) == Array("y".utf8): opaque.append(path)
 			default: break
 			}
@@ -113,6 +119,6 @@ var after = Marks(in: upper)
 for path in after.opaque where value(path, "user.overlay.opaque") != Array("y".utf8) {
 	guard lsetxattr(path, "user.overlay.opaque", "y", 1, 0) == 0 else { fail(path) }
 }
-print("\(before.metacopy.count) files and \(before.redirect.count) folders got their contents; \(after.opaque.count) folders hide the ones below")
+print("\(before.metacopy.count) files and \(before.redirect.count) folders got their contents; \(after.opaque.count) folders hide the ones below, \(after.runtimes.count) runtimes are left to be mounted")
 for path in after.metacopy + after.redirect { print("left: \(path)") }
 exit(after.metacopy.isEmpty && after.redirect.isEmpty ? 0 : 1)
