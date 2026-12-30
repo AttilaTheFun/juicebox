@@ -1,163 +1,26 @@
-# juicebox's CI (Logan, 2026-12-16: ad hoc only), dispatched by hand on Nimbus' `ci` runner (local/ci: Apple's root,
-# Xcode and the iOS runtime are in the image). run=verify builds this checkout's Darling (at DARLING_PIN), mtlvk and
-# applehost over the image's and checks what juicebox must do: macOS boots with no boot windows left, twice; Apple's
-# programs see the processor's features, a clock in order, and read text and QR codes as a Mac does; three Swift
-# packages build and pass their tests in macOS. run=release does that, then gives the next CI image's recipe pinned
-# to the verified commit (a fresh lease of the current image; build, check, record, clean), for an admin to build
-# and save into Nimbus' private store; Logan approves it before any setting uses it. Nothing leaves Nimbus: no
-# artifacts, no releases, no packages; the run's log and summary are text. No secrets.
+# juicebox's check before a merge, one of its two CI jobs (the other is release.yml's; Logan, 2026-12-30): each pull
+# request, on Nimbus' `ci` runner (local/ci: Apple's root, Xcode and the iOS runtime are in the image). Its steps are
+# .github/actions/verify's, shared with the release. Nothing leaves Nimbus: no artifacts, no packages; the run's log is
+# text. No secrets. A change to the documents alone runs nothing, a draft only once it's ready for review; a new push
+# ends the run of the one before.
 name: ci
 on:
-  workflow_dispatch:
-    inputs:
-      run:
-        description: verify, or release (verify, then the next CI image's recipe, pinned to this commit)
-        type: choice
-        options: [verify, release]
-        default: verify
-      base:
-        description: The image the next one is built on (release)
-        type: string
-        default: local/ci:6
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore: ["**.md"]
 permissions:
   contents: read
 concurrency:
-  group: juicebox-ci
-  cancel-in-progress: false
+  group: juicebox-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 jobs:
-  ci:
+  pr:
+    # (a fork's code never runs on Nimbus)
+    if: github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
     runs-on: [self-hosted, ci]
     timeout-minutes: 60
     env:
       JOBS: "8"
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      # The image this job runs on (what's tested below is this checkout, built and installed over it), and the kernel:
-      # the plain one has no process_vm_readv (S66), the one with virtualization has.
-      - name: The image and the kernel
-        run: |
-          head -1 /etc/ci-image; uname -r
-          zcat /proc/config.gz | grep CONFIG_CROSS_MEMORY_ATTACH || true
-      # (a script that lost its execute bit is passed over on PATH for the image's older copy: #193)
-      - name: CI's scripts are executable
-        run: |
-          lost=$(git grep -lI '^#!' -- tools/ci | xargs git ls-files -s -- | grep -v '^100755' || true)
-          [ -z "$lost" ] || { echo "::error::not executable: $lost"; exit 1; }
-      - name: Build and install this checkout (Darling at DARLING_PIN, mtlvk, applehost)
-        run: |
-          tools/ci/with-build-packages bash install.sh "$RUNNER_TEMP/darling" > "$RUNNER_TEMP/install.log" 2>&1 || { tail -40 "$RUNNER_TEMP/install.log"; exit 1; }
-          patchelf --set-interpreter /opt/darling-glibc/ld-linux-aarch64.so.1 --set-rpath /opt/darling-glibc /usr/local/libexec/darling/usr/libexec/darling/mldr
-          echo "$GITHUB_WORKSPACE/tools/ci" >> "$GITHUB_PATH"
-      # (the image's lavapipe is that of the commit it was built from: #241's test met the one without #241's change)
-      - name: Build and install this checkout's lavapipe
-        run: tools/image/build-ci.sh mesa
-      # (each boot checked by its own log: a "No boot windows available" logged after that boot began, not an earlier one)
-      - name: Runtime tools (runtime/, built and tested on Linux)
-        run: |
-          cd runtime
-          swift build -j "$JOBS" --build-tests
-          swift test --skip-build
-      - name: Boots (twice; no boot windows left after login)
-        run: |
-          for boot in 1 2; do
-            juicebox-ci down || true
-            export BOOT_START=$(date +%s)
-            juicebox-ci up
-            sleep 45
-            juicebox-ci run --timeout 120 -e BOOT_START -- /bin/bash -c 'log show --start "$(date -j -f %s "$BOOT_START" "+%Y-%m-%d %H:%M:%S")" --predicate "eventMessage CONTAINS \"oot windows\"" | grep "No boot windows available"'
-          done
-      - name: Apple's programs (processor features, clock, text and QR)
-        run: |
-          juicebox-ci run --timeout 300 -- /bin/bash -c 'cd tools/calls && xcrun clang -O1 -o /tmp/hw-optional hw-optional.c && /tmp/hw-optional && xcrun clang -O1 -o /tmp/kernel-clock kernel-clock.c && /tmp/kernel-clock'
-          juicebox-ci run --timeout 300 -- /bin/bash -c 'xcrun swiftc -O -o /tmp/text-and-qr tools/vision/text-and-qr.swift && /tmp/text-and-qr'
-          juicebox-ci run --timeout 300 -- /bin/bash -c 'xcrun clang -O1 -o /tmp/except-closed-fd tools/kqueue/except-closed-fd.c && /tmp/except-closed-fd'
-          juicebox-ci run --timeout 300 -- /bin/bash -c 'xcrun clang -O1 -o /tmp/sock-connect-race tools/network/sock-connect-race.c && /tmp/sock-connect-race 2000'
-      # Tests of what went wrong before; each exits 0 as on a Mac.
-      - name: Kernel, files and graphics (tools/calls, tools/surfaces, tools/metal)
-        run: |
-          check() { # <time limit> <source> [clang's arguments]
-            local limit=$1 source=$2; shift 2
-            echo "== $source"
-            juicebox-ci run --timeout "$limit" -- /bin/bash -c 't=/tmp/$(basename "$1"); s=$1; shift; xcrun clang -O1 -fobjc-arc -o "$t" "$s" "$@" && cd /tmp && "$t"' check "$source" "$@"
-          }
-          for t in quarantine data-volume many-events abort-group proc-exit-race timer-due-now signal-during-exec interrupted-send signalled-while-suspending suspend-ending-thread close-unread close-wakes close-reuse spawn-fileport first-wait-during-fork message-order workloop-messages host-side-links large-signature session-inheritance descriptor-limit machdup workloop-sync shared-memory-numbers cpu-usage cancel-rounds killed-while-receiving many-file-ids dirty-flag memory-limit handler-masks interrupted-reply ignored-signals process-group named-descriptors calendar-clock connection-timeout own-registers process-owners; do
-            check 240 "tools/calls/$t.c"
-          done
-          juicebox-ci run --root --timeout 60 -- /tmp/memory-limit.c
-          # (a job's folders by the path the Mac has for them)
-          juicebox-ci run --timeout 60 -- /bin/bash -c 'echo hello > "$RUNNER_TEMP/from-the-mac"'
-          grep -qx hello "$RUNNER_TEMP/from-the-mac"
-          # (Bazel's caches, where the runner's ~/.bazelrc names them)
-          juicebox-ci run --timeout 60 -- /bin/bash -c 'for d in $(grep -oE "_cache=/var/cache/[^ ]+" ~/.bazelrc | cut -d= -f2); do echo "$d"; [ -w "$d" ] || exit 1; done'
-          juicebox-ci run --timeout 60 -- tools/calls/ps-cpu.sh
-          tools/calls/pid-limit.sh
-          tools/calls/orphan-numbers.sh
-          # (it boots among many mounts of its own, and ends that boot)
-          tools/calls/many-mounts.sh
-          # (it ends the server and leaves a new boot behind)
-          tools/calls/server-ended.sh
-          tools/calls/locked-login.sh
-          juicebox-ci run --timeout 240 -- tools/calls/gatekeeper.sh
-          juicebox-ci run --timeout 240 -- tools/calls/container-path.sh
-          juicebox-ci run --timeout 240 -- /bin/bash -c 'xcrun swiftc -O -o /tmp/window-shadows tools/appkit/window-shadows.swift && /tmp/window-shadows'
-          juicebox-ci run --timeout 700 -- /bin/bash -c 'U=$(xcrun simctl list devices available | grep "iPhone 17 (" | head -1 | grep -oE "[0-9A-F-]{36}"); xcrun simctl boot "$U"; xcrun simctl bootstatus "$U" > /dev/null; tools/calls/interrupted-sim.sh "$U" 20; r=$?; xcrun simctl shutdown "$U"; exit $r'
-          check 60 tools/surfaces/surface-unmap.c -framework IOSurface -framework CoreFoundation
-          check 120 tools/metal/buffers-freed.m -framework Foundation -framework Metal
-          check 240 tools/metal/own-memory.m -framework Foundation -framework Metal
-          # (a texture's mipmap levels and slices, a sampler's levels: ci:30 and after)
-          juicebox-ci run --timeout 240 -- /bin/bash -c 'xcrun swiftc -O -o /tmp/texture-levels tools/metal/texture-levels.swift && /tmp/texture-levels'
-      - name: Swift packages in macOS (build_tools, server_kit, swift_sql)
-        env:
-          DARLING_FDCHECK: log
-        run: |
-          set -o pipefail
-          swiftc -O tools/ci/hang-sampler.swift -o "$RUNNER_TEMP/hang-sampler"
-          "$RUNNER_TEMP/hang-sampler" --after 300 --out "$RUNNER_TEMP/hang" &
-          sampler=$!
-          trap 'kill $sampler 2>/dev/null' EXIT
-          for r in build_tools server_kit swift_sql; do
-            git clone -q --depth 1 "https://github.com/AttilaTheFun/$r.git" "$RUNNER_TEMP/$r"
-            cd "$RUNNER_TEMP/$r"
-            timeout 900 juicebox-ci run --timeout 840 -e DARLING_FDCHECK -- swift build -j 8 --build-tests 2>&1 | tee -a "$RUNNER_TEMP/swift.log"
-            timeout 900 juicebox-ci run --timeout 840 -e DARLING_FDCHECK -- swift test --skip-build 2>&1 | tee -a "$RUNNER_TEMP/swift.log"
-          done
-          if grep -q 'darling fdcheck' "$RUNNER_TEMP/swift.log"; then
-            echo "::warning::stray closes of Darling's descriptors (juicebox#179): $(grep -c 'darling fdcheck' "$RUNNER_TEMP/swift.log")"
-          fi
-      - name: Hung commands' snapshots (juicebox#179)
-        if: always()
-        run: |
-          for f in "$RUNNER_TEMP"/hang/sample-*.txt; do
-            [ -f "$f" ] || continue
-            echo "::group::$(head -1 "$f")"; cat "$f"; echo "::endgroup::"
-          done
-      - if: always()
-        run: juicebox-ci down || true
-      # The next CI image (release): this run's verified commit, built as ci:5 and ci:6 were on a fresh lease of the
-      # current image at the CI labels' largest disk (320 GB), on which only tools/image/build-ci.sh runs (juicebox at this
-      # commit, check, record, clean). Never this runner, which has booted macOS and run tests (an image saved from such a
-      # container came up black: ci:5). A job can't lease or save today (no nimbus CLI in the image, no CI grant for it,
-      # no admin key), so the run ends with the recipe, pinned to this commit, in its summary: an admin (or an agent)
-      # builds the lease from it, and an admin saves it (`container-save <lease> --name local/ci:N`).
-      - name: Next CI image (release), its recipe pinned to this verified commit
-        if: inputs.run == 'release'
-        env:
-          BASE: ${{ inputs.base }}
-        run: |
-          base_digest=$(sed -n 's/^nimbus-base //p' /etc/ci-image)
-          {
-            echo "### Next CI image from juicebox $GITHUB_SHA (verified by run $GITHUB_RUN_ID)"
-            echo "1. Lease a container of \`$BASE\`: 8 CPUs, 16 GB, 320 GB disk, virtualization and Rosetta on; nothing else runs on it."
-            echo "2. On it, as root (N: the tag it will be saved as, in step 3):"
-            echo '```'
-            echo "cd /root/juicebox && git fetch -q origin && git show $GITHUB_SHA:tools/image/build-ci.sh > /root/build-ci.sh && chmod +x /root/build-ci.sh"
-            echo "JOBS=8 /root/build-ci.sh juicebox $GITHUB_SHA"
-            echo "/root/build-ci.sh mesa"
-            echo "patchelf --set-interpreter /opt/darling-glibc/ld-linux-aarch64.so.1 --set-rpath /opt/darling-glibc /usr/local/libexec/darling/usr/libexec/darling/mldr"
-            echo "/root/build-ci.sh apksim"
-            echo "/root/build-ci.sh node"
-            echo "/root/build-ci.sh check && /root/build-ci.sh record $base_digest local/ci:N && /root/build-ci.sh clean && rm -f /root/build-ci.sh && cat /etc/ci-image"
-            echo '```'
-            echo "3. Admin: \`container-save <lease> --name local/ci:N\` (Nimbus' private store only)."
-            echo "4. Verify on leases of the saved image (warm boots, isomer's proofs, canary); Logan approves before any setting uses it."
-          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: ./.github/actions/verify

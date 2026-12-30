@@ -1,0 +1,100 @@
+== user-ids as root
+a user
+  setgid(20) = 0, uid 0 euid 0 gid 20 egid 20
+  setuid(501) = 0, uid 501 euid 501 gid 20 egid 20
+  setuid(0) = -1 EPERM, uid 501 euid 501 gid 20 egid 20
+  seteuid(0) = -1 EPERM, uid 501 euid 501 gid 20 egid 20
+  setreuid(0, 0) = -1 EPERM, uid 501 euid 501 gid 20 egid 20
+  setreuid(-1, 0) = -1 EPERM, uid 501 euid 501 gid 20 egid 20
+  setuid(502) = -1 EPERM, uid 501 euid 501 gid 20 egid 20
+  setgid(0) = -1 EPERM, uid 501 euid 501 gid 20 egid 20
+  setegid(80) = -1 EPERM, uid 501 euid 501 gid 20 egid 20
+  setregid(0, 0) = -1 EPERM, uid 501 euid 501 gid 20 egid 20
+  setuid(501) = 0, uid 501 euid 501 gid 20 egid 20
+  seteuid(501) = 0, uid 501 euid 501 gid 20 egid 20
+  setgid(20) = 0, uid 501 euid 501 gid 20 egid 20
+root for a while as a user
+  seteuid(501) = 0, uid 0 euid 501 gid 0 egid 0
+  seteuid(502) = -1 EPERM, uid 0 euid 501 gid 0 egid 0
+  setgid(20) = -1 EPERM, uid 0 euid 501 gid 0 egid 0
+  seteuid(0) = 0, uid 0 euid 0 gid 0 egid 0
+  seteuid(502) = 0, uid 0 euid 502 gid 0 egid 0
+  setuid(0) = 0, uid 0 euid 0 gid 0 egid 0
+  seteuid(501) = 0, uid 0 euid 501 gid 0 egid 0
+  setuid(501) = -1 EPERM, uid 0 euid 501 gid 0 egid 0
+  seteuid(0) = 0, uid 0 euid 0 gid 0 egid 0
+setreuid
+  setreuid(0, 501) = 0, uid 0 euid 501 gid 0 egid 0
+  seteuid(0) = 0, uid 0 euid 0 gid 0 egid 0
+  setreuid(-1, 501) = 0, uid 0 euid 501 gid 0 egid 0
+  seteuid(0) = 0, uid 0 euid 0 gid 0 egid 0
+  setreuid(501, 501) = 0, uid 501 euid 501 gid 0 egid 0
+  setreuid(0, 0) = -1 EPERM, uid 501 euid 501 gid 0 egid 0
+setreuid both
+  setregid(20, 20) = 0, uid 0 euid 0 gid 20 egid 20
+  setreuid(501, 501) = 0, uid 501 euid 501 gid 20 egid 20
+  setreuid(501, 0) = -1 EPERM, uid 501 euid 501 gid 20 egid 20
+  seteuid(0) = -1 EPERM, uid 501 euid 501 gid 20 egid 20
+  setregid(0, 20) = -1 EPERM, uid 501 euid 501 gid 20 egid 20
+a child keeps the way back
+  seteuid(501) = 0, uid 0 euid 501 gid 0 egid 0
+  seteuid(0) = 0, uid 0 euid 0 gid 0 egid 0
+the user it already is, as loginwindow asks
+  seteuid(501) = 0, uid 0 euid 501 gid 0 egid 0
+  seteuid(501) = -1 EPERM, uid 0 euid 501 gid 0 egid 0
+  setuid(501) = -1 EPERM, uid 0 euid 501 gid 0 egid 0
+  seteuid(0) = 0, uid 0 euid 0 gid 0 egid 0
+a program started as a user has none
+  setegid(20) = 0, uid 0 euid 0 gid 0 egid 20
+  seteuid(501) = 0, uid 0 euid 501 gid 0 egid 20
+  after exec: seteuid 0 allowed (0, 0)
+  after exec: setuid 0 allowed (0, 0)
+== thread-ids as root
+settid as 0
+  pthread_setugid_np(KAUTH_UID_NONE, KAUTH_GID_NONE) = -1 Operation not permitted; uid 0 euid 0 gid 0 egid 0; assumed: No such process 7 7
+  pthread_setugid_np(501, 20) = 0; uid 501 euid 501 gid 20 egid 20; assumed: yes 501 20
+  another thread meanwhile = 0; uid 0 euid 0 gid 0 egid 0; assumed: No such process 7 7
+  pthread_setugid_np(502, 12) = 0; uid 502 euid 502 gid 12 egid 12; assumed: yes 502 12
+  after the other thread = 0; uid 501 euid 501 gid 20 egid 20; assumed: yes 501 20
+  a thread that it started = 0; uid 501 euid 501 gid 20 egid 20; assumed: yes 501 20
+  1000 threads that it started: 1000 with the identity, 0 without
+  1000 threads that those started: 1000 with the identity, 0 without
+  a workqueue thread = 0; uid 501 euid 501 gid 20 egid 20; assumed: yes 501 20
+  a workqueue thread = 0; uid 0 euid 0 gid 0 egid 0; assumed: No such process 7 7
+  a child of fork() = 0; uid 501 euid 501 gid 20 egid 20; assumed: No such process 7 7
+  seteuid(0) = -1 Operation not permitted; uid 501 euid 501 gid 20 egid 20; assumed: No such process 7 7
+  pthread_setugid_np(502, 20) = -1 Operation not permitted; uid 501 euid 501 gid 20 egid 20; assumed: No such process 7 7
+  a program that it starts: 501
+  pthread_setugid_np(502, 20) = -1 Operation not permitted; uid 501 euid 501 gid 20 egid 20; assumed: yes 501 20
+  seteuid(501) = 0; uid 501 euid 501 gid 20 egid 20; assumed: yes 501 20
+  seteuid(0) = 0; uid 501 euid 501 gid 20 egid 20; assumed: yes 501 20
+  pthread_setugid_np(KAUTH_UID_NONE, KAUTH_GID_NONE) = 0; uid 0 euid 0 gid 0 egid 0; assumed: No such process 7 7
+  pthread_setugid_np(KAUTH_UID_NONE, KAUTH_GID_NONE) = -1 Operation not permitted; uid 0 euid 0 gid 0 egid 0; assumed: No such process 7 7
+  a thousand times = 0; uid 0 euid 0 gid 0 egid 0; assumed: No such process 7 7
+  1000 threads after it was given up: 0 with the identity, 1000 without
+  pthread_setugid_np(0, 0) = 0; uid 0 euid 0 gid 0 egid 0; assumed: yes 0 0
+== thread-ids as a user
+settid as 501
+  pthread_setugid_np(KAUTH_UID_NONE, KAUTH_GID_NONE) = -1 Operation not permitted; uid 501 euid 501 gid 20 egid 20; assumed: No such process 7 7
+  pthread_setugid_np(501, 20) = -1 Operation not permitted; uid 501 euid 501 gid 20 egid 20; assumed: No such process 7 7
+  another thread meanwhile = 0; uid 501 euid 501 gid 20 egid 20; assumed: No such process 7 7
+  pthread_setugid_np(502, 12) = -1 Operation not permitted; uid 501 euid 501 gid 20 egid 20; assumed: No such process 7 7
+  after the other thread = 0; uid 501 euid 501 gid 20 egid 20; assumed: No such process 7 7
+  a thread that it started = 0; uid 501 euid 501 gid 20 egid 20; assumed: No such process 7 7
+  1000 threads that it started: 0 with the identity, 1000 without
+  1000 threads that those started: 0 with the identity, 1000 without
+  a workqueue thread = 0; uid 501 euid 501 gid 20 egid 20; assumed: No such process 7 7
+  a workqueue thread = 0; uid 501 euid 501 gid 20 egid 20; assumed: No such process 7 7
+  a child of fork() = 0; uid 501 euid 501 gid 20 egid 20; assumed: No such process 7 7
+  seteuid(0) = -1 Operation not permitted; uid 501 euid 501 gid 20 egid 20; assumed: No such process 7 7
+  pthread_setugid_np(502, 20) = -1 Operation not permitted; uid 501 euid 501 gid 20 egid 20; assumed: No such process 7 7
+  a program that it starts: 501
+  pthread_setugid_np(502, 20) = -1 Operation not permitted; uid 501 euid 501 gid 20 egid 20; assumed: No such process 7 7
+  seteuid(501) = 0; uid 501 euid 501 gid 20 egid 20; assumed: No such process 7 7
+  seteuid(0) = -1 Operation not permitted; uid 501 euid 501 gid 20 egid 20; assumed: No such process 7 7
+  pthread_setugid_np(KAUTH_UID_NONE, KAUTH_GID_NONE) = -1 Operation not permitted; uid 501 euid 501 gid 20 egid 20; assumed: No such process 7 7
+  pthread_setugid_np(KAUTH_UID_NONE, KAUTH_GID_NONE) = -1 Operation not permitted; uid 501 euid 501 gid 20 egid 20; assumed: No such process 7 7
+  -1 = -1 Undefined error: 0; uid 501 euid 501 gid 20 egid 20; assumed: No such process 7 7
+  a thousand times = 0; uid 501 euid 501 gid 20 egid 20; assumed: No such process 7 7
+  1000 threads after it was given up: 0 with the identity, 1000 without
+  pthread_setugid_np(0, 0) = -1 Operation not permitted; uid 501 euid 501 gid 20 egid 20; assumed: No such process 7 7

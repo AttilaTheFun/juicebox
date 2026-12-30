@@ -9,6 +9,8 @@ End state:
 - **Other platforms:** Linux, web, Windows and Android jobs run in Nimbus's Linux, Chromium, Wine and Waydroid
   images.
 - **Mac VMs:** they stay only for agents' interactive leases.
+- **Two jobs per repository** (Logan, 2026-12-30): one before a merge, one started by hand to prepare a release, each in
+  one container that leases nothing. What the container can't do yet is fixed in juicebox or Nimbus, not worked around.
 
 The starting point is Manager's inventory of 203 jobs in 20 repos (2026-12-11). Of those:
 - 43 already run in Nimbus Linux containers;
@@ -16,20 +18,20 @@ The starting point is Manager's inventory of 203 jobs in 20 repos (2026-12-11). 
 - 2 use the old agent-sim labels;
 - 147 run on GitHub.
 
-## What still needs a real Mac (2026-12-24)
+## What still needs a real Mac (2026-12-30)
 
-Read from the workflows on each repository's main branch. Logan's order (2026-12-23): the open gaps and these jobs
-before January; speed after.
+Read from each repository's main branch on that day. The order is burndown.md's ("What a Mac refuses and juicebox doesn't
+yet").
 
 | Repository | What still runs on a Mac | What it waits for |
 |---|---|---|
-| visor | `release`: the Mac's tests and pictures, the Apple builds, the signed apps opened. `screenshots`: the iPhone's | S1, S15, S16 (simulator); class C; class A |
-| isomer, playground | The iPhone's and the Mac's pictures (isomer's tests too) and the Apple builds; isomer's benchmark builds | S1, S15, S16; class C; class B |
-| nimbus | One test (`sandbox-exec` and sshd: Juicebox.swift's `vmOnly`); the network test; `sign-parity` | By design (D1 to D4). The proof moved on 2026-12-24 (nimbus#656) |
-| shireworks | The install check; `sign-parity`. The proof's pictures moved on 2026-12-24 (shireworks#730) | By design: D3; D1, D2 |
+| shireworks | The install check of a downloaded update | D3: quarantine, then the App Sandbox; and the process at the other end of a socket (`LOCAL_PEERPID`, `LOCAL_PEERTOKEN`) |
+| nimbus | One test (`sandbox-exec` and sshd: Juicebox.swift's `vmOnly`); the network test | D3's sandbox; D4, which moves to the app's own first start after an update |
+| three | The proof's pictures | Nothing here: it ran on `local/ci:32`, and its comparison is being moved to the Mac's own frames |
 | p2prc | `release`'s proof: two simulators and Safari | Its clients talk to P2PRC's live nodes and TURN server, and a CI container has no network interface, only an HTTP proxy. It passes in juicebox on a lease, which has a network; not tried without one. Either the proof brings its own nodes and TURN on loopback, or the Mac gets the proxy as its system setting |
+| isomer, shaker | `run: icons`, by hand when an icon changes | Leaves CI: the icon is drawn on a leased Mac and committed |
 
-Moved over since the last list: overcast's proof (overcast#37, 27 pictures) and nimbus' (nimbus#656, 23), both 2026-12-24; swift_sql's `release` tests (its macOS half runs in juicebox alone now); open_router_cli's `test` (2026-12-24, on ci:16: all 130 tests), safari_migrator's `verify` (passed 2026-12-23, run 51342117118), github_drive's `verify` (2026-12-23: 15 of 15 tests, its pictures as v0.1.1's in every
+Moved over by 2026-12-24: overcast's proof (overcast#37, 27 pictures) and nimbus' (nimbus#656, 23), both 2026-12-24; swift_sql's `release` tests (its macOS half runs in juicebox alone now); open_router_cli's `test` (2026-12-24, on ci:16: all 130 tests), safari_migrator's `verify` (passed 2026-12-23, run 51342117118), github_drive's `verify` (2026-12-23: 15 of 15 tests, its pictures as v0.1.1's in every
 pixel; `verify-release` has the same steps and hasn't run yet), images' `verify` (passed in juicebox 2026-12-23) and communication's `release` tests (its
 workflow is on juicebox; no release has run it yet).
 
@@ -143,7 +145,7 @@ Proof of parity:
 Where it stands (2026-12-28, burndown.md's S72): ten apps get a Mac's verdicts and exit codes from `codesign`, `spctl`
 and `stapler`: notarized, changed program, changed `Info.plist`, a file added, no signature, ad hoc, no ticket,
 quarantined, and Apple's own. `tools/calls/gatekeeper.sh` repeats the part that needs no notarized app. Not tried: a
-changed nested framework, an expired or revoked certificate, wrong entitlements. AMFI's checks at launch stay with a Mac (D1).
+changed nested framework, an expired or revoked certificate, wrong entitlements. AMFI's checks at launch are a gap (D1).
 - The release jobs move only after the corpus has passed and one real release has shadowed cleanly.
 
 ### B. Release builds made with Xcode itself
