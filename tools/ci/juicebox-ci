@@ -22,10 +22,14 @@
 #   juicebox-ci unlocked         succeeds only if there is a desktop session and its screen isn't locked. Ask before
 #                                picturing the screen: behind a lock, `screencapture` of all of it pictures the lock
 #                                screen and still succeeds.
-# Paths: ROOT (Apple's root, default /root/macos2/root), DPREFIX (Darling's prefix, as boot.sh's), JUICEBOX (default the checkout this is in).
+# Paths: ROOT (Apple's root, default the one of the disk at /opt/apple/system, else /root/macos2/root), PREPARED (macOS as its
+# first start left it, default the disk's at /opt/apple/prepared, else none: tools/harness/layers.sh), DPREFIX (Darling's
+# prefix, as boot.sh's), JUICEBOX (default the checkout this is in).
 # Prototype (2026-12-11): to become a Swift executable once its shape settles (Logan's tooling rule).
 set -uo pipefail
-ROOT=${ROOT:-/root/macos2/root}
+[ -n "${ROOT:-}" ] || { ROOT=/opt/apple/system/root; [ -d "$ROOT" ] || ROOT=/root/macos2/root; }
+[ -n "${PREPARED+x}" ] || { PREPARED=/opt/apple/prepared/root; [ -d "$PREPARED" ] || PREPARED=; }
+export PREPARED
 DPREFIX=${DPREFIX:-$HOME/.macos-prefix}   # as boot.sh's
 # (through the link an image puts on PATH, /usr/local/bin/juicebox-ci: the checkout is where the link leads)
 JUICEBOX=${JUICEBOX:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)}
@@ -90,11 +94,16 @@ up() {
 	fi
 	down > /dev/null 2>&1
 	mkdir -p "$Q" && chmod 1777 "$Q" && rm -f "$Q"/*
-	agent_script > "$ROOT/private/var/db/agent-sim-run.sh"
+	. "$JUICEBOX/tools/harness/layers.sh"
+	[ ! -f "$JUICEBOX/disks" ] || layers_fit "$JUICEBOX/disks" || exit 2
+	prefix_folder private/var/db
+	agent_script > "$DPREFIX/private/var/db/agent-sim-run.sh"
+	chmod 755 "$DPREFIX/private/var/db/agent-sim-run.sh"
 	# Nimbus' CI writes its Bazel cache settings into root's ~/.bazelrc and ~/.netrc (the remote cache, and a populate
 	# job's write grant): the same for tester, whose Bazel the steps run
 	# (tester's home is in Darling's prefix, the writable layer over Apple's root)
 	local th="$DPREFIX/Users/tester"
+	prefix_folder Users/tester
 	for f in .bazelrc .netrc; do
 		[ -f "$HOME/$f" ] && cp "$HOME/$f" "$th/$f" && chown 501:20 "$th/$f" && chmod 600 "$th/$f"
 	done
@@ -103,23 +112,37 @@ up() {
 	if [ -f "$th/.bazelrc" ]; then
 		grep -oE -- '--rep[a-z_]*_cache=/var/cache/[A-Za-z0-9._/-]+' "$th/.bazelrc" | sed 's/^[^=]*=//' | while read -r cache; do
 			case $cache in *..*) continue ;; esac
-			mkdir -p "$DPREFIX/private$cache" && chown 501:20 "$DPREFIX/private$cache"
+			prefix_folder "private$cache" && chown 501:20 "$DPREFIX/private$cache"
 		done
 	fi
-	chmod 755 "$ROOT/private/var/db/agent-sim-run.sh"
+	# In a box (a sandbox without rights outside itself; docs/box.md) its maker keeps a process waiting that becomes the
+	# first program it is told: darlingserver's place for launchd. One box, one boot.
+	if [ -p /run/box/start ]; then
+		printf '%s\0' "$(command -v darlingserver || echo /usr/local/bin/darlingserver)" --init-place > /run/box/start
+		for ((i = 0; i < 50; i++)); do [ -S /run/box/second/socket ] && break; sleep 0.1; done
+		[ -S /run/box/second/socket ] || die "the box's second process isn't ready: $(cat /run/box/second/log 2>/dev/null)"
+	elif [ -d /run/box/second ]; then
+		die "this box has had its boot: make a new one"
+	fi
+	if in_box; then box_runtimes || die "the simulator's runtime can't be prepared for this box"; fi
 	# (boot.sh ends the boot after its seconds: a day, which no job outlasts)
 	setsid bash "$JUICEBOX/boot.sh" "$ROOT" /sbin/launchd 86400 > "$Q/boot.log" 2>&1 < /dev/null &
 	echo $! > "$PIDFILE"
 	local s=$SECONDS
 	while [ ! -f "$Q/ready" ]; do
 		kill -0 "$(cat "$PIDFILE")" 2>/dev/null || { tail -20 "$Q/boot.log" >&2; die "the boot ended before its agent answered"; }
+		! server_failed || { tail -20 "$Q/boot.log" >&2; down > /dev/null 2>&1; die "darlingserver ended during its start"; }
 		[ $((SECONDS - s)) -lt "$wait" ] || die "no answer from the boot's agent after ${wait} s"
 		sleep 1
 	done
 	watch_server
 	# (what the boot goes on without, such as the GPU's host in a checkout that build-darling.sh hasn't built)
 	grep -a '^boot\.sh: ' "$Q/boot.log" >&2 || true
-	host_owners || echo "juicebox-ci: the host's files keep root for an owner: tester can't write them" >&2
+	if in_box; then
+		box_mounts || echo "juicebox-ci: the simulator's runtime has no mount of its own; simulators won't start" >&2
+	else
+		host_owners || echo "juicebox-ci: the host's files keep root for an owner: tester can't write them" >&2
+	fi
 	# (which source the kernel side of this boot is from, for whoever reads the job's log; an image up to ci:31 has no such line)
 	LC_ALL=C grep -aoE -m1 'applehost built from juicebox [0-9a-z-]+, Darling [0-9a-z]+' /usr/local/libexec/darling/usr/libexec/darling/applehost || true
 	echo "juicebox-ci: up after $((SECONDS - s)) s"
@@ -127,6 +150,8 @@ up() {
 
 # (a zombie has ended too: where nothing reaps it, it stayed and a run waited for its whole limit)
 server_runs() { ps -o stat= -C darlingserver | grep -qv '^Z'; }
+# (during a start it is the launcher's child, which doesn't notice its end)
+server_failed() { local l; l=$(pgrep -d, -x darling) && ps -o stat=,args= --ppid "$l" | grep -q '^Z.*darlingserver'; }
 
 # How darlingserver ends, for whoever finds it gone: into the queue's `server-ended.<boot's process ID>` (its own: an old
 # boot's watcher can write after `up` has emptied the queue for a new one). It isn't a child of ours, but its zombie's
@@ -181,6 +206,35 @@ server_ended() {
 	local i said; said=$Q/server-ended.$(cat "$PIDFILE" 2>/dev/null)
 	for ((i = 0; i < 20; i++)); do [ -f "$said" ] && break; sleep 0.1; done
 	cat "$said" 2>/dev/null || echo "darlingserver ended"
+}
+
+# A box: a user namespace in which root is an ordinary user outside, and whose maker has given root's and tester's files
+# to the other already (its map swaps the two).
+in_box() { awk '$1 == 0 && $2 == 501 { found = 1 } END { exit !found }' /proc/self/uid_map; }
+
+# In a box the simulator's runtime needs a mount of its own, from Apple's root: its service renames the folder it is in at
+# the first use, and an overlay in a user namespace can't rename a folder that is a lower layer's. So the prefix has that
+# folder all to itself (marked as hiding the ones below), with an empty Contents, before the boot; and the boot's own mount
+# namespace, the only one that sees macOS' files, gets the runtime's Contents mounted there.
+RUNTIMES=Library/Developer/CoreSimulator/Profiles/Runtimes
+box_runtimes() {
+	local at ours
+	for at in "$ROOT/$RUNTIMES"/*.simruntime; do
+		[ -d "$at/Contents" ] || continue
+		ours=$RUNTIMES/$(basename "$at")
+		[ ! -d "$DPREFIX/$ours/Contents" ] || rmdir "$DPREFIX/$ours/Contents" 2>/dev/null || rm -rf "${DPREFIX:?}/$ours/Contents"
+		prefix_folder "$ours/Contents" || return 1
+		python3 -c 'import os, sys; os.setxattr(sys.argv[1], "user.overlay.opaque", b"y")' "$DPREFIX/$ours" || return 1
+	done
+}
+box_mounts() {
+	local pid at
+	pid=$(ps -eo pid=,args= | awk '$2 == "/sbin/launchd" {print $1; exit}')
+	[ -n "$pid" ] || return 1
+	for at in "$ROOT/$RUNTIMES"/*.simruntime; do
+		[ -d "$at/Contents" ] || continue
+		nsenter -t "$pid" -m mount --bind "$at/Contents" "$DPREFIX${at#"$ROOT"}/Contents" || return 1
+	done
 }
 
 # The job's files are the runner's, i.e. root's, and permission bits count for `tester`: in the boot's own mount

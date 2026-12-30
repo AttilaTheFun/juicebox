@@ -1,7 +1,7 @@
 #!/bin/bash
 # Boots the container once with a run script and waits for it: boot-run.sh <run script> <seconds> [marker]
 #   The run script is put where the root's LaunchDaemon runs it once, as root, about 15 s into the boot
-#   (<root>/private/var/db/agent-sim-run.sh); its output is /tmp/agent-sim-run.out. The boot ends when the run script
+#   (<prefix>/private/var/db/agent-sim-run.sh, over the root's); its output is /tmp/agent-sim-run.out. The boot ends when the run script
 #   prints the marker (default RUN-DONE) or the seconds are up. TASKSET=<list> holds the boot to those processors.
 #   Paths: ROOT (default /root/macos2/root), JUICEBOX (default /root/juicebox).
 RUN=${1:?usage: boot-run.sh <run script> <seconds> [marker]}; SECONDS_UP=${2:-300}; MARK=${3:-RUN-DONE}
@@ -19,7 +19,9 @@ used=$(df --output=pcent "$ROOT" 2>/dev/null | tail -1 | tr -dc 0-9)
 [ "${used:-0}" -gt 90 ] && echo "boot-run.sh: WARNING: the disk is ${used}% full: free space before trusting this run"
 # (where this boot's part of darlingserver's log starts: its "crash loop:" lines are warned of after it)
 DLOG=${DPREFIX:-/root/.macos-prefix}/private/var/log/dserver.log; DSTART=$(stat -c %s "$DLOG" 2>/dev/null || echo 0)
-cp "$RUN" "$ROOT/private/var/db/agent-sim-run.sh"
+export DPREFIX=${DPREFIX:-/root/.macos-prefix}
+. "$(dirname "${BASH_SOURCE[0]}")/layers.sh"; prefix_folder private/var/db
+cp "$RUN" "$DPREFIX/private/var/db/agent-sim-run.sh"
 ${TASKSET:+taskset -c $TASKSET} bash "$JUICEBOX/boot.sh" "$ROOT" /sbin/launchd "$SECONDS_UP" > /tmp/boot.out 2>&1 &
 BOOT=$!
 for i in $(seq 1 "$SECONDS_UP"); do grep -q "$MARK" /tmp/agent-sim-run.out 2>/dev/null && break; kill -0 $BOOT 2>/dev/null || break; sleep 1; done
