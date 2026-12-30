@@ -15,14 +15,15 @@ wrong() { echo "WRONG $*"; bad=1; }
 is() { if [ "$2" = "$3" ]; then ok "$1: $2"; else wrong "$1: $2, not $3"; fi; }     # <what> <found> <wanted>
 desktop='for i in $(seq 60); do pgrep -qx Dock && break; sleep 1; done; for i in $(seq 40); do screencapture -x "$1" && [ $(stat -f %z "$1") -gt 2000000 ] && exit 0; sleep 1; done; exit 1'
 
-# (its icons load one by one: three pictures in a row have to be the same, all but the clock's row at the top)
+# (its icons load one by one, with pauses: it is at rest when nothing below the clock has changed for a minute. Whether the
+# icons are there only a look at the picture says: placeholders are at rest too)
 phone='U=$(xcrun simctl create box "iPhone 17 Pro") && xcrun simctl boot $U && xcrun simctl bootstatus $U > /dev/null || exit 1
-same=0 last=
-for i in $(seq 90); do
+last= since=$SECONDS
+while [ $SECONDS -lt 700 ]; do
 	xcrun simctl io $U screenshot "$1" > /dev/null 2>&1; now=$(sips -s format bmp -c 2300 1206 --cropOffset 300 0 "$1" --out rest.bmp > /dev/null 2>&1; md5 -q rest.bmp)
-	if [ $(stat -f %z "$1") -gt 1000000 ] && [ "$now" = "$last" ]; then same=$((same + 1)); else same=0; fi
-	[ $same = 2 ] && { echo "at rest after $i pictures"; exit 0; }
-	last=$now; sleep 2
+	if [ "$now" != "$last" ] || [ $(stat -f %z "$1") -le 1000000 ]; then last=$now since=$SECONDS; cp "$1" "$SECONDS-$1"; fi
+	[ $((SECONDS - since)) -ge 60 ] && { echo "at rest since second $since"; rm -f rest.bmp; exit 0; }
+	sleep 3
 done; exit 1'
 
 juicebox-ci down > /dev/null 2>&1
@@ -77,7 +78,7 @@ box() {
 	mac --timeout 200 -- /bin/bash -c 'echo "print(6 * 7)" > six.swift && xcrun swiftc six.swift -o six && ./six' | tail -1 | { read -r n; is "a program built there says" "$n" 42; [ $bad = 0 ]; } || bad=1
 	is "its file's owner, outside" "$(stat -c %u:%g "$T/boxes/one/work/six")" 0:0
 	mac --timeout 150 -- /bin/bash -c "$desktop" desktop desktop.png && ok "the desktop is drawn" || wrong "no desktop"
-	mac --timeout 500 -- /bin/bash -c "$phone" phone home.png && ok "the simulator's Home Screen is drawn, with its icons" || wrong "no Home Screen, or it never came to rest"
+	mac --timeout 720 -- /bin/bash -c "$phone" phone home.png && ok "the simulator's Home Screen is drawn and at rest: look at boxes/one/work/home.png" || wrong "no Home Screen, or it never came to rest"
 	# what the box's root can't do
 	inside sh -c 'cat /proc/kcore | head -c 1 | wc -c' | { read -r n; is "bytes of the kernel's memory" "$n" 0; [ $bad = 0 ]; } || bad=1
 	inside sh -c 'echo x > /proc/sys/kernel/core_pattern' 2> /dev/null && wrong "a setting of the kernel was written" || ok "the kernel's settings can't be written"
