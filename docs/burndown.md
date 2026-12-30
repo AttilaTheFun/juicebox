@@ -126,8 +126,7 @@ operation is measured black-box and recorded in `tools/gpu-precision/FINDINGS.md
 
 juicebox runs Apple's userland without Apple's kernel, so these checks would pass in juicebox without proving
 anything. CI runs in one container and leases no VM (2026-12-30), so D1 to D3 are gaps to close here. In order:
-quarantine, an app with a bad signature (D1), the process at a socket's other end (`LOCAL_PEERPID`, `LOCAL_PEERTOKEN`),
-the App Sandbox, disk images (D2). Until one is closed, its check is made by
+the process at a socket's other end (S86), quarantine, disk images (D2), an app with a bad signature (D1), the App Sandbox. Until one is closed, its check is made by
 hand on a Mac before a release, and a job must not count its pass here. D4 is not juicebox's to imitate: nimbus checks its
 network on the Mac itself.
 
