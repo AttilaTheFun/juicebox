@@ -4476,8 +4476,6 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 					if ((itself && applied) || container_of(itself ? getpid() : (long) (int) check[1], container, sizeof(container)) >= 0)
 						*(uint64_t*) check[0] = 1; // (the answer goes where the first word points; the call itself returns 0)
 				}
-				else if (args[1] == 2 && check && check[0] && check[2] && (check[5] & 0x10000000) && check[9])
-					*(uint64_t*) check[9] = 0; // (whose approval it takes, a name and its length: nobody's. Left as it was, SecTranslocate read an empty name, and refused.)
 				else if (args[1] == 2 && check && check[0] && check[2] && check[4] && strncmp((const char*) check[2], "user-preference-", 16) == 0)
 				{
 					// May it use the user's own settings of a domain (the fifth word)? cfprefsd asks before each use, and
@@ -4494,6 +4492,8 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 							*(uint64_t*) check[0] = 1;
 					}
 				}
+				else if (args[1] == 2 && check && check[0] && check[2] && (check[5] & 0x10000000) && check[9])
+					*(uint64_t*) check[9] = 0; // (whose approval it takes, a name and its length: nobody's. Left as it was, SecTranslocate read an empty name, and refused.)
 				// (its call 5 issues an extension: a token, a string that lets another process past its sandbox for
 				// one path or service. What is asked: the class, the type, the path or name, flags, then the buffer
 				// (0x3ff0 bytes, not cleared) for the token. With no sandbox a token opens nothing and needs to
