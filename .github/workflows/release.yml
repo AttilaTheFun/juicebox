@@ -1,4 +1,7 @@
-# juicebox's runtime release (Logan, 2026-12-18: a workflow, dispatched by hand, main only): the runtime bundle
+# juicebox's release job, one of its two CI jobs (the other is ci.yml's `pr`; Logan, 2026-12-30): dispatched by hand, main
+# only. It checks the commit as a pull request's job does (.github/actions/verify), then gives the next CI image's recipe
+# pinned to it, for an admin to build and save into Nimbus' private store, and, if it's given a version, makes the
+# runtime release (Logan, 2026-12-18): the runtime bundle
 # (docs/runtime-bundle.md) built from this commit on Nimbus' `ci` runner, checked by building rules_applejuice's
 # examples/ios_app from it as a Mac would (HelloJuice_is_the_macs: the IPA byte for byte the Mac's), and a draft
 # release made with the asset, its sha256 and its proof (proof.zip: the runtime's tests and that check, by build_tools'
@@ -10,23 +13,27 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: The release's version (its tag is v<version>)
+        description: The runtime release's version (its tag is v<version>); empty for the next CI image's recipe alone
         type: string
-        required: true
+        default: ""
       rules_applejuice:
         description: The rules_applejuice commit or branch whose example checks the asset
         type: string
         default: main
+      base:
+        description: The image the next CI image is built on
+        type: string
+        default: local/ci:32
 permissions:
   contents: write
 concurrency:
-  group: juicebox-ci
+  group: juicebox-release
   cancel-in-progress: false
 jobs:
   release:
     if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, ci]
-    timeout-minutes: 120
+    timeout-minutes: 180
     env:
       JOBS: "8"
       TAG: v${{ inputs.version }}
@@ -40,13 +47,45 @@ jobs:
       BUILD_TOOLS_VERSION: v0.11.4
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: ./.github/actions/verify
+      # The next CI image: this run's verified commit, built as ci:5 and ci:6 were on a fresh lease of the
+      # current image at the CI labels' largest disk (320 GB), on which only tools/image/build-ci.sh runs (juicebox at this
+      # commit, check, record, clean). Never this runner, which has booted macOS and run tests (an image saved from such a
+      # container came up black: ci:5). A job can't lease or save today (no nimbus CLI in the image, no CI grant for it,
+      # no admin key), so the run ends with the recipe, pinned to this commit, in its summary: an admin (or an agent)
+      # builds the lease from it, and an admin saves it (`container-save <lease> --name local/ci:N`).
+      - name: The next CI image's recipe, pinned to this verified commit
+        env:
+          BASE: ${{ inputs.base }}
+        run: |
+          base_digest=$(sed -n 's/^nimbus-base //p' /etc/ci-image)
+          {
+            echo "### Next CI image from juicebox $GITHUB_SHA (verified by run $GITHUB_RUN_ID)"
+            echo "1. Lease a container of \`$BASE\`: 8 CPUs, 16 GB, 320 GB disk, virtualization and Rosetta on; nothing else runs on it."
+            echo "2. On it, as root (N: the tag it will be saved as, in step 3):"
+            echo '```'
+            echo "cd /root/juicebox && git fetch -q origin && git show $GITHUB_SHA:tools/image/build-ci.sh > /root/build-ci.sh && chmod +x /root/build-ci.sh"
+            echo "JOBS=8 /root/build-ci.sh juicebox $GITHUB_SHA"
+            echo "/root/build-ci.sh mesa"
+            echo "patchelf --set-interpreter /opt/darling-glibc/ld-linux-aarch64.so.1 --set-rpath /opt/darling-glibc /usr/local/libexec/darling/usr/libexec/darling/mldr"
+            echo "/root/build-ci.sh apksim"
+            echo "/root/build-ci.sh node"
+            echo "/root/build-ci.sh check && /root/build-ci.sh record $base_digest local/ci:N && /root/build-ci.sh clean && rm -f /root/build-ci.sh && cat /etc/ci-image"
+            echo '```'
+            echo "3. Admin: \`container-save <lease> --name local/ci:N\` (Nimbus' private store only)."
+            echo "4. Verify on leases of the saved image, against the image CI has: the whole test list on both kernels, the apps' proofs, speed with the load beside it. Then CI may move to it, and the image before stays as the way back."
+          } >> "$GITHUB_STEP_SUMMARY"
+      # The runtime release, from here on: only with a version.
+      # (a source folder of its own: verify's is built for this machine's prefix)
       - name: Darling under the bundle's placeholder prefix, applehost into it
+        if: inputs.version != ''
         run: |
           echo "P=/opt/applejuice-runtime-placeholder-$(printf 'x%.0s' $(seq 1 160))" >> "$GITHUB_ENV"
           P=/opt/applejuice-runtime-placeholder-$(printf 'x%.0s' $(seq 1 160))
-          DARLING_PREFIX=$P tools/ci/with-build-packages bash build-darling.sh "$RUNNER_TEMP/darling" > "$RUNNER_TEMP/darling.log" 2>&1 || { tail -40 "$RUNNER_TEMP/darling.log"; exit 1; }
-          tools/ci/with-build-packages bash build-applehost.sh "$RUNNER_TEMP/darling" "$P/libexec/darling/usr/libexec/darling/applehost"
+          DARLING_PREFIX=$P tools/ci/with-build-packages bash build-darling.sh "$RUNNER_TEMP/darling-bundle" > "$RUNNER_TEMP/darling.log" 2>&1 || { tail -40 "$RUNNER_TEMP/darling.log"; exit 1; }
+          tools/ci/with-build-packages bash build-applehost.sh "$RUNNER_TEMP/darling-bundle" "$P/libexec/darling/usr/libexec/darling/applehost"
       - name: Mesa with mesa/lavapipe-like-metal.patch (mesa/README.md)
+        if: inputs.version != ''
         run: |
           # (the CI image has Mesa's build deps, LLVM 22 and the tarball: tools/image/build-ci.sh's build_packages)
           cd "$RUNNER_TEMP" && echo "$MESA_SHA256  /opt/src/$MESA.tar.xz" | sha256sum -c
@@ -56,6 +95,7 @@ jobs:
           "$V" meson setup build --native-file native.ini -Dprefix=/opt/juicebox-mesa -Dbuildtype=release -Dgallium-drivers= -Dvulkan-drivers=swrast -Dplatforms=x11,wayland -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dllvm=enabled -Dshared-llvm=enabled -Dvideo-codecs= -Dvulkan-layers= -Dtools= -Dbuild-tests=false > "$RUNNER_TEMP/meson.log"
           "$V" ninja -C build -j "$JOBS" > "$RUNNER_TEMP/mesa.log" && "$V" ninja -C build install > /dev/null
       - name: The runtime's programs, mtlvk and ipsw; the bundle and its asset
+        if: inputs.version != ''
         run: |
           # (the runtime's tests first: their log is the proof's)
           (cd runtime && swift build -j "$JOBS" --build-tests && set -o pipefail && swift test --skip-build 2>&1 | tee "$RUNNER_TEMP/runtime-tests.log")
@@ -68,7 +108,7 @@ jobs:
           unset JUICEBOX_APPLE_MATH_DIR
           "$B/applejuice" bundle "$P" --mtlvk mtlvk/target/release/mtlvk --mesa /opt/juicebox-mesa \
             --mesa-source "$RUNNER_TEMP/$MESA" --mldr-glibc /opt/darling-glibc --mtlvk-manifest mtlvk/Cargo.toml \
-            --license juicebox.LICENSE=LICENSE --license darling.LICENSE="$RUNNER_TEMP/darling/LICENSE" \
+            --license juicebox.LICENSE=LICENSE --license darling.LICENSE="$RUNNER_TEMP/darling-bundle/LICENSE" \
             --license metal2vulkan.LICENSE="$RUNNER_TEMP/metal2vulkan/LICENSE" --license ipsw.LICENSE="$RUNNER_TEMP/ipsw/LICENSE" \
             "$B/applejuice" "$B/unxip" "$B/ajrun" "$B/dscbake" "$RUNNER_TEMP/ipsw/ipsw" \
             runtime/launcher/ajd.c runtime/launcher/ajd_request.h tools/harness/disabled-jobs.json
@@ -78,6 +118,7 @@ jobs:
           zstd -dc "$RUNNER_TEMP/$ASSET" | tar -tf - | grep -q '^./licenses/NOTICE.md$'
           (cd "$RUNNER_TEMP" && sha256sum "$ASSET" > "$ASSET.sha256" && cat "$ASSET.sha256")
       - name: The check, from the asset alone (the machine's own Darling, mldr glibc and Mesa moved away)
+        if: inputs.version != ''
         env:
           RULES_APPLEJUICE: ${{ inputs.rules_applejuice }}
         run: |
@@ -98,12 +139,13 @@ jobs:
           # (tests-proof reads XCTest's and Swift Testing's totals; Bazel's "Executed 1 out of 1 test: 1 test passes",
           # which pipefail has just made sure of, said in Swift Testing's words)
           echo "Test run with 1 test passed (Bazel: //:HelloJuice_is_the_macs)" >> "$RUNNER_TEMP/hellojuice.log"
-      - if: always()
+      - if: always() && inputs.version != ''
         name: Down; Apple's files gone
         run: |
           (cd "$RUNNER_TEMP/rules_applejuice/examples/ios_app" 2>/dev/null && bazel run --remote_cache= @applejuice//:down; bazel clean --expunge) || true
           rm -rf /srv/apple
       - name: The proof (build_tools' tests-proof) and its comparison with the release before's (proof-diff)
+        if: inputs.version != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -117,6 +159,7 @@ jobs:
             "hellojuice=HelloJuice from the asset, byte for byte a Mac's (rules_applejuice)=$RUNNER_TEMP/hellojuice.log"
           "$bin/proof-diff" make proof.zip --out proof-diff.json
       - name: The draft release (Logan publishes it)
+        if: inputs.version != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
