@@ -161,6 +161,7 @@ struct thread_entry
 
 static void patch_image_text(const struct mach_header_64* mh, uint64_t slide);
 static bool program_of(int pid, char* path, size_t room);
+static bool entitled(const char* name);
 static uint8_t audit_mine[48];
 static void audit_resolve(void);
 static void audit_store(void);
@@ -521,6 +522,7 @@ static bool as_the_user(long nr)
 	case 237: case 239: // fsetxattr, fremovexattr
 	case 462: case 517: case 223: // clonefileat, fclonefileat, exchangedata
 	case 12: // chdir
+	case 526: // fmount (the app's folder has to be readable by the user)
 		return true;
 	}
 	return false;
@@ -3579,6 +3581,28 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			ret = bsd(nr, args);
 		break;
 	}
+	case 526: // fmount(type, folder, flags, data)
+		// The view of a downloaded app that macOS runs at its first start: lsd mounts it (nullfs), for which a program needs
+		// this entitlement. The emulation does the rest, and refuses the rest (darling-xnu's null_view.h).
+		if (args[0] && strcmp((const char*) args[0], "nullfs") == 0 && !entitled("com.apple.private.nullfs_allow"))
+			ret = -1; // EPERM
+		else
+			ret = bsd(nr, args);
+		break;
+	case 159: // unmount(path, flags)
+	{
+		// ... and to take one away too, unless it is root
+		char about[2168] = ""; // (struct statfs64: the type is at +72)
+		long look[9] = { args[0], (long) about };
+		if (args[0] && ((call9) kernel->bsd_table[25 /* geteuid */])(0, 0, 0, 0, 0, 0, 0, 0, 0) != 0 && bsd(345 /* statfs64 */, look) == 0 && strcmp(about + 72, "nullfs") == 0
+			&& !entitled("com.apple.private.nullfs_allow"))
+			ret = -1; // EPERM
+		else
+			ret = bsd(nr, args);
+		if (ret == -1)
+			last_words("process %ld may not unmount %s, as on a Mac\n", linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */), (const char*) args[0]);
+		break;
+	}
 	case 347: // getfsstat64(buffer, size, flags)
 	{
 		// The mount table as a Mac has it: the root first, and without the host's own mounts, which the emulation
@@ -6048,6 +6072,33 @@ static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_
 		}
 	}
 	close(fd);
+	return found;
+}
+
+// Whether this program's signature grants it an entitlement (a property list: the key, and <true/> after it).
+static bool entitled(const char* name)
+{
+	static char list[0x10000];
+	static char taken;
+	char path[1024], key[256];
+	bool found = false;
+	while (__atomic_test_and_set(&taken, __ATOMIC_ACQUIRE))
+		;
+	long length = program_of(getpid(), path, sizeof(path)) ? signature_blob(path, 0xfade7171u, (uint8_t*) list, sizeof(list) - 1) : 0;
+	if (length > 8 && length < (long) sizeof(list))
+	{
+		list[length] = 0;
+		snprintf(key, sizeof(key), "<key>%s</key>", name);
+		const char* at = strstr(list + 8, key); // (after the blob's own header)
+		if (at)
+		{
+			at += strlen(key);
+			while (*at == ' ' || *at == '\t' || *at == '\n' || *at == '\r')
+				at++;
+			found = strncmp(at, "<true/>", 7) == 0;
+		}
+	}
+	__atomic_clear(&taken, __ATOMIC_RELEASE);
 	return found;
 }
 

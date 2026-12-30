@@ -27,7 +27,7 @@ for way in noqtn plain self moved; do
 	for _ in 1 2 3 4 5 6 7 8; do [ -e "$way.ran" ] && break; sleep 1; done; sleep 2
 	echo "  open's status $s, $([ -e "$way.ran" ] && echo "it ran" || echo "it didn't run"), $(pgrep -f "$W/at.$way/New.app/|/New.app/Contents/MacOS/New $W/$way" > /dev/null && echo "running 2 s later" || echo "not running") $(grep -o 'error -[0-9]*' said | head -1)"
 	sed "s#$W#…#g; s/^/  open said: /" said
-	pkill -f "New.app/Contents/MacOS/New"
+	pkill -f "/New.app/Contents/MacOS/New $W/$way"
 	perl -e 'alarm 6; exec @ARGV or print "$!\n"' "$W/at.$way/New.app/Contents/MacOS/New" "$W/$way.direct" > direct 2> /dev/null &
-	sleep 4; echo "  started by its path: $([ -e "$way.direct" ] && echo "it ran" || echo "it didn't run") $(cat direct)"; pkill -f "New.app/Contents/MacOS/New"; wait 2> /dev/null
+	sleep 4; echo "  started by its path: $([ -e "$way.direct" ] && echo "it ran" || echo "it didn't run") $(cat direct)"; pkill -f "/New.app/Contents/MacOS/New $W/$way"; wait 2> /dev/null
 done
