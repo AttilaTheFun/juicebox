@@ -2908,6 +2908,258 @@ static long container_of(long pid, char* container, size_t room)
 
 static int event_sockets[8], event_socket_count;
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Quarantine: the flag (the extended attribute com.apple.quarantine) that files get from a program that has one of its
+// own or is in the App Sandbox, and what a flagged program may do. The rules are those measured on macOS 27.0.1, line by
+// line in tools/calls/quarantine-*.mac.txt:
+// - A program's own flag (libquarantine's qtn_proc_apply_to_self; an app whose Info.plist asks for it): what it makes
+//   gets the flag (1: 0081, 4: 0004), what was there stays as it is. With 2 in its flag nothing gets one by itself, and
+//   the program may not write one: libquarantine's calls set one for it, but no approval (0x40). It may take one off.
+// - An app in the App Sandbox: whatever it makes, opens to write, renames, links, or changes a mode, a time or an
+//   attribute of gets 0086, and it cannot take that off. A file that has a flag keeps it, with 4 added (0083: 0087).
+// - A program that asks for another flag of its own once it has 2 keeps the 2.
+// - A library that is flagged and not approved (0x40) isn't loaded: a Mac asks the person, and the program waits.
+// - The program's children and what it becomes by exec have the flag too: passed on in a variable of the environment,
+//   which the next program's applehost takes out again (as an audit session's is: audit_spawn).
+#define QUARANTINE_VARIABLE "APPLEHOST_QUARANTINE="
+#define QUARANTINE_NAME "com.apple.quarantine"
+static struct { uint32_t flags; bool sandboxed; char agent[256]; } quarantine; // (flags 0: none, and nothing here costs anything)
+
+// (what macOS' kernel does by itself: a read-only file's owner may make one, and the flag is put on it all the same)
+static long as_the_kernel(long nr, long* a)
+{
+	return ((call9) kernel->bsd_table[nr])(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]);
+}
+
+static void quarantine_inherit(const char* given) // ("flags;1 in the App Sandbox;agent")
+{
+	char* end;
+	quarantine.flags = (uint32_t) strtoull(given, &end, 16);
+	quarantine.sandboxed = *end == ';' && end[1] == '1';
+	const char* agent = *end == ';' ? strchr(end + 1, ';') : NULL;
+	snprintf(quarantine.agent, sizeof(quarantine.agent), "%s", agent ? agent + 1 : "");
+}
+
+// This program is in the App Sandbox from now on: its name is what its files' flags name
+static void quarantine_sandbox(void)
+{
+	char path[1024];
+	const char* name = program_of(getpid(), path, sizeof(path)) ? strrchr(path, '/') : NULL;
+	snprintf(quarantine.agent, sizeof(quarantine.agent), "%s", name ? name + 1 : "");
+	quarantine.sandboxed = true;
+	__atomic_store_n(&quarantine.flags, quarantine.flags | 2, __ATOMIC_RELEASE);
+}
+
+// a path of an ...at call as one for a call without a directory: the path itself, or the directory's with it
+static const char* path_at(long directory, const char* path, char* room, size_t size)
+{
+	if (!path || path[0] == '/' || (int) directory == -2 /* AT_FDCWD */)
+		return path;
+	char base[1024];
+	long get[9] = { directory, 50 /* F_GETPATH */, (long) base };
+	if (bsd(92 /* fcntl */, get) < 0)
+		return NULL;
+	return (size_t) snprintf(room, size, "%s/%s", base, path) < size ? room : NULL;
+}
+
+// Flags a file that this program made or changed (fd or path; a link itself, not what it leads to, where `itself`). A
+// second name for a file (linked) flags none that has no flag, but takes an approval away.
+static void quarantine_put(long fd, const char* path, bool itself, bool folder, bool linked)
+{
+	char value[320], had[256];
+	long look[9] = { fd >= 0 ? fd : (long) path, (long) QUARANTINE_NAME, (long) had, sizeof(had) - 1, 0, fd < 0 && itself ? 1 /* XATTR_NOFOLLOW */ : 0 };
+	long was = quarantine.sandboxed ? as_the_kernel(fd >= 0 ? 235 /* fgetxattr */ : 234 /* getxattr */, look) : -1;
+	// (a folder's says no time)
+	uint32_t flags = quarantine.sandboxed ? 0x86 : (quarantine.flags & 1) ? 0x80 | quarantine.flags : quarantine.flags;
+	struct { long seconds, nanoseconds; } now = { 0, 0 };
+	if (!folder)
+		linux_syscall(0 /* CLOCK_REALTIME */, (long) &now, 0, 0, 0, 0, 113 /* clock_gettime */);
+	int length = snprintf(value, sizeof(value), "%04x;%08lx;%s;", flags, now.seconds, quarantine.agent);
+	if (was <= 0 && linked)
+		return;
+	if (was > 0)
+	{
+		had[was] = 0;
+		char* rest;
+		flags = (uint32_t) strtoull(had, &rest, 16);
+		uint32_t then = (linked ? flags & ~0x40u : flags) | 4;
+		if (flags == then)
+			return;
+		length = snprintf(value, sizeof(value), "%04x%s", then, rest);
+	}
+	long put[9] = { fd >= 0 ? fd : (long) path, (long) QUARANTINE_NAME, (long) value, length, 0, fd < 0 && itself ? 1 /* XATTR_NOFOLLOW */ : 0 };
+	long ret = as_the_kernel(fd >= 0 ? 237 /* fsetxattr */ : 236 /* setxattr */, put);
+	if (ret < 0 && verbose)
+		LOG("applehost[%d]: no quarantine flag for %s (%ld): %ld\n", trace_pid, path ? path : "a descriptor", fd, ret);
+}
+
+static bool there(const char* path)
+{
+	uint8_t about[256];
+	long look[9] = { (long) path, (long) about };
+	return path && as_the_kernel(340 /* lstat64 */, look) == 0;
+}
+
+// What a call that makes or changes a file is about, asked before it is made. kind 0: none of those.
+enum { QUARANTINE_OPENED = 1, QUARANTINE_MADE, QUARANTINE_FOLDER, QUARANTINE_CHANGED, QUARANTINE_CHANGED_FD, QUARANTINE_LINKED };
+struct quarantine_call { int kind; bool new, itself; const char* path; char room[2048]; };
+static void quarantine_before(long nr, const long* args, struct quarantine_call* call)
+{
+	const char* path = NULL;
+	long flags = 0;
+	call->kind = 0;
+	call->itself = true;
+	switch (nr)
+	{
+	case 5: case 398: case 277: // open, open_nocancel, open_extended
+	case 216: // open_dprotected_np
+		path = (const char*) args[0], flags = args[1], call->kind = QUARANTINE_OPENED;
+		break;
+	case 463: case 464: // openat, openat_nocancel
+		path = path_at(args[0], (const char*) args[1], call->room, sizeof(call->room)), flags = args[2], call->kind = QUARANTINE_OPENED;
+		break;
+	case 441: // guarded_open_np(path, guard, its flags, flags)
+		path = (const char*) args[0], flags = args[3], call->kind = QUARANTINE_OPENED;
+		break;
+	case 136: case 292: path = (const char*) args[0], call->kind = QUARANTINE_FOLDER; break; // mkdir, mkdir_extended
+	case 475: path = path_at(args[0], (const char*) args[1], call->room, sizeof(call->room)), call->kind = QUARANTINE_FOLDER; break; // mkdirat
+	case 132: case 291: case 14: path = (const char*) args[0], call->kind = QUARANTINE_MADE; break; // mkfifo, mkfifo_extended, mknod
+	case 57: path = (const char*) args[1], call->kind = QUARANTINE_MADE; break; // symlink
+	case 474: path = path_at(args[1], (const char*) args[2], call->room, sizeof(call->room)), call->kind = QUARANTINE_MADE; break; // symlinkat
+	case 462: path = path_at(args[2], (const char*) args[3], call->room, sizeof(call->room)), call->kind = QUARANTINE_MADE; break; // clonefileat
+	case 517: path = path_at(args[1], (const char*) args[2], call->room, sizeof(call->room)), call->kind = QUARANTINE_MADE; break; // fclonefileat
+	case 9: case 128: path = (const char*) args[1], call->kind = nr == 9 ? QUARANTINE_LINKED : QUARANTINE_CHANGED; break; // link, rename
+	case 471: case 465: case 488: path = path_at(args[2], (const char*) args[3], call->room, sizeof(call->room)), call->kind = nr == 471 ? QUARANTINE_LINKED : QUARANTINE_CHANGED; break; // linkat, renameat, renameatx_np
+	case 15: case 282: case 200: case 138: case 34: case 236: case 238: // chmod, chmod_extended, truncate, utimes, chflags, setxattr, removexattr
+		path = (const char*) args[0], call->kind = QUARANTINE_CHANGED, call->itself = false;
+		break;
+	case 104: // bind: a Unix socket's file (its address: the length, the family, the path)
+		if (args[1] && args[2] > 2 && args[2] < 256 && ((const uint8_t*) args[1])[1] == 1 /* AF_UNIX */)
+		{
+			memcpy(call->room, (const char*) args[1] + 2, args[2] - 2);
+			call->room[args[2] - 2] = 0;
+			path = call->room, call->kind = QUARANTINE_MADE;
+		}
+		break;
+	case 467: path = path_at(args[0], (const char*) args[1], call->room, sizeof(call->room)), call->kind = QUARANTINE_CHANGED, call->itself = false; break; // fchmodat
+	case 124: case 283: case 139: case 35: case 237: case 239: call->kind = QUARANTINE_CHANGED_FD; break; // fchmod, fchmod_extended, futimes, fchflags, fsetxattr, fremovexattr
+	}
+	call->path = path;
+	if (call->kind == QUARANTINE_OPENED)
+	{
+		call->new = (flags & 0x200 /* O_CREAT */) && ((flags & 0x800 /* O_EXCL */) || !there(path));
+		if (!call->new && !(quarantine.sandboxed && (flags & 3)))
+			call->kind = 0;
+	}
+	else if (call->kind >= QUARANTINE_CHANGED && !quarantine.sandboxed)
+		call->kind = 0;
+}
+
+static void quarantine_after(const long* args, long ret, const struct quarantine_call* call)
+{
+	if (ret < 0 || !call->kind || (!quarantine.sandboxed && (quarantine.flags & 2)))
+		return;
+	bool folder = call->kind == QUARANTINE_FOLDER;
+	if (call->kind >= QUARANTINE_CHANGED)
+	{
+		uint8_t about[256]; // (struct stat64: the mode is at +4)
+		long look[9] = { call->kind == QUARANTINE_CHANGED_FD ? args[0] : (long) call->path, (long) about };
+		if (as_the_kernel(call->kind == QUARANTINE_CHANGED_FD ? 339 /* fstat64 */ : call->itself ? 340 /* lstat64 */ : 338 /* stat64 */, look) == 0)
+			folder = (*(uint16_t*) (about + 4) & 0170000) == 0040000;
+	}
+	if (call->kind == QUARANTINE_OPENED)
+		quarantine_put(ret, call->path, false, false, false);
+	else if (call->kind == QUARANTINE_CHANGED_FD)
+		quarantine_put(args[0], NULL, false, folder, false);
+	else if (call->path)
+		quarantine_put(-1, call->path, call->itself, folder, call->kind == QUARANTINE_LINKED);
+}
+
+// May this process set (or take off) a file's flag with the calls for extended attributes? 0, or the error.
+static long quarantine_refuses(long nr, const long* args)
+{
+	const char* name = (const char*) args[1];
+	if (!(quarantine.flags & 2) || !name || strcmp(name, QUARANTINE_NAME) != 0)
+		return 0;
+	if ((nr == 238 || nr == 239) && !quarantine.sandboxed) // (with a 2 of its own alone it may take one off, though not set one)
+		return 0;
+	if (nr == 238 || nr == 239) // (a flag that isn't there is said to be missing)
+	{
+		long look[9] = { args[0], args[1], 0, 0, 0, nr == 238 ? args[2] : 0 };
+		long has = bsd(nr == 238 ? 234 /* getxattr */ : 235 /* fgetxattr */, look);
+		if (has < 0)
+			return has;
+	}
+	return -1; // EPERM
+}
+
+// A file's flag as a number (its first field); -1: it has none.
+static long quarantine_of(const char* path)
+{
+	char value[320];
+	long look[9] = { (long) path, (long) QUARANTINE_NAME, (long) value, sizeof(value) - 1 };
+	long length = as_the_kernel(234 /* getxattr */, look);
+	if (length < 0)
+		return -1;
+	value[length] = 0;
+	return (long) strtoull(value, NULL, 16);
+}
+
+// Starting a program (execve, posix_spawn): one flagged with 4 is refused, approved or not (libquarantine's "hard" one:
+// what a sandboxed app has written). The others are held as they start (quarantine_hold).
+static bool quarantine_refuses_program(const char* path)
+{
+	long flags = path ? quarantine_of(path) : -1;
+	if (flags < 0 || !(flags & 4))
+		return false;
+	last_words("process %ld may not start %s: it is quarantined (%04lx), as on a Mac\n", linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */), path, flags);
+	return true;
+}
+
+// The program that starts here is quarantined, or the app it is the program of, and nobody has approved it (0x40): macOS
+// asks the person first, and until somebody has answered the process is there and its code hasn't run. Nobody answers here.
+static void quarantine_hold(const char* path)
+{
+	char app[1024];
+	long flags = quarantine_of(path);
+	const char* what = path;
+	const char* inside = strstr(path, ".app/Contents/MacOS/");
+	if ((flags < 0 || (flags & 0x40)) && inside && (size_t) (inside + 4 - path) < sizeof(app))
+	{
+		memcpy(app, path, inside + 4 - path);
+		app[inside + 4 - path] = 0;
+		what = app;
+		flags = quarantine_of(app);
+	}
+	if (flags < 0 || (flags & 0x40))
+		return;
+	last_words("process %ld waits and does not run: %s is quarantined (%04lx) and nobody has approved it; a Mac asks the person\n",
+		linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */), what, flags);
+	for (;;)
+		linux_syscall(0, 0, 0, 0, 0, 0, 73 /* ppoll: until a signal ends it */);
+}
+
+// dyld is about to load a library (it hands the kernel the signature of an open file): one that is flagged and not
+// approved is asked about on a Mac, and the program waits for the answer.
+static void quarantine_hold_library(int fd)
+{
+	char value[320];
+	long look[9] = { fd, (long) QUARANTINE_NAME, (long) value, sizeof(value) - 1 };
+	long length = as_the_kernel(235 /* fgetxattr */, look);
+	if (length < 0)
+		return;
+	value[length] = 0;
+	if (strtoull(value, NULL, 16) & 0x40)
+		return;
+	char path[1024] = "?";
+	long get[9] = { fd, 50 /* F_GETPATH */, (long) path };
+	bsd(92 /* fcntl */, get);
+	last_words("process %ld waits: it loads %s, which is quarantined (%.4s) and nobody has approved; a Mac asks the person\n",
+		linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */), path, value);
+	for (;;)
+		linux_syscall(0, 0, 0, 0, 0, 0, 73 /* ppoll: until a signal ends it */);
+}
+
 static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 {
 	long nr = (int) mc->x[16];
@@ -3219,7 +3471,16 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		}
 		ret = bsd(nr, args);
 		break;
+	case 59: // execve
+	case 380: // __mac_execve
+		ret = quarantine_refuses_program((const char*) args[0]) ? -1 /* EPERM */ : bsd(nr, args);
+		break;
 	case 244: // posix_spawn(&pid, path, description, arguments, environment)
+		if (quarantine_refuses_program((const char*) args[1]))
+		{
+			ret = -1; // EPERM
+			break;
+		}
 		// A child that is to start in another audit session (launchd, for what it starts in loginwindow's): the
 		// port action that names the session's port. The child is told by a variable of its environment, which its
 		// own applehost takes out again before the program sees it.
@@ -3518,7 +3779,11 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		else if (args[1] == 64 /* F_SETPROTECTIONCLASS */)
 			ret = 0;
 		else
+		{
+			if (args[1] == 61 || args[1] == 83 || args[1] == 97 || args[1] == 103) // F_ADDFILESIGS, ..._FOR_DYLD_SIM, ..._RETURN, ..._INFO
+				quarantine_hold_library((int) args[0]);
 			ret = bsd(nr, args);
+		}
 		break;
 	case 169: // csops(pid, operation, buffer, size)
 	case 170: // csops_audittoken(pid, operation, buffer, size, token)
@@ -4096,8 +4361,73 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				ret = 0;
 			}
 		}
-		else if (args[0] && strcmp((const char*) args[0], "Quarantine") == 0 && args[1] == 0x54)
-			ret = -93 /* ENOATTR: this process's own flag, and it has none */;
+		else if (args[0] && strcmp((const char*) args[0], "Quarantine") == 0 && (args[1] == 0x51 || args[1] == 0x53) && args[2])
+		{
+			// ... and set, by path (0x51) or descriptor (0x53): the file, the text's length, the text ("q/" first, and a
+			// zero last). An owner may do this with a file that is only to read, as the kernel is who writes it.
+			static const char name[] = "com.apple.quarantine";
+			const uint64_t* asked = (const uint64_t*) args[2];
+			const char* text = (const char*) asked[2];
+			long length = text && asked[1] <= 4096 ? (long) strnlen(text, asked[1]) - 2 : 0;
+			char changed[1200];
+			if (length <= 0 || memcmp(text, "q/", 2) != 0)
+				ret = -22 /* EINVAL */;
+			else
+			{
+				char* rest;
+				uint32_t flags = (uint32_t) strtoull(text + 2, &rest, 16) | 0x80; // (a flag set this way always has it)
+				if (quarantine.flags)
+				{
+					// A program with a flag of its own puts its own name and the time, whatever it asks for (copyfile hands on
+					// the flag of what it copies). With 2, under which it may not write a flag otherwise, it can't approve a
+					// file, nor take a 2 away (or a 4: not measured).
+					for (int fields = 0; *rest && fields < 3; rest += fields < 3) // (past the time and the name)
+						fields += *rest == ';';
+					if (quarantine.flags & 2)
+					{
+						char had[256];
+						long look[9] = { (long) asked[0], (long) name, (long) had, sizeof(had) - 1, 0, 0 };
+						long was = as_the_kernel(args[1] == 0x51 ? 234 /* getxattr */ : 235 /* fgetxattr */, look);
+						had[was > 0 ? was : 0] = 0;
+						flags = (flags & ~0x40u) | (was > 0 ? (uint32_t) strtoull(had, NULL, 16) & 6 : 0) | (quarantine.sandboxed ? 0x86 : 0);
+					}
+					struct { long seconds, nanoseconds; } now = { 0, 0 };
+					linux_syscall(0 /* CLOCK_REALTIME */, (long) &now, 0, 0, 0, 0, 113 /* clock_gettime */);
+					length = snprintf(changed, sizeof(changed), "%04x;%08lx;%s%.40s", flags, now.seconds, quarantine.agent, *rest ? rest : ";");
+				}
+				else
+					length = snprintf(changed, sizeof(changed), "%04x%s", flags, rest);
+				if (length >= (long) sizeof(changed))
+					length = sizeof(changed) - 1;
+				text = changed;
+				long given[9] = { (long) asked[0], (long) name, (long) text, length, 0, 0 };
+				ret = as_the_kernel(args[1] == 0x51 ? 236 /* setxattr */ : 237 /* fsetxattr */, given);
+			}
+		}
+		else if (args[0] && strcmp((const char*) args[0], "Quarantine") == 0 && args[1] == 0x57 && args[2])
+		{
+			// This process's own flag, from now on (qtn_proc_apply_to_self): the name at +8, the flags at +0x40. The "2",
+			// under which it may set no file's flag, stays once it is there; and one that asks for none keeps what it has.
+			const uint64_t* asked = (const uint64_t*) args[2];
+			snprintf(quarantine.agent, sizeof(quarantine.agent), "%.255s", asked[1] ? (const char*) asked[1] : "");
+			if (asked[8] & 7)
+				__atomic_store_n(&quarantine.flags, ((uint32_t) asked[8] & 7) | (quarantine.flags & 2), __ATOMIC_RELEASE);
+			ret = 0;
+		}
+		else if (args[0] && strcmp((const char*) args[0], "Quarantine") == 0 && args[1] == 0x54 && args[2])
+		{
+			// ... and asked for (qtn_proc_init_with_self). ENOATTR: it has none
+			uint64_t* asked = (uint64_t*) args[2];
+			ret = quarantine.flags ? 0 : -93 /* ENOATTR */;
+			if (quarantine.flags)
+			{
+				// (a length and the room for it, three times: the name, two more that nobody sets here; then the flags)
+				snprintf((char*) asked[1], 256, "%s", quarantine.agent);
+				asked[0] = strlen(quarantine.agent);
+				asked[2] = asked[4] = 0;
+				asked[6] = quarantine.flags;
+			}
+		}
 		else if (args[0] && strcmp((const char*) args[0], "AMFI") == 0 && args[1] == 0x5f && args[2])
 		{
 			// amfi_interface_cdhash_in_trustcache: is a program (the hash of its code directory) one of the
@@ -4132,6 +4462,11 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 					const uint64_t* given = (const uint64_t*) args[2];
 					bool named = args[1] == 0 && given && given[2] && given[3] && given[3] < 1024 && *(const char*) given[2] == '/';
 					keep_container(named ? (const char*) given[2] : NULL, named ? strnlen((const char*) given[2], given[3]) : 0);
+					char where[1025] = "";
+					if (named)
+						memcpy(where, (const char*) given[2], strnlen((const char*) given[2], given[3]));
+					if (strstr(where, "/Library/Containers/")) // (an app's; the system's own services have none, or one elsewhere)
+						quarantine_sandbox();
 				}
 				else if (args[1] == 2 && check && check[0] && !check[2])
 				{
@@ -4141,6 +4476,8 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 					if ((itself && applied) || container_of(itself ? getpid() : (long) (int) check[1], container, sizeof(container)) >= 0)
 						*(uint64_t*) check[0] = 1; // (the answer goes where the first word points; the call itself returns 0)
 				}
+				else if (args[1] == 2 && check && check[0] && check[2] && (check[5] & 0x10000000) && check[9])
+					*(uint64_t*) check[9] = 0; // (whose approval it takes, a name and its length: nobody's. Left as it was, SecTranslocate read an empty name, and refused.)
 				else if (args[1] == 2 && check && check[0] && check[2] && check[4] && strncmp((const char*) check[2], "user-preference-", 16) == 0)
 				{
 					// May it use the user's own settings of a domain (the fifth word)? cfprefsd asks before each use, and
@@ -4486,6 +4823,66 @@ static void backtrace_of_call(long nr, const struct linux_mcontext* mc);
 
 // A system call of Apple's code, its registers in `mc`: from the trap (sigsys, with the signal's context) or from a
 // stub's own call (direct_call: uc is NULL, and there is no signal frame whose mask and stack would be put back).
+// A call of a program that has a quarantine flag of its own, or is in the App Sandbox (every other never comes here).
+static __attribute__((noinline)) void quarantined_syscall(struct linux_mcontext* mc, struct thread_entry* t)
+{
+	long nr = (int) mc->x[16];
+	long args[9];
+	memcpy(args, &mc->x[0], 9 * sizeof(long));
+	if (nr >= 236 && nr <= 239) // setxattr, fsetxattr, removexattr, fremovexattr
+	{
+		long refused = quarantine_refuses(nr, args);
+		if (refused)
+		{
+			answer(mc, refused);
+			return;
+		}
+	}
+	const int where = nr == 59 || nr == 380 ? 2 : 4; // execve, __mac_execve; posix_spawn
+	const bool starts = nr == 59 || nr == 380 || nr == 244;
+	const char* few[258];
+	const char** with = few;
+	size_t room = 0;
+	char variable[sizeof(QUARANTINE_VARIABLE) + sizeof(quarantine.agent) + 16];
+	if (starts)
+	{
+		const char* const* environment = (const char* const*) args[where];
+		size_t n = 0;
+		while (environment && environment[n])
+			n++;
+		if (n + 2 > sizeof(few) / sizeof(few[0]))
+		{
+			room = (n + 2) * sizeof(char*);
+			long at = linux_syscall(0, room, 3 /* read and write */, 0x22 /* private, anonymous */, -1, 0, 222 /* mmap */);
+			if (at < 0 && at > -4096)
+			{
+				answer(mc, -12 /* ENOMEM */);
+				return;
+			}
+			with = (const char**) at;
+		}
+		size_t kept = 0;
+		for (size_t i = 0; i < n; i++)
+			if (strncmp(environment[i], QUARANTINE_VARIABLE, sizeof(QUARANTINE_VARIABLE) - 1) != 0) // (one of the program's own making)
+				with[kept++] = environment[i];
+		snprintf(variable, sizeof(variable), QUARANTINE_VARIABLE "%x;%d;%s", quarantine.flags, quarantine.sandboxed, quarantine.agent);
+		with[kept] = variable;
+		with[kept + 1] = NULL;
+		mc->x[where] = (uint64_t) with;
+	}
+	struct quarantine_call call;
+	quarantine_before(nr, args, &call);
+	unix_syscall(mc, t);
+	if (starts) // (only the answer changes the registers: x0, and x1 of fork's child)
+	{
+		mc->x[where] = args[where];
+		if (room)
+			linux_syscall((long) with, room, 0, 0, 0, 0, 215 /* munmap */);
+	}
+	else if (call.kind)
+		quarantine_after(args, mc->pstate & PSTATE_C ? -1 : (long) mc->x[0], &call);
+}
+
 __attribute__((used, noinline)) static void serve(struct linux_mcontext* mc, void* uc, long tid, struct thread_entry* t)
 {
 	if (!t)
@@ -4748,6 +5145,8 @@ __attribute__((used, noinline)) static void serve(struct linux_mcontext* mc, voi
 		if (verbose && !trace_terse)
 			LOG("applehost: mach %d = %llx\n", -nr, mc->x[0]);
 	}
+	else if (__builtin_expect(quarantine.flags != 0, 0))
+		quarantined_syscall(mc, t);
 	else
 		unix_syscall(mc, t);
 	if (!uc)
@@ -6467,6 +6866,14 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 		if (strncmp(*e, "APPLEHOST_VERBOSE=", 18) == 0)
 			verbose = true;
 	for (const char** e = envp; *e; e++)
+		if (strncmp(*e, QUARANTINE_VARIABLE, sizeof(QUARANTINE_VARIABLE) - 1) == 0)
+		{
+			quarantine_inherit(*e + sizeof(QUARANTINE_VARIABLE) - 1);
+			for (const char** rest = e; (rest[0] = rest[1]); rest++)
+				;
+			break;
+		}
+	for (const char** e = envp; *e; e++)
 		if (strncmp(*e, AUDIT_VARIABLE, sizeof(AUDIT_VARIABLE) - 1) == 0)
 		{
 			// (started into an audit session: see audit_spawn. The program does not see the variable.)
@@ -6680,6 +7087,8 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 		}
 	}
 #endif
+	// (after the server knows the process, as a Mac's is there while the person is asked: `open` returns)
+	quarantine_hold(path);
 	long tid = linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid);
 	struct thread_entry* t = thread_entry(tid, true);
 	t->native_tp = get_tp();

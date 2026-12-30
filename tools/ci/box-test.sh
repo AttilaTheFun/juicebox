@@ -81,12 +81,17 @@ box() {
 	mac --timeout 150 -- /bin/bash -c "$desktop" desktop desktop.png && ok "the desktop is drawn" || wrong "no desktop"
 	mac --timeout 800 -- /bin/bash -c "$phone" phone home.png "/Volumes/SystemRoot$here/tools/appkit/home-screen.swift" &&
 		ok "the simulator's Home Screen has its icons and widgets" || wrong "no Home Screen, or icons or widgets are missing: look at boxes/one/work/home.png"
-	# what the box's root can't do
-	inside sh -c 'cat /proc/kcore | head -c 1 | wc -c' | { read -r n; is "bytes of the kernel's memory" "$n" 0; [ $bad = 0 ]; } || bad=1
-	inside sh -c 'echo x > /proc/sys/kernel/core_pattern' 2> /dev/null && wrong "a setting of the kernel was written" || ok "the kernel's settings can't be written"
-	inside sh -c 'mkdir -p /work/p && mount -t proc proc /work/p' 2> /dev/null && wrong "a /proc of its own was mounted" || ok "no /proc of its own"
-	inside umount /proc/kcore 2> /dev/null && wrong "a cover was taken away" || ok "a cover stays"
-	inside touch "$ROOT/box-was-here" 2> /dev/null && wrong "Apple's files were written" || ok "Apple's files can't be written"
+	# what the box's root can't do: each fails, and says why (a command that fails for another reason shows nothing)
+	refused() { local what=$1 why=$2 said; shift 2
+		if said=$(inside env LC_ALL=C "$@" 2>&1); then wrong "not so: $what"; elif [[ $said == *"$why"* ]]; then ok "$what"; else wrong "$what? It failed otherwise: $said"; fi; }
+	refused "the kernel's settings can't be written" "Read-only file system" sh -c 'echo x > /proc/sys/kernel/core_pattern'
+	refused "no /proc of its own" "permission denied" sh -c 'mkdir -p /work/p && mount -t proc proc /work/p'
+	# (timer_list says every timer of the machine. "Not mounted" are umount's words for EINVAL, the kernel's answer for a locked mount: so
+	# first that there is one, and that it is still there afterwards)
+	is "covers over /proc/timer_list, of $(wc -l < /proc/timer_list) lines" "$(inside grep -c ' /proc/timer_list ' /proc/self/mountinfo)" 1
+	refused "the cover can't be taken away" "not mounted" umount /proc/timer_list
+	is "lines of /proc/timer_list in the box" "$(inside sh -c 'umount -l /proc/timer_list 2> /dev/null; wc -l < /proc/timer_list')" 0
+	refused "Apple's files can't be written" "Read-only file system" touch "$ROOT/box-was-here"
 	kill -9 "$C"; wait   # (the first process of the container: everything in it ends with it, the box too)
 }
 

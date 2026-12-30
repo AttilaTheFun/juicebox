@@ -1,0 +1,198 @@
+own flags 0, the file: none
+  libquarantine 0001: 0 -> 0081;65000000;Chrome;
+  setxattr 0001: 0 errno 0 -> 0001;65000000;Chrome;
+  libquarantine 0083: 0 -> 0083;65000000;Chrome;
+  setxattr 0083: 0 errno 0 -> 0083;65000000;Chrome;
+  libquarantine 00c3: 0 -> 00c3;65000000;Chrome;
+  setxattr 00c3: 0 errno 0 -> 00c3;65000000;Chrome;
+  libquarantine 0086: 0 -> 0086;65000000;Chrome;
+  setxattr 0086: 0 errno 0 -> 0086;65000000;Chrome;
+  removexattr: -1 errno 93 -> none
+  a new file: none -> none
+own flags 0, the file: 0083;65000000;Safari;
+  libquarantine 0001: 0 -> 0081;65000000;Chrome;
+  setxattr 0001: 0 errno 0 -> 0001;65000000;Chrome;
+  libquarantine 0083: 0 -> 0083;65000000;Chrome;
+  setxattr 0083: 0 errno 0 -> 0083;65000000;Chrome;
+  libquarantine 00c3: 0 -> 00c3;65000000;Chrome;
+  setxattr 00c3: 0 errno 0 -> 00c3;65000000;Chrome;
+  libquarantine 0086: 0 -> 0086;65000000;Chrome;
+  setxattr 0086: 0 errno 0 -> 0086;65000000;Chrome;
+  removexattr: 0 errno 0 -> none
+  a new file: none -> 0083;65000000;Safari;
+own flags 0, the file: 00c1;65000000;Safari;
+  libquarantine 0001: 0 -> 0081;65000000;Chrome;
+  setxattr 0001: 0 errno 0 -> 0001;65000000;Chrome;
+  libquarantine 0083: 0 -> 0083;65000000;Chrome;
+  setxattr 0083: 0 errno 0 -> 0083;65000000;Chrome;
+  libquarantine 00c3: 0 -> 00c3;65000000;Chrome;
+  setxattr 00c3: 0 errno 0 -> 00c3;65000000;Chrome;
+  libquarantine 0086: 0 -> 0086;65000000;Chrome;
+  setxattr 0086: 0 errno 0 -> 0086;65000000;Chrome;
+  removexattr: 0 errno 0 -> none
+  a new file: none -> 00c1;65000000;Safari;
+own flags 1, the file: none
+  libquarantine 0001: 0 -> 0081;now;tester;
+  setxattr 0001: 0 errno 0 -> 0001;65000000;Chrome;
+  libquarantine 0083: 0 -> 0083;now;tester;
+  setxattr 0083: 0 errno 0 -> 0083;65000000;Chrome;
+  libquarantine 00c3: 0 -> 00c3;now;tester;
+  setxattr 00c3: 0 errno 0 -> 00c3;65000000;Chrome;
+  libquarantine 0086: 0 -> 0086;now;tester;
+  setxattr 0086: 0 errno 0 -> 0086;65000000;Chrome;
+  removexattr: -1 errno 93 -> none
+  a new file: 0081;now;tester; -> none
+own flags 1, the file: 0083;65000000;Safari;
+  libquarantine 0001: 0 -> 0081;now;tester;
+  setxattr 0001: 0 errno 0 -> 0001;65000000;Chrome;
+  libquarantine 0083: 0 -> 0083;now;tester;
+  setxattr 0083: 0 errno 0 -> 0083;65000000;Chrome;
+  libquarantine 00c3: 0 -> 00c3;now;tester;
+  setxattr 00c3: 0 errno 0 -> 00c3;65000000;Chrome;
+  libquarantine 0086: 0 -> 0086;now;tester;
+  setxattr 0086: 0 errno 0 -> 0086;65000000;Chrome;
+  removexattr: 0 errno 0 -> none
+  a new file: 0081;now;tester; -> 0083;65000000;Safari;
+own flags 1, the file: 00c1;65000000;Safari;
+  libquarantine 0001: 0 -> 0081;now;tester;
+  setxattr 0001: 0 errno 0 -> 0001;65000000;Chrome;
+  libquarantine 0083: 0 -> 0083;now;tester;
+  setxattr 0083: 0 errno 0 -> 0083;65000000;Chrome;
+  libquarantine 00c3: 0 -> 00c3;now;tester;
+  setxattr 00c3: 0 errno 0 -> 00c3;65000000;Chrome;
+  libquarantine 0086: 0 -> 0086;now;tester;
+  setxattr 0086: 0 errno 0 -> 0086;65000000;Chrome;
+  removexattr: 0 errno 0 -> none
+  a new file: 0081;now;tester; -> 00c1;65000000;Safari;
+own flags 2, the file: none
+  libquarantine 0001: 0 -> 0081;now;tester;
+  setxattr 0001: -1 errno 1 -> none
+  libquarantine 0083: 0 -> 0083;now;tester;
+  setxattr 0083: -1 errno 1 -> none
+  libquarantine 00c3: 0 -> 0083;now;tester;
+  setxattr 00c3: -1 errno 1 -> none
+  libquarantine 0086: 0 -> 0086;now;tester;
+  setxattr 0086: -1 errno 1 -> none
+  removexattr: -1 errno 93 -> none
+  a new file: none -> none
+own flags 2, the file: 0083;65000000;Safari;
+  libquarantine 0001: 0 -> 0083;now;tester;
+  setxattr 0001: -1 errno 1 -> 0083;65000000;Safari;
+  libquarantine 0083: 0 -> 0083;now;tester;
+  setxattr 0083: -1 errno 1 -> 0083;65000000;Safari;
+  libquarantine 00c3: 0 -> 0083;now;tester;
+  setxattr 00c3: -1 errno 1 -> 0083;65000000;Safari;
+  libquarantine 0086: 0 -> 0086;now;tester;
+  setxattr 0086: -1 errno 1 -> 0083;65000000;Safari;
+  removexattr: 0 errno 0 -> none
+  a new file: none -> 0083;65000000;Safari;
+own flags 2, the file: 00c1;65000000;Safari;
+  libquarantine 0001: 0 -> 0081;now;tester;
+  setxattr 0001: -1 errno 1 -> 00c1;65000000;Safari;
+  libquarantine 0083: 0 -> 0083;now;tester;
+  setxattr 0083: -1 errno 1 -> 00c1;65000000;Safari;
+  libquarantine 00c3: 0 -> 0083;now;tester;
+  setxattr 00c3: -1 errno 1 -> 00c1;65000000;Safari;
+  libquarantine 0086: 0 -> 0086;now;tester;
+  setxattr 0086: -1 errno 1 -> 00c1;65000000;Safari;
+  removexattr: 0 errno 0 -> none
+  a new file: none -> 00c1;65000000;Safari;
+own flags 3, the file: none
+  libquarantine 0001: 0 -> 0081;now;tester;
+  setxattr 0001: -1 errno 1 -> none
+  libquarantine 0083: 0 -> 0083;now;tester;
+  setxattr 0083: -1 errno 1 -> none
+  libquarantine 00c3: 0 -> 0083;now;tester;
+  setxattr 00c3: -1 errno 1 -> none
+  libquarantine 0086: 0 -> 0086;now;tester;
+  setxattr 0086: -1 errno 1 -> none
+  removexattr: -1 errno 93 -> none
+  a new file: none -> none
+own flags 3, the file: 0083;65000000;Safari;
+  libquarantine 0001: 0 -> 0083;now;tester;
+  setxattr 0001: -1 errno 1 -> 0083;65000000;Safari;
+  libquarantine 0083: 0 -> 0083;now;tester;
+  setxattr 0083: -1 errno 1 -> 0083;65000000;Safari;
+  libquarantine 00c3: 0 -> 0083;now;tester;
+  setxattr 00c3: -1 errno 1 -> 0083;65000000;Safari;
+  libquarantine 0086: 0 -> 0086;now;tester;
+  setxattr 0086: -1 errno 1 -> 0083;65000000;Safari;
+  removexattr: 0 errno 0 -> none
+  a new file: none -> 0083;65000000;Safari;
+own flags 3, the file: 00c1;65000000;Safari;
+  libquarantine 0001: 0 -> 0081;now;tester;
+  setxattr 0001: -1 errno 1 -> 00c1;65000000;Safari;
+  libquarantine 0083: 0 -> 0083;now;tester;
+  setxattr 0083: -1 errno 1 -> 00c1;65000000;Safari;
+  libquarantine 00c3: 0 -> 0083;now;tester;
+  setxattr 00c3: -1 errno 1 -> 00c1;65000000;Safari;
+  libquarantine 0086: 0 -> 0086;now;tester;
+  setxattr 0086: -1 errno 1 -> 00c1;65000000;Safari;
+  removexattr: 0 errno 0 -> none
+  a new file: none -> 00c1;65000000;Safari;
+own flags 4, the file: none
+  libquarantine 0001: 0 -> 0081;now;tester;
+  setxattr 0001: 0 errno 0 -> 0001;65000000;Chrome;
+  libquarantine 0083: 0 -> 0083;now;tester;
+  setxattr 0083: 0 errno 0 -> 0083;65000000;Chrome;
+  libquarantine 00c3: 0 -> 00c3;now;tester;
+  setxattr 00c3: 0 errno 0 -> 00c3;65000000;Chrome;
+  libquarantine 0086: 0 -> 0086;now;tester;
+  setxattr 0086: 0 errno 0 -> 0086;65000000;Chrome;
+  removexattr: -1 errno 93 -> none
+  a new file: 0004;now;tester; -> none
+own flags 4, the file: 0083;65000000;Safari;
+  libquarantine 0001: 0 -> 0081;now;tester;
+  setxattr 0001: 0 errno 0 -> 0001;65000000;Chrome;
+  libquarantine 0083: 0 -> 0083;now;tester;
+  setxattr 0083: 0 errno 0 -> 0083;65000000;Chrome;
+  libquarantine 00c3: 0 -> 00c3;now;tester;
+  setxattr 00c3: 0 errno 0 -> 00c3;65000000;Chrome;
+  libquarantine 0086: 0 -> 0086;now;tester;
+  setxattr 0086: 0 errno 0 -> 0086;65000000;Chrome;
+  removexattr: 0 errno 0 -> none
+  a new file: 0004;now;tester; -> 0083;65000000;Safari;
+own flags 4, the file: 00c1;65000000;Safari;
+  libquarantine 0001: 0 -> 0081;now;tester;
+  setxattr 0001: 0 errno 0 -> 0001;65000000;Chrome;
+  libquarantine 0083: 0 -> 0083;now;tester;
+  setxattr 0083: 0 errno 0 -> 0083;65000000;Chrome;
+  libquarantine 00c3: 0 -> 00c3;now;tester;
+  setxattr 00c3: 0 errno 0 -> 00c3;65000000;Chrome;
+  libquarantine 0086: 0 -> 0086;now;tester;
+  setxattr 0086: 0 errno 0 -> 0086;65000000;Chrome;
+  removexattr: 0 errno 0 -> none
+  a new file: 0004;now;tester; -> 00c1;65000000;Safari;
+own flags 6, the file: none
+  libquarantine 0001: 0 -> 0081;now;tester;
+  setxattr 0001: -1 errno 1 -> none
+  libquarantine 0083: 0 -> 0083;now;tester;
+  setxattr 0083: -1 errno 1 -> none
+  libquarantine 00c3: 0 -> 0083;now;tester;
+  setxattr 00c3: -1 errno 1 -> none
+  libquarantine 0086: 0 -> 0086;now;tester;
+  setxattr 0086: -1 errno 1 -> none
+  removexattr: -1 errno 93 -> none
+  a new file: none -> none
+own flags 6, the file: 0083;65000000;Safari;
+  libquarantine 0001: 0 -> 0083;now;tester;
+  setxattr 0001: -1 errno 1 -> 0083;65000000;Safari;
+  libquarantine 0083: 0 -> 0083;now;tester;
+  setxattr 0083: -1 errno 1 -> 0083;65000000;Safari;
+  libquarantine 00c3: 0 -> 0083;now;tester;
+  setxattr 00c3: -1 errno 1 -> 0083;65000000;Safari;
+  libquarantine 0086: 0 -> 0086;now;tester;
+  setxattr 0086: -1 errno 1 -> 0083;65000000;Safari;
+  removexattr: 0 errno 0 -> none
+  a new file: none -> 0083;65000000;Safari;
+own flags 6, the file: 00c1;65000000;Safari;
+  libquarantine 0001: 0 -> 0081;now;tester;
+  setxattr 0001: -1 errno 1 -> 00c1;65000000;Safari;
+  libquarantine 0083: 0 -> 0083;now;tester;
+  setxattr 0083: -1 errno 1 -> 00c1;65000000;Safari;
+  libquarantine 00c3: 0 -> 0083;now;tester;
+  setxattr 00c3: -1 errno 1 -> 00c1;65000000;Safari;
+  libquarantine 0086: 0 -> 0086;now;tester;
+  setxattr 0086: -1 errno 1 -> 00c1;65000000;Safari;
+  removexattr: 0 errno 0 -> none
+  a new file: none -> 00c1;65000000;Safari;

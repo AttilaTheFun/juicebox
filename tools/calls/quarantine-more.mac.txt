@@ -1,0 +1,163 @@
+ld: library 'quarantine' not found
+clang: error: linker command failed with exit code 1 (use -v to see invocation)
+ld: library 'quarantine' not found
+clang: error: linker command failed with exit code 1 (use -v to see invocation)
+== plain
+ a file with no flag
+  read: no flag
+  opened-to-write: no flag
+  written: no flag
+  truncate-by-path: no flag
+  ftruncate: no flag
+  chmod: no flag
+  chmod-same: no flag
+  utimes: no flag
+  setxattr: no flag
+  chflags: no flag
+  flock: no flag
+  renamed: no flag
+  linked: no flag
+  mapped: no flag
+ a file with 0083;65000000;Safari;
+  read: 0083 by Safari;
+  opened-to-write: 0083 by Safari;
+  written: 0083 by Safari;
+  truncate-by-path: 0083 by Safari;
+  ftruncate: 0083 by Safari;
+  chmod: 0083 by Safari;
+  chmod-same: 0083 by Safari;
+  utimes: 0083 by Safari;
+  setxattr: 0083 by Safari;
+  chflags: 0083 by Safari;
+  flock: 0083 by Safari;
+  renamed: 0083 by Safari;
+  linked: 0083 by Safari;
+  mapped: 0083 by Safari;
+ a file with 00c3;65000000;Safari;ABCD
+  read: 00c3 by Safari;ABCD
+  opened-to-write: 00c3 by Safari;ABCD
+  written: 00c3 by Safari;ABCD
+  truncate-by-path: 00c3 by Safari;ABCD
+  ftruncate: 00c3 by Safari;ABCD
+  chmod: 00c3 by Safari;ABCD
+  chmod-same: 00c3 by Safari;ABCD
+  utimes: 00c3 by Safari;ABCD
+  setxattr: 00c3 by Safari;ABCD
+  chflags: 00c3 by Safari;ABCD
+  flock: 00c3 by Safari;ABCD
+  renamed: 00c3 by Safari;ABCD
+  linked: 00c3 by Safari;ABCD
+  mapped: 00c3 by Safari;ABCD
+ new things
+  a socket: no flag
+  a folder: no flag
+  a file in it: no flag
+  created, opened to read: no flag
+  touch: no flag
+  cp: no flag
+  a shell's >: no flag
+== its own flag, more than once
+  asks for 1: 0 0; now 0 1
+  asks for 2: 0 0; now 0 2
+  asks for 1: 0 0; now 0 3
+  asks for 0: 0 0; now 0 3
+  asks for 4: 0 0; now 0 6
+  a new file then: no flag
+== boxed
+ a file with no flag
+  read: no flag
+  opened-to-write: 0086 by boxed;
+  written: 0086 by boxed;
+  truncate-by-path: 0086 by boxed;
+  ftruncate: 0086 by boxed;
+  chmod: 0086 by boxed;
+  chmod-same: 0086 by boxed;
+  utimes: 0086 by boxed;
+  setxattr: 0086 by boxed;
+  chflags: 0086 by boxed;
+  flock: no flag
+  renamed: 0086 by boxed;
+  linked: no flag
+  mapped: 0086 by boxed;
+ a file with 0083;65000000;Safari;
+  read: 0083 by Safari;
+  opened-to-write: 0087 by Safari;
+  written: 0087 by Safari;
+  truncate-by-path: 0087 by Safari;
+  ftruncate: 0087 by Safari;
+  chmod: 0087 by Safari;
+  chmod-same: 0087 by Safari;
+  utimes: 0087 by Safari;
+  setxattr: 0087 by Safari;
+  chflags: 0087 by Safari;
+  flock: 0083 by Safari;
+  renamed: 0087 by Safari;
+  linked: 0087 by Safari;
+  mapped: 0087 by Safari;
+ a file with 00c3;65000000;Safari;ABCD
+  read: 00c3 by Safari;ABCD
+  opened-to-write: 00c7 by Safari;ABCD
+  written: 00c7 by Safari;ABCD
+  truncate-by-path: 00c7 by Safari;ABCD
+  ftruncate: 00c7 by Safari;ABCD
+  chmod: 00c7 by Safari;ABCD
+  chmod-same: 00c7 by Safari;ABCD
+  utimes: 00c7 by Safari;ABCD
+  setxattr: 00c7 by Safari;ABCD
+  chflags: 00c7 by Safari;ABCD
+  flock: 00c3 by Safari;ABCD
+  renamed: 00c7 by Safari;ABCD
+  linked: 0087 by Safari;ABCD
+  mapped: 00c7 by Safari;ABCD
+ new things
+  a socket: 0086 by boxed;
+  a folder: 0086 by boxed;
+  a file in it: 0086 by boxed;
+  created, opened to read: 0086 by boxed;
+  touch: 0086 by boxed;
+  cp: 0086 by boxed;
+  a shell's >: 0086 by boxed;
+== a flagged script
+ none
+  ran
+  status 0
+  ran
+  through sh: status 0
+ 0083
+  ran
+  status 0
+  ran
+  through sh: status 0
+ 0081
+  ran
+  status 0
+  ran
+  through sh: status 0
+ 00c3
+  ran
+  status 0
+  ran
+  through sh: status 0
+ 0086
+  Operation not permitted
+  status 0
+  ran
+  through sh: status 0
+ 0004
+  Operation not permitted
+  status 0
+  ran
+  through sh: status 0
+== a flagged library
+ none
+  dlopen: ok
+  status 0
+ 0083
+  status 142
+ 0081
+  status 142
+ 00c3
+  dlopen: ok
+  status 0
+ 0086
+  status 142
