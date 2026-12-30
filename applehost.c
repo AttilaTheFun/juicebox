@@ -34,6 +34,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+// The commits this program was built from (build-applehost.sh). It is only read in the file, by tools/image/build-ci.sh's
+// check: an image tested with an applehost of another commit has shown nothing about its own.
+#ifndef APPLEHOST_BUILT_FROM
+#define APPLEHOST_BUILT_FROM "juicebox unknown, Darling unknown"
+#endif
+__attribute__((used)) static const char built_from[] = "applehost built from " APPLEHOST_BUILT_FROM;
+
 extern void _simple_dprintf(int fd, const char* format, ...);
 extern void _thread_set_tsd_base(void* base);
 extern uint64_t mach_absolute_time(void);

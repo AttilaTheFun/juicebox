@@ -626,6 +626,11 @@ check() {
 	local root=${CI_ROOT:-/root/macos2/root}
 	[ -f "$root/System/Library/LaunchDaemons/com.apple.security.syspolicy.plist" ]
 	[ "$(stat -c %s "$root/private/var/db/applehost-trusted")" -ge 200000 ] # (20 bytes each: 14,377 in 27.0.1)
+	say "applehost is built from this image's own juicebox and Darling, with nothing changed beside them"
+	local applehost=/usr/local/libexec/darling/usr/libexec/darling/applehost jb pin
+	jb=$(git -C /root/juicebox rev-parse HEAD); pin=$(sed -n 's/^DARLING_PIN=\([0-9a-f]*\).*/\1/p' /root/juicebox/build-darling.sh)
+	grep -aoE 'applehost built from juicebox [0-9a-z-]+, Darling [0-9a-z]+' "$applehost"
+	grep -aqF "applehost built from juicebox $jb, Darling $pin" "$applehost"
 	say "plutil, with the PATH that rules_apple's actions have"
 	echo '{"a": 1}' > /tmp/plutil-check.json
 	[ "$(env -i PATH=/bin:/usr/bin plutil -convert binary1 -o - /tmp/plutil-check.json | head -c 6)" = bplist ]
