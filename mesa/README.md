@@ -25,7 +25,8 @@ as a Mac's GPU does (measured black-box, tools/gpu-precision/FINDINGS.md):
     code, halves up. Between two mipmap levels of an sRGB texture the rule is the same (levels-between.swift);
   - a 2D texture's level of detail: a footprint edge's length is, of its longer part M and shorter part m, the larger
     of M + 3/16 m and 49/64 M + 21/32 m, its logarithm is taken from a line between five points, and the level is
-    rounded to 1/256; a level that the shader names is cut to 1/64 (other kinds of texture keep llvmpipe's);
+    rounded to 1/256; a level that the shader names is cut to 1/64. Measured on plain 2D textures; cube maps and 2D
+    arrays, which weren't measured, get the same, and 1D and 3D textures keep llvmpipe's;
   - float32 reciprocal, reciprocal square root, division and square root as a Mac's: measured a function of the
     mantissa (and, for rsqrt, the exponent's parity), `a / b = a · rcp(b)`, `sqrt(x) = x · rsqrt(x)`
     (`lp_bld_apple_math.c`). Their values come from a table per function and binade, one float per mantissa, made when
