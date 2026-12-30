@@ -3,6 +3,8 @@
 # output on macOS 27.0.1. Run in macOS, as the user that sudo asks nothing:
 #   juicebox-ci run -- tools/calls/unix-peer.sh          compares; exit status 0 when every line is the Mac's
 #   tools/calls/unix-peer.sh print > unix-peer.mac.txt   on a Mac
+# Not covered: a container that may not call setgroups. There the user is asked for afterwards, by the process's ID: one that
+# changed its user since, or whose ID was given out again, can be named wrongly.
 here=$(cd "$(dirname "$0")" && pwd); work=$(mktemp -d /tmp/unix-peer-test.XXXXXX); trap 'rm -rf "$work"' EXIT; chmod 755 "$work"
 xcrun clang -O1 -Wno-deprecated-declarations -o "$work/unix-peer" "$here/unix-peer.c" || exit 100
 cd /
