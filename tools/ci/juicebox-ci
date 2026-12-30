@@ -135,6 +135,8 @@ up() {
 		sleep 1
 	done
 	watch_server
+	# (what the boot goes on without, such as the GPU's host in a checkout that build-darling.sh hasn't built)
+	grep -a '^boot\.sh: ' "$Q/boot.log" >&2 || true
 	if in_box; then
 		box_mounts || echo "juicebox-ci: the simulator's runtime has no mount of its own; simulators won't start" >&2
 	else

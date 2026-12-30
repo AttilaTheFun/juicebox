@@ -287,6 +287,8 @@ if [ -z "$METAL_HOST_READY" ] && [ -x "$MTLVK_BIN" ]; then
 		(setsid "$MTLVK_BIN" "$MTLVK_SOCKET" > /tmp/macos-mtlvk.log 2>&1 < /dev/null & echo $! > /tmp/macos-mtlvk.pid)
 	fi
 	for i in $(seq 1 50); do [ -S "$MTLVK_SOCKET" ] && break; sleep 0.1; done
+elif [ -z "$METAL_HOST_READY" ]; then
+	echo "boot.sh: no mtlvk at ${MTLVK:-$(dirname "${BASH_SOURCE[0]}")/mtlvk/target/release/mtlvk} (build-darling.sh builds it): nothing that the GPU draws will be there" >&2
 fi
 # (a small environment: process 1 inherits it)
 env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" DPREFIX="$DPREFIX" ${APPLEHOST_VERBOSE:+APPLEHOST_VERBOSE=1} ${JUICEBOX_CRASH_REPORTS:+JUICEBOX_CRASH_REPORTS="$JUICEBOX_CRASH_REPORTS"} ${DSERVER_LOG_CATEGORIES:+DSERVER_LOG_CATEGORIES="$DSERVER_LOG_CATEGORIES"} ${DTAPE_LOG_SAFE_STUBS:+DTAPE_LOG_SAFE_STUBS=1} DARLING_LOWER_PATH="${PREPARED:+$PREPARED:}$ROOT" DSERVER_INIT_LOG="$LOG" DSERVER_INIT="$INIT" setsid timeout "$WAIT" darling shell true > /dev/null 2>&1 < /dev/null &
