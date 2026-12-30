@@ -48,6 +48,9 @@ jobs:
           tools/ci/with-build-packages bash install.sh "$RUNNER_TEMP/darling" > "$RUNNER_TEMP/install.log" 2>&1 || { tail -40 "$RUNNER_TEMP/install.log"; exit 1; }
           patchelf --set-interpreter /opt/darling-glibc/ld-linux-aarch64.so.1 --set-rpath /opt/darling-glibc /usr/local/libexec/darling/usr/libexec/darling/mldr
           echo "$GITHUB_WORKSPACE/tools/ci" >> "$GITHUB_PATH"
+      # (the image's lavapipe is that of the commit it was built from: #241's test met the one without #241's change)
+      - name: Build and install this checkout's lavapipe
+        run: tools/image/build-ci.sh mesa
       # (each boot checked by its own log: a "No boot windows available" logged after that boot began, not an earlier one)
       - name: Runtime tools (runtime/, built and tested on Linux)
         run: |

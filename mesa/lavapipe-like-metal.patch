@@ -1526,7 +1526,17 @@
  
     /* When anisotropic filtering is enabled, we always compute rho,
      * since it's used to derive the anisotropic sampling rate.
-@@ -1186,14 +1234,15 @@
+@@ -1183,17 +1231,25 @@
+          } else {
+             lod = explicit_lod;
+          }
++         /* juicebox: a Mac's GPU cuts a level that the shader names to 1/64 (measured black-box, on 2D textures:
++          * levels-between.swift, 48 pairs at 513 levels each) */
++         if (bld->dims == 2) {
++            lod = lp_build_mul(lodf_bld, lod, lp_build_const_vec(bld->gallivm, lodf_bld->type, 64.0));
++            lod = lp_build_mul(lodf_bld, lp_build_floor(lodf_bld, lod),
++                               lp_build_const_vec(bld->gallivm, lodf_bld->type, 1.0 / 64));
++         }
        } else {
           if (!rho) {
              rho = lp_build_rho(bld, first_level, s, t, r, derivs);
@@ -1544,7 +1554,7 @@
               !bld->static_sampler_state->lod_bias_non_zero &&
               !bld->static_sampler_state->apply_max_lod &&
               !bld->static_sampler_state->apply_min_lod &&
-@@ -1237,6 +1286,9 @@
+@@ -1237,6 +1293,9 @@
              }
           }
  
@@ -1554,7 +1564,7 @@
           /* get more accurate results if we just sqaure rho always */
           if (!rho_squared)
              rho = lp_build_mul(lodf_bld, rho, rho);
-@@ -1250,6 +1302,7 @@
+@@ -1250,6 +1309,7 @@
           lod = lp_build_mul(lodf_bld, lod,
                              lp_build_const_vec(bld->gallivm,
                                                 lodf_bld->type, 0.5F));

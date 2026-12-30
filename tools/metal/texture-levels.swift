@@ -16,6 +16,7 @@ kernel void r3(texture3d<float> t [[texture(0)]], constant uint2 &a [[buffer(0)]
 kernel void sd(depth2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant float4 &a [[buffer(0)]], device float4 &o [[buffer(1)]]) { o = t.sample_compare(s, float2(0.5), a.x, level(0)); }
 kernel void sb(texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant float4 &a [[buffer(0)]], device float4 &o [[buffer(1)]]) { o = t.sample(s, float2(2), level(0)); }
 kernel void s2(texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant float4 &a [[buffer(0)]], device float4 &o [[buffer(1)]]) { o = t.sample(s, float2(0.5), gradient2d(float2(a.x, 0), float2(0, a.x))); }
+kernel void sl(texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant float4 &a [[buffer(0)]], device float4 &o [[buffer(1)]]) { o = float4(t.sample(s, float2(0.5), level(a.x)).x, t.sample(s, float2(0.5), level(a.y)).x, t.sample(s, float2(0.5), level(a.z)).x, t.sample(s, float2(0.5), level(a.w)).x); }
 """, options: nil)
 var wrong = 0
 func is_(_ what: String, _ got: [Int], _ expected: [Int], _ slack: Int = 0) {
@@ -95,6 +96,13 @@ for (n, f, e) in [("never", MTLCompareFunction.never, [0, 0, 0]), ("less", .less
 for (n, k, e) in [("transparent black", MTLSamplerBorderColor.transparentBlack, [0, 0, 0, 0]), ("opaque black", .opaqueBlack, [0, 0, 0, 255]), ("opaque white", .opaqueWhite, [255, 255, 255, 255])] {
     let d = MTLSamplerDescriptor(); d.sAddressMode = .clampToBorderColor; d.tAddressMode = .clampToBorderColor; d.borderColor = k
     is_("border, \(n)", run("sb", t, [0, 0, 0, 0], sampler: device.makeSamplerState(descriptor: d)!), e)
+}
+// a level that the shader names is cut to 1/64 (rounded to 1/256, 0.015 and 0.999 would give 2 and 128)
+do {
+    let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 4, height: 4, mipmapped: true); d.mipmapLevelCount = 2; d.storageMode = .shared; d.usage = .shaderRead
+    let t = device.makeTexture(descriptor: d)!, m = MTLSamplerDescriptor(); m.minFilter = .linear; m.magFilter = .linear; m.mipFilter = .linear
+    for l in 0..<2 { let w = 4 >> l; t.replace(region: MTLRegionMake2D(0, 0, w, w), mipmapLevel: l, withBytes: [UInt8](repeating: UInt8(128 * l), count: w * w * 4), bytesPerRow: w * 4) }
+    is_("levels 0.015, 255/512, 1/2 and 0.999, by name", run("sl", t, [0.015, 255.0 / 512, 0.5, 0.999], sampler: device.makeSamplerState(descriptor: m)!), [0, 62, 64, 126])
 }
 // the list of changed resources goes around: a level of a drawn texture filled 4,000 times, many to a command buffer, each checked
 let fd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 16, height: 16, mipmapped: true); fd.storageMode = .shared; fd.usage = [.shaderRead, .renderTarget]
