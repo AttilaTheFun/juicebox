@@ -1,0 +1,46 @@
+listener 0, caller 0
+  the caller sees: size 76 version 0 uid 0 groups 0 1 2 3 4 5 8 9 12 20 29 61 80 33 98 100; getpeereid 0  uid 0 gid 0
+  the listener sees: size 76 version 0 uid 0 groups 0 1 2 3 4 5 8 9 12 20 29 61 80 33 98 100; getpeereid 0  uid 0 gid 0
+listener 0, caller 501
+  the caller sees: size 76 version 0 uid 0 groups 0 1 2 3 4 5 8 9 12 20 29 61 80 33 98 100; getpeereid 0  uid 0 gid 0
+  the listener sees: size 76 version 0 uid 501 groups 20 12; getpeereid 0  uid 501 gid 20
+listener 501, caller 0
+  the caller sees: size 76 version 0 uid 501 groups 20 12; getpeereid 0  uid 501 gid 20
+  the listener sees: size 76 version 0 uid 0 groups 0 1 2 3 4 5 8 9 12 20 29 61 80 33 98 100; getpeereid 0  uid 0 gid 0
+listener 501, caller 501
+  the caller sees: size 76 version 0 uid 501 groups 20 12; getpeereid 0  uid 501 gid 20
+  the listener sees: size 76 version 0 uid 501 groups 20 12; getpeereid 0  uid 501 gid 20
+listener 501, caller 502
+  the caller sees: size 76 version 0 uid 501 groups 20 12; getpeereid 0  uid 501 gid 20
+  the listener sees: size 76 version 0 uid 502 groups 20 12; getpeereid 0  uid 502 gid 20
+the user changes afterwards
+  connected as root, 501 now: size 76 version 0 uid 0 groups 0 1 2 3 4 5 8 9 12 20 29 61 80 33 98 100; getpeereid 0  uid 0 gid 0
+  listened as root, 501 now: size 76 version 0 uid 0 groups 0 1 2 3 4 5 8 9 12 20 29 61 80 33 98 100; getpeereid 0  uid 0 gid 0
+  connected as 501 to root's listener: size 76 version 0 uid 501 groups 0 1 2 3 4 5 8 9 12 20 29 61 80 33 98 100; getpeereid 0  uid 501 gid 0
+  its listener: size 76 version 0 uid 0 groups 0 1 2 3 4 5 8 9 12 20 29 61 80 33 98 100; getpeereid 0  uid 0 gid 0
+  connected as 501, root now: size 76 version 0 uid 501 groups 0 1 2 3 4 5 8 9 12 20 29 61 80 33 98 100; getpeereid 0  uid 501 gid 0
+  listened again with another group: size 76 version 0 uid 0 groups 12 1 2 3 4 5 8 9 0 20 29 61 80 33 98 100; getpeereid 0  uid 0 gid 12
+  501 connected and has ended: size 76 version 0 uid 501 groups 20 12; getpeereid 0  uid 501 gid 20
+socketpair
+  root's: size 76 version 0 uid 0 groups 0 1 2 3 4 5 8 9 12 20 29 61 80 33 98 100; getpeereid 0  uid 0 gid 0
+  root's, 501 now: size 76 version 0 uid 0 groups 0 1 2 3 4 5 8 9 12 20 29 61 80 33 98 100; getpeereid 0  uid 0 gid 0
+  501's: size 76 version 0 uid 501 groups 20 12; getpeereid 0  uid 501 gid 20
+  501's, the other end closed: size 76 version 0 uid 501 groups 20 12; getpeereid 0  uid 501 gid 20
+  datagrams: Invalid argument; getpeereid -1 Invalid argument uid 4242 gid 4242
+a descriptor that another process has
+  501 connected, root holds it now: size 76 version 0 uid 501 groups 20 12; getpeereid 0  uid 501 gid 20
+  what root holds: root's listener: size 76 version 0 uid 0 groups 0 1 2 3 4 5 8 9 12 20 29 61 80 33 98 100; getpeereid 0  uid 0 gid 0
+  inherited by 502: size 76 version 0 uid 501 groups 20 12; getpeereid 0  uid 501 gid 20
+  passed on: size 76 version 0 uid 501 groups 20 12; getpeereid 0  uid 501 gid 20
+  a copy: size 76 version 0 uid 501 groups 20 12; getpeereid 0  uid 501 gid 20
+a thread with an identity of its own
+  a thread that is 502 connected: size 76 version 0 uid 502 groups 12; getpeereid 0  uid 502 gid 12
+  a thread that is 502 listened: size 76 version 0 uid 0 groups 0 1 2 3 4 5 8 9 12 20 29 61 80 33 98 100; getpeereid 0  uid 0 gid 0
+  a thread that is 502 made a pair: size 76 version 0 uid 502 groups 12; getpeereid 0  uid 502 gid 12
+sockets without another end
+  new: Socket is not connected; getpeereid -1 Socket is not connected uid 4242 gid 4242
+  listening: Socket is not connected; getpeereid -1 Socket is not connected uid 4242 gid 4242
+  new, datagrams: Invalid argument; getpeereid -1 Invalid argument uid 4242 gid 4242
+  an IP socket: getpeereid 0 Undefined error: 0
+  room for 8 bytes: 0 size 8 uid 0 groups 5555
+  no buffer: 0 size 0
