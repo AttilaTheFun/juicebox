@@ -25,7 +25,7 @@
 # Paths: ROOT (Apple's root, default the one of the disk at /opt/apple/system, else /root/macos2/root), PREPARED (macOS as its
 # first start left it, default the disk's at /opt/apple/prepared, else none: tools/harness/layers.sh), DPREFIX (Darling's
 # prefix, as boot.sh's), JUICEBOX (default the checkout this is in).
-# Prototype (2026-12-11): to become a Swift executable once its shape settles (Logan's tooling rule).
+# Prototype (2026-12-11): to become a Swift executable once its shape settles (the owner's tooling rule).
 set -uo pipefail
 [ -n "${ROOT:-}" ] || { ROOT=/opt/apple/system/root; [ -d "$ROOT" ] || ROOT=/root/macos2/root; }
 [ -n "${PREPARED+x}" ] || { PREPARED=/opt/apple/prepared/root; [ -d "$PREPARED" ] || PREPARED=; }
@@ -365,6 +365,7 @@ down() {
 	[ -f /tmp/macos-mtlvk.pid ] && kill "$(cat /tmp/macos-mtlvk.pid)" 2>/dev/null
 	rm -f /tmp/macos-mtlvk.pid
 	rm -f "$PIDFILE" "$Q/ready"
+	rm -f /dev/shm/darling-socket-users # (who used a socket last: the boot's processes made it)
 	readlink /proc/1/exe > /dev/null || { echo "juicebox-ci: can't see what other processes run, so not whether the boot ended (as root it can)" >&2; return 1; }
 	P=$(boot_processes)
 	if [ -n "$P" ]; then

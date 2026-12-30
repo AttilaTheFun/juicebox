@@ -1,0 +1,108 @@
+a pair, and what the second process does with one end
+  nothing: the first (4 bytes), the first (4), the first (32)
+  write: the second (4 bytes), the second (4), the second (32)
+  write of nothing: the second (4 bytes), the second (4), the second (32)
+  writev: the second (4 bytes), the second (4), the second (32)
+  send: the second (4 bytes), the second (4), the second (32)
+  sendmsg: the second (4 bytes), the second (4), the second (32)
+  read, nothing there: the second (4 bytes), the second (4), the second (32)
+  readv, nothing there: the second (4 bytes), the second (4), the second (32)
+  recv, nothing there: the second (4 bytes), the second (4), the second (32)
+  recv to look only: the second (4 bytes), the second (4), the second (32)
+  recvmsg: the second (4 bytes), the second (4), the second (32)
+  read of nothing: the second (4 bytes), the second (4), the second (32)
+  poll: the second (4 bytes), the second (4), the second (32)
+  poll for nothing: the first (4 bytes), the first (4), the first (32)
+  select: the first (4 bytes), the first (4), the first (32)
+  pselect to write: the first (4 bytes), the first (4), the first (32)
+  select, not on it: the first (4 bytes), the first (4), the first (32)
+  a new read event: the second (4 bytes), the second (4), the second (32)
+  a new write event: the second (4 bytes), the second (4), the second (32)
+  a new event, disabled: the second (4 bytes), the second (4), the second (32)
+  getsockopt: the first (4 bytes), the first (4), the first (32)
+  setsockopt: the first (4 bytes), the first (4), the first (32)
+  LOCAL_PEERPID: the first (4 bytes), the first (4), the first (32)
+  getsockname: the first (4 bytes), the first (4), the first (32)
+  getpeername: the first (4 bytes), the first (4), the first (32)
+  fstat: the first (4 bytes), the first (4), the first (32)
+  FIONREAD: the first (4 bytes), the first (4), the first (32)
+  O_NONBLOCK: the first (4 bytes), the first (4), the first (32)
+  dup: the first (4 bytes), the first (4), the first (32)
+  dup, and a write: the second (4 bytes), the second (4), the second (32)
+  close: the first (4 bytes), the first (4), the first (32)
+  connect: the second (4 bytes), the second (4), the second (32)
+  bind: the second (4 bytes), the second (4), the second (32)
+  listen: the second (4 bytes), the second (4), the second (32)
+  shutdown to write: the first (4 bytes), the first (4), the first (32)
+  shutdown to read: the first (4 bytes), the first (4), the first (32)
+the second waits for something to read
+  read: the second (4 bytes), the second (4), the second (32)
+  poll: the second (4 bytes), the second (4), the second (32)
+  select: the first (4 bytes), the first (4), the first (32)
+  head, started by the second: the second (4 bytes), the second (4), the second (32)
+xin turns
+  the second wrote: the second (4 bytes), the second (4), the second (32)
+  the other way: the first (4 bytes), the first (4), the first (32)
+  the first read it: the second (4 bytes), the second (4), the second (32)
+  the first wrote: the first (4 bytes), the first (4), the first (32)
+  the second has ended: the first (4 bytes), the first (4), the first (32)
+  the second wrote and has ended: the second (4 bytes), the second (4), Invalid argument
+  the first wrote then: the first (4 bytes), the first (4), the first (32)
+a listener
+  the listener itself: Socket is not connected, Socket is not connected, Socket is not connected
+  the caller, before accept: the first (4 bytes), the first (4), the first (32)
+  the caller: the first (4 bytes), the first (4), the first (32)
+  the listener's side: the first (4 bytes), the first (4), the first (32)
+  the caller, the other side closed: Socket is not connected, Socket is not connected, Socket is not connected
+  the second tried to accept before: the first (4 bytes), the first (4), the first (32)
+  the second polled the listener before: the second (4 bytes), the second (4), the second (32)
+  the second's event on the listener before: the second (4 bytes), the second (4), the second (32)
+  the second listened again: the second (4 bytes), the second (4), the second (32)
+  polled after the call: the first (4 bytes), the first (4), the first (32)
+  the second accepted: the second (4 bytes), the second (4), the second (32)
+  and has ended: Socket is not connected, Socket is not connected, Socket is not connected
+  the second called: the second (4 bytes), the second (4), the second (32)
+  and has ended: Socket is not connected, Socket is not connected, Socket is not connected
+  the second wrote to what the first accepted: the second (4 bytes), the second (4), the second (32)
+  the first bound, the second listened: the second (4 bytes), the second (4), the second (32)
+  the listener closed before accept: Socket is not connected, Socket is not connected, Socket is not connected
+a descriptor passed on
+  the second has it: the first (4 bytes), the first (4), the first (32)
+  where it came through: the second (4 bytes), the second (4), the second (32)
+  the second wrote: the second (4 bytes), the second (4), the second (32)
+  the first closed its own: the second (4 bytes), the second (4), the second (32)
+  the second has ended: Socket is not connected, Socket is not connected, Socket is not connected
+the second is another user
+  501 looks at root's listener: the first (4 bytes), the first (4), the first (32)
+  root looks at 501: the second (4 bytes), the second (4), the second (32)
+ends
+  the other end closed: Socket is not connected, Socket is not connected, Socket is not connected
+  closed, with something to read: Socket is not connected, Socket is not connected, Socket is not connected
+  it shut down writing: the first (4 bytes), the first (4), the first (32)
+  it shut down reading: the first (4 bytes), the first (4), the first (32)
+  this end shut down writing: the first (4 bytes), the first (4), the first (32)
+  this end shut down reading: the first (4 bytes), the first (4), the first (32)
+  it shut down reading, then closed: Socket is not connected, Socket is not connected, Socket is not connected
+  it shut down both: the first (4 bytes), the first (4), the first (32)
+  this end shut down both: the first (4 bytes), the first (4), the first (32)
+  each shut down writing: the first (4 bytes), the first (4), the first (32)
+  each shut down writing, then closed: Socket is not connected, Socket is not connected, Socket is not connected
+other sockets
+  not connected: Socket is not connected, Socket is not connected, Socket is not connected
+  datagrams, not connected: Socket is not connected, Socket is not connected, Socket is not connected
+  a pair for datagrams: the first (4 bytes), the first (4), the first (32)
+  a pair for datagrams, the other end closed: Socket is not connected, Socket is not connected, Socket is not connected
+  datagrams, connected: the first (4 bytes), the first (4), the first (32)
+  a pipe: Socket operation on non-socket, Socket operation on non-socket, Socket operation on non-socket
+  no descriptor: Bad file descriptor, Bad file descriptor, Bad file descriptor
+sizes
+  pid, room for 0: 0 , 0, -
+  pid, room for 2: 0 , 2, -
+  pid, room for 4: 0 , 4, the first
+  pid, room for 8: 0 , 4, the first
+  pid, room for 64: 0 , 4, the first
+  token, room for 0: 0 , 0, -
+  token, room for 8: 0 , 8, -
+  token, room for 32: 0 , 32, the first
+  token, room for 64: 0 , 32, the first
+  setting it: -1 Operation not supported on socket
