@@ -81,6 +81,8 @@ runs:
         # (it ends the server and leaves a new boot behind)
         tools/calls/server-ended.sh
         tools/calls/locked-login.sh
+        # (it stops macOS and starts it again, and runs tools/calls/keychain.sh)
+        tools/calls/keychain-kept.sh
         juicebox-ci run --timeout 240 -- tools/calls/gatekeeper.sh
         juicebox-ci run --root --timeout 240 -- tools/calls/gatekeeper.sh
         juicebox-ci run --timeout 240 -- tools/calls/container-path.sh

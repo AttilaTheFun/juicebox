@@ -240,6 +240,21 @@ with open(sys.argv[1], "rb") as f: settings = plistlib.load(f)
 if settings.pop("autoLoginUserScreenLocked", None):
 	with open(sys.argv[1], "wb") as f: plistlib.dump(settings, f, fmt=plistlib.FMT_BINARY)
 PY
+# The keychain that goes by a program's signature (secd's) starts empty: iokitd has its keys in its memory alone, so what was
+# kept in it can't be read any more. Only its own databases go, the user's and the system's; System.keychain, the login
+# keychain and the trust settings are other files, and stay.
+signature_keychains | while read -r f; do prefix_remove "$f"; done
+# ... and the login keychain isn't tied to it, a switch of macOS' own: with keys that last until macOS stops, the next login
+# couldn't open the login keychain, would put it aside and make an empty one.
+prefix_file Library/Preferences/FeatureFlags/Domain/Security.plist && prefix_folder Library/Preferences/FeatureFlags/Domain && python3 - "$DPREFIX/Library/Preferences/FeatureFlags/Domain/Security.plist" <<'PY'
+import plistlib, sys
+try:
+	with open(sys.argv[1], "rb") as f: switches = plistlib.load(f)
+except OSError: switches = {}
+if switches.get("ProtectLoginKeychainWithDP") != {"Enabled": False}:
+	switches["ProtectLoginKeychainWithDP"] = {"Enabled": False}
+	with open(sys.argv[1], "wb") as f: plistlib.dump(switches, f)
+PY
 # No XProtect scan at every start. XProtect's "startup" jobs (a daemon's and each user's agent's, RunAtLoad) scan for
 # known malware when a Mac boots: its remediators one after another, each a full core for a while, some six minutes
 # in all. A Mac that stays up pays that once; a container is booted for every job, and the job's first minutes ran
