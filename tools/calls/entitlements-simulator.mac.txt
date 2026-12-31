@@ -1,0 +1,8 @@
+none: ran; an app: installed, 0, ran
+com.apple.security.get-task-allow: ran; an app: installed, 0, ran
+get-task-allow: refused; an app: installed, 0, refused
+com.apple.developer.team-identifier: refused
+application-identifier: refused
+keychain-access-groups: refused
+aps-environment: refused
+dev.juicebox.x: refused
