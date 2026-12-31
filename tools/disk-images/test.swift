@@ -64,6 +64,9 @@ struct Volume {
             // (a hard link: a name, and the file it stands for in a folder of the system's)
             Entry(parent: 2, id: 23, name: "\0\0\0\0HFS+ Private Data", folder: true), Entry(parent: 23, id: 24, name: "iNode5", data: Fork(size: 6, extents: [(16, 1)])),
             Entry(parent: 16, id: 25, name: "again", info: Array("hlnkhfs+".utf8), special: 5),
+            // (Finder info: a number, the day it was added and a count, which macOS keeps to itself; and with a type, a creator and a flag)
+            Entry(parent: 16, id: 26, name: "added", data: Fork(size: 6, extents: [(16, 1)]), info: [UInt8](repeating: 0, count: 16) + [0, 0, 0, 9, 0x6B, 0x36, 0xBB, 0x4B, 0, 0, 0, 0, 0, 0, 0, 2]),
+            Entry(parent: 16, id: 27, name: "typed", data: Fork(size: 6, extents: [(16, 1)]), info: Array("TEXTttxt".utf8) + [4, 0, 0, 0, 0, 0, 0, 0] + [0, 0, 0, 9, 0x6B, 0x36, 0xBB, 0x4B, 0x80, 1, 0, 0, 0, 0, 0, 2]),
         ]
     }
     var bytes: [UInt8] {
@@ -146,11 +149,13 @@ func check(_ what: String, _ right: Bool, _ found: String = "") {
 do {
     var found: [String: (HFSVolume.Node, [UInt8]?)] = [:]
     let good = Volume(), volume = try open(good.bytes), count = walk(volume) { found[$0] = ($1, $2) }
-    check("a good volume: its files", count == 5 && found.keys.sorted() == ["Folder", "Folder/again", "Folder/link", "Folder/long", "file"], "\(found.keys.sorted())")
+    check("a good volume: its files", count == 7 && found.keys.sorted() == ["Folder", "Folder/added", "Folder/again", "Folder/link", "Folder/long", "Folder/typed", "file"], "\(found.keys.sorted())")
     check("... its name, sizes and modes", volume.name == "Test" && found["Folder/long"]?.0.data.size == 9000 && found["Folder/long"]?.0.mode == 0o100755 && found["Folder"]?.0.mode == 0o040755)
     check("... a file in three places", found["Folder/long"]?.1 == good.long)
     check("... a link, and a hard link", found["Folder/link"]?.1 == Array("../file".utf8) && found["Folder/again"]?.1 == Array("hello\n".utf8))
     if case .bytes(let value)? = volume.attributes[20]?["dev.juicebox.x"] { check("... an attribute", value == Array("y".utf8)) } else { check("... an attribute", false, "none") }
+    check("... Finder info, without what macOS keeps to itself", found["Folder/added"]?.0.finderInfo == [UInt8](repeating: 0, count: 32)
+        && found["Folder/typed"]?.0.finderInfo == Array("TEXTttxt".utf8) + [4] + [UInt8](repeating: 0, count: 15) + [0x80, 1] + [UInt8](repeating: 0, count: 6), "\(found["Folder/typed"]?.0.finderInfo ?? [])")
     check("... names in capitals too", volume.child(of: 2, called: "FILE") == 20)
 } catch { check("a good volume", false, "\(error)") }
 

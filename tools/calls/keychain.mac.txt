@@ -1,0 +1,26 @@
+signed by nobody: status 137
+ad hoc: add: -34018 read: -25300 update: -34018 read: -25300 add: -34018 delete: -34018 read: -25300 delete: -34018
+ad hoc, names a group: add: -34018 read: -34018 update: -34018 read: -34018 add: -34018 delete: -34018 read: -34018 delete: -34018
+claims keychain-access-groups: status 137
+an application group: add: -34018 read: -25300 update: -34018 read: -25300 add: -34018 delete: -34018 read: -25300 delete: -34018
+an application group, named: add: -34018 read: -34018 update: -34018 read: -34018 add: -34018 delete: -34018 read: -34018 delete: -34018
+an application identifier: add: -34018 read: -34018 update: -34018 read: -34018 add: -34018 delete: -34018 read: -34018 delete: -34018
+an application identifier with a team: add: -34018 read: -34018 update: -34018 read: -34018 add: -34018 delete: -34018 read: -34018 delete: -34018
+an application group, unlocked: add: -34018 read: -25300 update: -34018 read: -25300 add: -34018 delete: -34018 read: -25300 delete: -34018
+an application group, unlocked-here: add: -34018 read: -25300 update: -34018 read: -25300 add: -34018 delete: -34018 read: -25300 delete: -34018
+an application group, first: add: -34018 read: -25300 update: -34018 read: -25300 add: -34018 delete: -34018 read: -25300 delete: -34018
+an application group, passcode: add: -34018 read: -25300 update: -34018 read: -25300 add: -34018 delete: -34018 read: -25300 delete: -34018
+== one keeps something
+one: add: -34018 read: -34018
+ad hoc asks: read: -25300 update: -34018 delete: -34018
+ad hoc asks, names the group: read: -34018 update: -34018 delete: -34018
+two asks: read: -25300 update: -34018 delete: -34018
+two asks, names the group: read: -34018 update: -34018 delete: -34018 add: -34018
+one names another's group: add: -34018 read: -34018
+both asks: read: -25300
+both asks, names the group: read: -34018
+named asks, names the group: read: -34018
+still there: read: -34018
+another program with the group: read: -34018
+security, the other keychain: status 44
+one removes it: delete: -34018 read: -34018
