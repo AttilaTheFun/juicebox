@@ -271,18 +271,26 @@ static bool signed_string_allowed_by(struct signed_text wanted, const struct sig
 	return false;
 }
 
-// (but for the white space, of which each list has its own)
-static bool signed_same_text(struct signed_text a, struct signed_text b)
+// Do two elements hold the same? Dictionaries and lists element by element, in their order (each list has its own white space
+// between them); everything else character by character.
+static bool signed_same(const struct signed_tag* tag, struct signed_text a, const struct signed_tag* other, struct signed_text b, int depth)
 {
-	for (;; a.from++, b.from++)
+	if (depth > 16 || tag->length != other->length || memcmp(tag->name, other->name, tag->length) != 0)
+		return false;
+	if (!signed_tag_is(tag, "dict") && !signed_tag_is(tag, "array"))
+		return a.to - a.from == b.to - b.from && memcmp(a.from, b.from, a.to - a.from) == 0;
+	for (;;)
 	{
-		while (a.from < a.to && (*a.from == ' ' || (*a.from >= '\t' && *a.from <= '\r')))
-			a.from++;
-		while (b.from < b.to && (*b.from == ' ' || (*b.from >= '\t' && *b.from <= '\r')))
-			b.from++;
-		if (a.from == a.to || b.from == b.to)
-			return a.from == a.to && b.from == b.to;
-		if (*a.from != *b.from)
+		struct signed_tag one, two;
+		struct signed_text in_one, in_two;
+		const char* p = a.from;
+		const char* q = b.from;
+		bool more = signed_next_element(&a.from, a.to, &one, &in_one);
+		if (more != signed_next_element(&b.from, b.to, &two, &in_two))
+			return false;
+		if (!more) // (nothing is left, not even a damaged element)
+			return !signed_next_tag(p, a.to, &one) && !signed_next_tag(q, b.to, &two);
+		if (!signed_same(&one, in_one, &two, in_two, depth + 1))
 			return false;
 	}
 }
@@ -305,7 +313,7 @@ static bool signed_value_allowed(const struct signed_tag* tag, struct signed_tex
 				return false;
 		return true;
 	}
-	return tag->length == allowed_tag->length && memcmp(tag->name, allowed_tag->name, tag->length) == 0 && signed_same_text(wanted, allowed);
+	return signed_same(tag, wanted, allowed_tag, allowed, 0);
 }
 
 static bool signed_contains(const uint8_t* in, size_t length, const void* what, size_t size)

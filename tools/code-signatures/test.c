@@ -283,6 +283,32 @@ int main(int n, char** a)
 	CHECK(judge(id, "<key>com.apple.vm.hypervisor</key><true/>", profile(base64, later, all, allows), today), "not in the profile, refused (%s)", said);
 	CHECK(!judge("Software Signing", "<key>com.apple.private.tcc.manager</key><true/>", NULL, today), "Apple's own needs none");
 
+	// a dictionary in one: every character of its keys and texts counts, the white space between them doesn't
+	static const struct { const char *wanted, *allowed; bool same; } nested_ones[] = {
+		{ "<key>k</key><string>ab</string>", "<key>k</key><string>ab</string>", true },
+		{ "<key>k</key><string>ab</string>", "\n\t\t<key>k</key>\n\t\t<string>ab</string>\n\t", true },
+		{ "<key>k</key><array><string>a</string><integer>1</integer></array>", "<key>k</key> <array>\n<string>a</string>\n<integer>1</integer>\n</array>", true },
+		{ "<key>k</key><dict/>", "<key>k</key><dict></dict>", true },
+		{ "<key>k</key><string>a b</string>", "<key>k</key><string>ab</string>", false },
+		{ "<key>a b</key><string>x</string>", "<key>ab</key><string>x</string>", false },
+		{ "<key>k</key><string> a</string>", "<key>k</key><string>a</string>", false },
+		{ "<key>k</key><string> </string>", "<key>k</key><string></string>", false },
+		{ "<key>k</key><string> </string>", "<key>k</key><string/>", false },
+		{ "<key>k</key><string>a</string>", "<key>k</key><integer>a</integer>", false },
+		{ "<key>k</key><true/>", "<key>k</key><false/>", false },
+		{ "<key>k</key><string>a</string><key>l</key><true/>", "<key>k</key><string>a</string>", false },
+		{ "<key>k</key><string>a</string>", "<key>k</key><string>a</string><key>l</key><true/>", false },
+		{ "<key>k</key><array><string>a</string><string>b</string></array>", "<key>k</key><array><string>b</string><string>a</string></array>", false },
+		{ "<key>k</key><array><string>a</string></array>", "<key>k</key><array><string>a</string><string>b</array>", false },
+	};
+	for (unsigned i = 0; i < sizeof(nested_ones) / sizeof(nested_ones[0]); i++)
+	{
+		char asks[400], covers[400];
+		snprintf(asks, sizeof(asks), "<key>com.apple.developer.x</key><dict>%s</dict>", nested_ones[i].wanted);
+		snprintf(covers, sizeof(covers), "<key>com.apple.developer.x</key><dict>%s</dict>", nested_ones[i].allowed);
+		CHECK(judge(id, asks, profile(base64, later, all, covers), today) == !nested_ones[i].same, "a dictionary, %s: %s", nested_ones[i].same ? "covered" : "refused", nested_ones[i].wanted);
+	}
+
 	// the second form
 	struct der yes = der(0x01, "\xff", 1), no = der(0x01, "", 1), free_one = der_one("com.apple.security.cs.allow-jit", yes);
 	struct der group = der_one("keychain-access-groups", der(0x30, der_text("TEAM.one").bytes, der_text("TEAM.one").length));
@@ -375,7 +401,7 @@ int main(int n, char** a)
 			if (second.from && signed_dictionary(list, &one) && signed_dictionary(second, &two))
 			{
 				for (const char* p = one.from; signed_next_pair(&p, one.to, &key, &tag, &value); )
-					if (signed_look_up(two, key, &tag_two, &value_two) && tag.length == tag_two.length && memcmp(tag.name, tag_two.name, tag.length) == 0 && signed_same_text(value, value_two))
+					if (signed_look_up(two, key, &tag_two, &value_two) && signed_same(&tag, value, &tag_two, value_two, 0))
 						same++;
 					else
 						others++, printf("    only in the list: %.*s\n", (int) (key.to - key.from), key.from);
