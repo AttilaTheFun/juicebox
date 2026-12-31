@@ -63,6 +63,12 @@ final class HFSVolume: Sendable {
     let nodes: [UInt32: Node]
     let folders: [UInt32: Folder]
     let attributes: [UInt32: [String: Attribute]]
+
+    /// A file's Finder info as macOS shows it: without a number of its own, the day it was added and how often it was written
+    /// to, which the volume keeps in the same place
+    private static func shown(_ info: [UInt8]) -> [UInt8] {
+        info.enumerated().map { (16..<24).contains($0) || $0 >= 28 ? 0 : $1 }
+    }
     private let file: Int32
     private let keepsCase: Bool
 
@@ -161,7 +167,7 @@ final class HFSVolume: Sendable {
             guard (mode & 0o170000 == 0o040000) == isFolder else { throw Damaged(what: "a folder is a file, or a file a folder") }
             var node = Node(
                 id: id, mode: mode, flags: try record.number(32 + 9, UInt8.self), device: try record.u32(32 + 12), created: try record.u32(12),
-                changed: try record.u32(16), attributesChanged: try record.u32(20), read: try record.u32(24), finderInfo: Array(try record.part(48, 32).values))
+                changed: try record.u32(16), attributesChanged: try record.u32(20), read: try record.u32(24), finderInfo: Self.shown(Array(try record.part(48, 32).values)))
             if !isFolder {
                 node.data = try whole(try fork(try record.part(88, 80)), id)
                 node.resource = try whole(try fork(try record.part(168, 80)), id, resource: true)
