@@ -3680,7 +3680,7 @@ static void signature_check_program(int fd, const char* given)
 	uint64_t slice = slice_offset(fd), size = (uint64_t) lseek(fd, 0, SEEK_END) - slice;
 	const uint8_t* file = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, (off_t) slice);
 	struct signed_file of;
-	if (file != MAP_FAILED && signed_file_read(file, size, false, NULL, 0, &of) && of.entitlements)
+	if (file != MAP_FAILED && signed_file_read(file, size, false, NULL, 0, &of) && (of.entitlements || of.second_entitlements))
 	{
 		// (an app's profile is in its Contents)
 		char profile_path[1100];
@@ -3706,12 +3706,16 @@ static void signature_check_program(int fd, const char* given)
 		linux_syscall(0 /* CLOCK_REALTIME */, (long) &clock, 0, 0, 0, 0, LINUX_NR_clock_gettime);
 		signed_time(clock.seconds, now);
 		const char* why = "";
-		if (signed_entitlement_refused(&of, profile, now, &refused, &why))
+		size_t room = SIGNED_ROOM(&of);
+		char* list = room ? mmap(NULL, room, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0) : NULL;
+		if (signed_entitlement_refused(&of, profile, now, list == MAP_FAILED ? NULL : list, &refused, &why))
 		{
 			char text[200];
 			snprintf(text, sizeof(text), "%.*s, and %s", (int) (refused.to - refused.from < 120 ? refused.to - refused.from : 120), refused.from, why);
 			signature_kill("%s asks for the entitlement %.*s", path, text, (int) strlen(text));
 		}
+		if (room && list != MAP_FAILED)
+			munmap(list, room);
 		if (profile.from)
 			munmap((void*) profile.from, length);
 	}
