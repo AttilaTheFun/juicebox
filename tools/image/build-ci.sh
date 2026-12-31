@@ -26,6 +26,7 @@
 #                               macos2 .macos-prefix > /dev/tcp/<this lease's address>/9000`
 #   build-ci.sh android         Waydroid's cgroups read-write (Nimbus' #436), on a nimbus-base from before it
 #   build-ci.sh gatekeeper <plist>  Gatekeeper's service in a root made before 2026-12-28 (after juicebox)
+#   build-ci.sh launch_list     the system's list of its programs, from where each may start (after juicebox; Apple's CDN)
 #   build-ci.sh glibc           noble's glibc (2.39) for mldr, from a juicebox lease on port 9001 (after juicebox)
 #   build-ci.sh xcode <Xcode.app> <developer.tar> <runtime.tar> <metal.tar>
 #                               another Xcode in the old one's place, on a lease of the image before: Xcode.app out of
@@ -225,6 +226,26 @@ gatekeeper() {
 	# (what swift run leaves: its build, a file in the checkout, its own settings)
 	rm -rf /root/runtime-build /root/juicebox/runtime/Package.resolved /root/.swiftpm
 }
+
+launch_list() {
+	# The system's own list of its programs, and from where each may start, in a root from before 2026-12-31 (make-root.sh puts it
+	# into a new one): the one small file out of Apple's restore image, of the macOS that the root has. Apple's, like the root.
+	local R=${CI_ROOT:-/root/macos2/root} work build url
+	work=$(mktemp -d)
+	build=$(python3 -I -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["ProductBuildVersion"])' "$R/System/Library/CoreServices/SystemVersion.plist")
+	say "The list of the system's programs of macOS $build"
+	[ "$build" = 26A434 ] || { echo "another macOS than the one this list is known for: give its SHA-256 here"; return 1; }
+	curl -fsSL -o "$work/ipsw.tgz" https://github.com/blacktop/ipsw/releases/download/v3.1.752/ipsw_3.1.752_linux_arm64.tar.gz
+	echo "306c20b31d7478b7154cd27209603fbd4fb0bab28025226fa946f66ac1a3376d  $work/ipsw.tgz" | sha256sum -c
+	tar xzf "$work/ipsw.tgz" -C "$work" ipsw
+	url=$("$work/ipsw" download ipsw --device Mac14,8 --build "$build" --urls | tail -1)
+	"$work/ipsw" extract --remote "$url" --pattern 'trustcache$' --flat -o "$work/lists"
+	find "$work/lists" -name '*.trustcache' -exec /opt/swift/usr/bin/swift run -c release --package-path /root/juicebox/runtime --scratch-path /root/runtime-build applejuice launch-list "$R" {} + | tail -1
+	rm -rf "$work" /root/runtime-build /root/juicebox/runtime/Package.resolved /root/.swiftpm
+	launch_list_is_there
+}
+
+launch_list_is_there() { echo "fb5dfc1af199e02e301812d015398b7277b9c2982f51ce171d014c94dd316490  ${CI_ROOT:-/root/macos2/root}/usr/standalone/firmware/system.trustcache" | sha256sum -c; }
 
 # The logged-in user's wallpaper: the default's own still picture, not the default, a video, which here was decoded and
 # drawn for as long as macOS was up (about one core of every job's). Apple's picture stays where it is; this only names it.
@@ -626,6 +647,7 @@ check() {
 	local root=${CI_ROOT:-/root/macos2/root}
 	[ -f "$root/System/Library/LaunchDaemons/com.apple.security.syspolicy.plist" ]
 	[ "$(stat -c %s "$root/private/var/db/applehost-trusted")" -ge 200000 ] # (20 bytes each: 14,377 in 27.0.1)
+	launch_list_is_there
 	say "applehost is built from this image's own juicebox and Darling, with nothing changed beside them"
 	local applehost=/usr/local/libexec/darling/usr/libexec/darling/applehost jb pin
 	jb=$(git -C /root/juicebox rev-parse HEAD); pin=$(sed -n 's/^DARLING_PIN=\([0-9a-f]*\).*/\1/p' /root/juicebox/build-darling.sh)
@@ -652,6 +674,7 @@ check() {
 	# (and what a job draws first: the desktop with its wallpaper, blurs and shadows. ci:18's caches held only what the
 	# login draws, 18 MB against ci:16's 31, and a job's first picture of the desktop took 31 s instead of 22)
 	juicebox-ci run --timeout 240 -- /bin/bash -c 'until screencapture -x /tmp/warm.png && [ $(stat -f %z /tmp/warm.png) -gt 2000000 ]; do sleep 1; done; rm /tmp/warm.png'
+	(cd /root/juicebox && juicebox-ci run --timeout 120 -- tools/calls/launch-list.sh)
 	(cd /root/juicebox && juicebox-ci run --timeout 240 -- /bin/bash -c 'xcrun swiftc -O -o /tmp/window-shadows tools/appkit/window-shadows.swift && /tmp/window-shadows; r=$?; rm -f /tmp/window-shadows; exit $r')
 	# (the session unlocked and the screen as it is, by now a minute into the boot: ci:18 was saved locked)
 	(cd /root/juicebox && juicebox-ci run --timeout 240 -- /bin/bash -c 'xcrun swiftc -O -o /tmp/screen-capture tools/appkit/screen-capture.swift && /tmp/screen-capture; r=$?; rm -f /tmp/screen-capture; exit $r')
@@ -664,6 +687,6 @@ check() {
 	say "check passed"
 }
 
-[ $# -gt 0 ] || { sed -n '2,57p' "$0"; exit 2; }
+[ $# -gt 0 ] || { sed -n '2,58p' "$0"; exit 2; }
 stage=$1; shift
 "$stage" "$@"

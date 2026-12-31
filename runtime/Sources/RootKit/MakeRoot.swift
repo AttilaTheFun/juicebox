@@ -37,7 +37,11 @@ public struct MakeRoot {
         let sys = try decryptedDMG(kind: "sys", restoreImage: restoreImage, into: work + "/cx-sys", device: device)
         let app = try decryptedDMG(kind: "app", restoreImage: restoreImage, into: work + "/cx-app", device: device)
         try make(system: fs, systemCryptex: sys, appCryptex: app, work: work)
-        for scratch in ["/fs", "/cx-sys", "/cx-app"] { try FileOps.remove(work + scratch) }
+        // the system's list of its programs, and from where each may start
+        try FileOps.run(ipsw, ["extract", "--pattern", "trustcache$", "--flat", restoreImage, "-o", work + "/lists"], log: log)
+        let lists = FileManager.default.enumerator(atPath: work + "/lists")?.compactMap { $0 as? String } ?? []
+        log("\(try LaunchList.write(from: lists.filter { $0.hasSuffix(".trustcache") }.map { work + "/lists/" + $0 }, into: work + "/root")) programs in the system's list")
+        for scratch in ["/fs", "/cx-sys", "/cx-app", "/lists"] { try FileOps.remove(work + scratch) }
     }
 
     /// `<work>/root` made from the restore image's three DMGs, already out of its zip and decrypted (rules_applejuice's
