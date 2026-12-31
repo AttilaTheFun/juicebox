@@ -1,0 +1,88 @@
+== true, false, a string, a list, a number
+com.apple.security: 137, 137, 137, 137, 137
+com.apple.security.: 0, 0, 0, 0, 0
+com.apple.security.x: 0, 0, 0, 0, 0
+com.apple.security.private.x: 0, 0, 0, 0, 0
+com.apple.securityx: 137, 137, 137, 137, 137
+com.apple.Security.x: 137, 137, 137, 137, 137
+com.apple.application-identifier: 0, 0, 0, 0, 0
+com.apple.application-identifier.x: 137, 137, 137, 137, 137
+com.apple.application-identifiers: 137, 137, 137, 137, 137
+application-identifier: 137, 137, 137, 137, 137
+get-task-allow: 137, 137, 137, 137, 137
+get-task-allow.x: 137, 137, 137, 137, 137
+get-task-allowed: 137, 137, 137, 137, 137
+com.apple.developer.team-identifier: 137, 137, 137, 137, 137
+com.apple.developer.x: 137, 137, 137, 137, 137
+com.apple.developer.: 137, 137, 137, 137, 137
+com.apple.private.x: 137, 137, 137, 137, 137
+com.apple.x: 137, 137, 137, 137, 137
+x: 137, 137, 137, 137, 137
+: not signed, not signed, not signed, not signed, not signed
+dev.juicebox.x: 137, 137, 137, 137, 137
+task_for_pid-allow: 137, 137, 137, 137, 137
+platform-application: 137, 137, 137, 137, 137
+== true, a list
+com.apple.security.get-task-allow: 0, 0
+com.apple.security.cs.allow-jit: 0, 0
+com.apple.security.cs.allow-unsigned-executable-memory: 0, 0
+com.apple.security.cs.allow-dyld-environment-variables: 0, 0
+com.apple.security.cs.disable-library-validation: 0, 0
+com.apple.security.cs.disable-executable-page-protection: 0, 0
+com.apple.security.cs.debugger: 0, 0
+com.apple.security.cs.jit-write-allowlist: 0, 0
+com.apple.security.application-groups: 0, 0
+com.apple.security.inherit: 0, 0
+com.apple.security.automation.apple-events: 0, 0
+com.apple.security.scripting-targets: 0, 0
+com.apple.security.print: 0, 0
+com.apple.security.network.client: 0, 0
+com.apple.security.network.server: 0, 0
+com.apple.security.device.camera: 0, 0
+com.apple.security.device.audio-input: 0, 0
+com.apple.security.device.usb: 0, 0
+com.apple.security.device.bluetooth: 0, 0
+com.apple.security.files.user-selected.read-write: 0, 0
+com.apple.security.files.all: 0, 0
+com.apple.security.personal-information.location: 0, 0
+com.apple.security.temporary-exception.mach-lookup.global-name: 0, 0
+com.apple.security.exception.mach-lookup.global-name: 0, 0
+com.apple.security.iokit-user-client-class: 0, 0
+com.apple.security.system-groups: 0, 0
+com.apple.security.hypervisor: 0, 0
+com.apple.security.virtualization: 0, 0
+com.apple.security.smartcard: 0, 0
+com.apple.security.hardened-process: 0, 0
+com.apple.security.enhanced-security-version: 0, 0
+com.apple.security.attestation.access: 0, 0
+com.apple.security.system-extension.redistributable: 0, 0
+com.apple.vm.networking: 137, 137
+com.apple.vm.hypervisor: 137, 137
+com.apple.vm.device-access: 137, 137
+com.apple.rootless.install: 137, 137
+com.apple.system-task-ports: 137, 137
+com.apple.managed.vm.networking: 137, 137
+com.apple.developer.icloud-services: 137, 137
+com.apple.developer.associated-domains: 137, 137
+com.apple.developer.endpoint-security.client: 137, 137
+com.apple.developer.system-extension.install: 137, 137
+com.apple.developer.networking.networkextension: 137, 137
+com.apple.developer.applesignin: 137, 137
+com.apple.developer.aps-environment: 137, 137
+aps-environment: 137, 137
+com.apple.developer.kernel.increased-memory-limit: 137, 137
+com.apple.developer.driverkit: 137, 137
+keychain-access-groups: 137, 137
+inter-app-audio: 137, 137
+beta-reports-active: 137, 137
+com.apple.private.tcc.allow: 137, 137
+com.apple.private.security.no-sandbox: 137, 137
+com.apple.private.nullfs_allow: 137, 137
+com.apple.trust-settings.admin: 137, 137
+seatbelt-profiles: 137, 137
+== two at once
+none: 0
+two free ones: 137
+a free one and another: 137
+another and a free one: 137
+an app's three: 137

@@ -233,6 +233,8 @@ int main(int n, char** a)
 		"<key>com.apple.vm.networking</key><false/><key>com.apple.developer.icloud-services</key><string>*</string>";
 	CHECK(!judge(NULL, "", NULL, today), "ad hoc, nothing asked for");
 	CHECK(!judge(NULL, "<key>com.apple.security.get-task-allow</key><true/><key>com.apple.application-identifier</key><string>x</string>", NULL, today), "ad hoc, free ones");
+	CHECK(judge(NULL, "<key>get-task-allow</key><true/>", NULL, today), "ad hoc, get-task-allow without its prefix");
+	CHECK(judge(NULL, "<key>com.apple.developer.team-identifier</key><string>x</string>", NULL, today), "ad hoc, a team's identifier");
 	CHECK(judge(NULL, groups, NULL, today), "ad hoc, keychain groups refused (%s)", said);
 	CHECK(judge(NULL, groups, profile(base64, later, all, allows), today), "ad hoc with a profile, refused (%s)", said);
 	CHECK(judge(NULL, "<key>dev.nothing</key><false/>", NULL, today), "ad hoc, an unknown one, false, refused (%s)", said);

@@ -239,7 +239,7 @@ static bool signed_true(struct signed_text dictionary, const char* name)
 // program without one is killed at its start.
 static bool signed_entitlement_is_free(struct signed_text name)
 {
-	static const char* const free_ones[] = { "com.apple.security.", "com.apple.application-identifier", "get-task-allow", "com.apple.developer.team-identifier" };
+	static const char* const free_ones[] = { "com.apple.security.", "com.apple.application-identifier" };
 	for (unsigned i = 0; i < sizeof(free_ones) / sizeof(free_ones[0]); i++)
 	{
 		size_t has = strlen(free_ones[i]), length = name.to - name.from;
