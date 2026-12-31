@@ -1,0 +1,58 @@
+== noqtn
+  app: its own flag: 2, sandboxed: yes
+  app: the archive it wrote: 0086 by updater
+  helper: its own flag: none, asked to: noqtn
+  helper: the archive's flag: 0086 by updater
+  helper: ditto ended with 0
+  helper: unpacked: 9 no flag
+  helper: after taking the flags off: 9 no flag
+  helper: swapped in: yes
+  helper: installed: 9 no flag
+  the version in place: 2
+  open's status 0, it ran, running 2 s later 
+  started by its path: it ran 
+== plain
+  app: its own flag: 2, sandboxed: yes
+  app: the archive it wrote: 0086 by updater
+  helper: its own flag: none, asked to: plain
+  helper: the archive's flag: 0086 by updater
+  helper: ditto ended with 0
+  helper: unpacked: 9 0086 by updater
+  helper: swapped in: yes
+  helper: installed: 9 0086 by updater
+  the version in place: 2
+  open's status 1, it didn't run, not running error -10810
+  open said: _LSOpenURLsWithCompletionHandler() failed with error -10810.
+  started by its path: it didn't run Operation not permitted
+== self
+  app: its own flag: 2, sandboxed: yes
+  app: the archive it wrote: 0086 by updater
+  app: ditto ended with 0
+  app: unpacked: 9 0086 by updater
+  helper: its own flag: none, asked to: swap
+  helper: swapped in: yes
+  helper: installed: 9 0086 by updater
+  the version in place: 2
+  open's status 1, it didn't run, not running error -10810
+  open said: _LSOpenURLsWithCompletionHandler() failed with error -10810.
+  started by its path: it didn't run Operation not permitted
+== moved
+  app: its own flag: 2, sandboxed: yes
+  app: the archive it wrote: 0086 by updater
+  helper: its own flag: none, asked to: into
+  helper: the archive's flag: 0086 by updater
+  helper: ditto ended with 0
+  helper: unpacked: 9 no flag
+  app: before: the folder no flag; the app in it no flag; everything in that: 8 no flag
+  app: renames the folder: yes
+  app: after: the folder 0086 by updater; the app in it no flag; everything in that: 8 no flag
+  app: renames it into its app group's folder: yes
+  app: there: the folder 0086 by updater; the app in it no flag; everything in that: 8 no flag
+  app: renames the app itself: yes
+  app: then: the app 0086 by updater; everything in it: 8 no flag
+  helper: its own flag: none, asked to: swap
+  helper: swapped in: yes
+  helper: installed: 1 0086 by updater, 8 no flag
+  the version in place: 2
+  open's status 0, it didn't run, running 2 s later 
+  started by its path: it didn't run 

@@ -86,6 +86,7 @@ runs:
         juicebox-ci run --timeout 240 -- tools/calls/user-ids.sh
         juicebox-ci run --timeout 120 -- tools/calls/unix-peer.sh
         juicebox-ci run --timeout 120 -- tools/calls/unix-peer-pid.sh
+        juicebox-ci run --timeout 240 -- tools/calls/quarantine.sh
         juicebox-ci run --timeout 240 -- /bin/bash -c 'xcrun swiftc -O -o /tmp/window-shadows tools/appkit/window-shadows.swift && /tmp/window-shadows'
         juicebox-ci run --timeout 700 -- /bin/bash -c 'U=$(xcrun simctl list devices available | grep "iPhone 17 (" | head -1 | grep -oE "[0-9A-F-]{36}"); xcrun simctl boot "$U"; xcrun simctl bootstatus "$U" > /dev/null; tools/calls/interrupted-sim.sh "$U" 20; r=$?; xcrun simctl shutdown "$U"; exit $r'
         check 60 tools/surfaces/surface-unmap.c -framework IOSurface -framework CoreFoundation

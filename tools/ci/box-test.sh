@@ -19,13 +19,15 @@ desktop='for i in $(seq 60); do pgrep -qx Dock && break; sleep 1; done; for i in
 
 # (its icons are drawn one by one and put on the screen together: on a busy machine nothing changed for two minutes, with five of them
 # still to come (2026-12-30). So it waits for the icons and widgets themselves, not for the screen to be still, and says what is missing
-# when the time is over.)
+# when the time is over, with a coarse drawing of the widgets, so that the log of a job shows what was there instead.)
 phone='xcrun swiftc -O -o home-screen "$2" || exit 2
 U=$(xcrun simctl create box "iPhone 17 Pro") && xcrun simctl boot $U && xcrun simctl bootstatus $U > /dev/null || { echo "it does not boot"; exit 1; }
 while [ $SECONDS -lt 700 ]; do
 	xcrun simctl io $U screenshot "$1" > /dev/null 2>&1; ./home-screen "$1" > found.txt && { cat found.txt; echo "all there after $SECONDS s"; exit 0; }
+	now=$(sed -n "s/^WRONG \(.*[:,]\) .*%, at least.*/\1/p" found.txt | tr "\n" " "); [ "$now" = "$last" ] || { last=$now; echo "$SECONDS s, not yet: $now"; }
 	sleep 3
-done; cat found.txt; echo "not all there after $SECONDS s"; exit 1'
+done; ./home-screen --draw "$1"; echo "not all there after $SECONDS s; the processes of the widgets:"
+ps -axo pid,stat,etime,time,command | sed -n -E "s/ \/Library\/Developer.*\/(chronod|GeneralMapsWidget|CalendarWidgetExtension) .*/ \1/p"; exit 1'
 
 [ -n "${IMAGE_PREFIX:-}" ] && [ "${1:-}" = box ] || juicebox-ci down > /dev/null 2>&1
 mkdir -p "$T"
@@ -81,12 +83,17 @@ box() {
 	mac --timeout 150 -- /bin/bash -c "$desktop" desktop desktop.png && ok "the desktop is drawn" || wrong "no desktop"
 	mac --timeout 800 -- /bin/bash -c "$phone" phone home.png "/Volumes/SystemRoot$here/tools/appkit/home-screen.swift" &&
 		ok "the simulator's Home Screen has its icons and widgets" || wrong "no Home Screen, or icons or widgets are missing: look at boxes/one/work/home.png"
-	# what the box's root can't do
-	inside sh -c 'cat /proc/kcore | head -c 1 | wc -c' | { read -r n; is "bytes of the kernel's memory" "$n" 0; [ $bad = 0 ]; } || bad=1
-	inside sh -c 'echo x > /proc/sys/kernel/core_pattern' 2> /dev/null && wrong "a setting of the kernel was written" || ok "the kernel's settings can't be written"
-	inside sh -c 'mkdir -p /work/p && mount -t proc proc /work/p' 2> /dev/null && wrong "a /proc of its own was mounted" || ok "no /proc of its own"
-	inside umount /proc/kcore 2> /dev/null && wrong "a cover was taken away" || ok "a cover stays"
-	inside touch "$ROOT/box-was-here" 2> /dev/null && wrong "Apple's files were written" || ok "Apple's files can't be written"
+	# what the box's root can't do: each fails, and says why (a command that fails for another reason shows nothing)
+	refused() { local what=$1 why=$2 said; shift 2
+		if said=$(inside env LC_ALL=C "$@" 2>&1); then wrong "not so: $what"; elif [[ $said == *"$why"* ]]; then ok "$what"; else wrong "$what? It failed otherwise: $said"; fi; }
+	refused "the kernel's settings can't be written" "Read-only file system" sh -c 'echo x > /proc/sys/kernel/core_pattern'
+	refused "no /proc of its own" "permission denied" sh -c 'mkdir -p /work/p && mount -t proc proc /work/p'
+	# (timer_list says every timer of the machine. "Not mounted" are umount's words for EINVAL, the kernel's answer for a locked mount: so
+	# first that there is one, and that it is still there afterwards)
+	is "covers over /proc/timer_list, of $(wc -l < /proc/timer_list) lines" "$(inside grep -c ' /proc/timer_list ' /proc/self/mountinfo)" 1
+	refused "the cover can't be taken away" "not mounted" umount /proc/timer_list
+	is "lines of /proc/timer_list in the box" "$(inside sh -c 'umount -l /proc/timer_list 2> /dev/null; wc -l < /proc/timer_list')" 0
+	refused "Apple's files can't be written" "Read-only file system" touch "$ROOT/box-was-here"
 	kill -9 "$C"; wait   # (the first process of the container: everything in it ends with it, the box too)
 }
 

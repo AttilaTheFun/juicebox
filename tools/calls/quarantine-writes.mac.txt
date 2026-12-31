@@ -1,0 +1,293 @@
+== the calls that set a flag
+  set flags: 0
+  set identifier: 0
+  apply to a path: 0
+  the file: 0083;00000000;tester; (4 fields)
+  apply to a missing path: 2
+  apply to a folder: 0
+  the folder: 0083;00000000;tester; (4 fields)
+  apply to a descriptor that reads: 0
+  the file: 0083;00000000;tester; (4 fields)
+  apply to one that writes: 0
+  the file: 0083;00000000;tester; (4 fields)
+  apply again, read-only: 0
+  the file: 00c3;00000000;tester; (4 fields)
+  read back: 0
+  its flags: 83
+== a program without a flag
+  this process: none (-1)
+  a new file: no flag
+  an old file emptied and written: no flag
+  an old file written on: no flag
+  an old file changed in memory: no flag
+  an old file opened to write, not written: no flag
+  a new empty file: no flag
+  mkdir: ok
+  a new folder: no flag
+  a new link: no flag
+  a hard link to an old file: no flag
+  an old file renamed: no flag
+  a new pipe: no flag
+  clonefile: ok
+  a clone: no flag
+  copyfile, all: ok
+  a copy of a flagged file, all of it: 0083;<now>;Safari; (4 fields)
+  copyfile, data: ok
+  ... its data alone: 0083;<now>;Safari; (4 fields)
+  an old file made a program: no flag
+  a new program: no flag
+  the flag taken off: Attribute not found
+  the new file then: no flag
+  the flag changed: ok
+  the empty file then: 0000;<now>;me; (4 fields)
+  a child
+  this process: none (-1)
+  a child's new file: no flag
+  this process: none (-1)
+== a program with the flag 1
+  apply to self: 0
+  this process: flags 1 by tester
+  a new file: 0081;<now>;tester; (4 fields)
+  an old file emptied and written: no flag
+  an old file written on: no flag
+  an old file changed in memory: no flag
+  an old file opened to write, not written: no flag
+  a new empty file: 0081;<now>;tester; (4 fields)
+  mkdir: ok
+  a new folder: 0081;00000000;tester; (4 fields)
+  a new link: 0081;<now>;tester; (4 fields)
+  a hard link to an old file: no flag
+  an old file renamed: no flag
+  a new pipe: 0081;<now>;tester; (4 fields)
+  clonefile: ok
+  a clone: 0081;<now>;tester; (4 fields)
+  copyfile, all: ok
+  a copy of a flagged file, all of it: 0083;<now>;tester; (4 fields)
+  copyfile, data: ok
+  ... its data alone: 0083;<now>;tester; (4 fields)
+  an old file made a program: no flag
+  a new program: 0081;<now>;tester; (4 fields)
+  the flag taken off: ok
+  the new file then: no flag
+  the flag changed: ok
+  the empty file then: 0000;<now>;me; (4 fields)
+  a child
+  this process: flags 1 by tester
+  a child's new file: 0081;<now>;tester; (4 fields)
+  this process: flags 1 by tester
+== a program with the flag 2
+  apply to self: 0
+  this process: flags 2 by tester
+  a new file: no flag
+  an old file emptied and written: no flag
+  an old file written on: no flag
+  an old file changed in memory: no flag
+  an old file opened to write, not written: no flag
+  a new empty file: no flag
+  mkdir: ok
+  a new folder: no flag
+  a new link: no flag
+  a hard link to an old file: no flag
+  an old file renamed: no flag
+  a new pipe: no flag
+  clonefile: ok
+  a clone: no flag
+  copyfile, all: ok
+  a copy of a flagged file, all of it: 0083;<now>;tester; (4 fields)
+  copyfile, data: ok
+  ... its data alone: 0083;<now>;tester; (4 fields)
+  an old file made a program: no flag
+  a new program: no flag
+  the flag taken off: Attribute not found
+  the new file then: no flag
+  the flag changed: Operation not permitted
+  the empty file then: no flag
+  a child
+  this process: flags 2 by tester
+  a child's new file: no flag
+  this process: flags 2 by tester
+== a program with the flag 3
+  apply to self: 0
+  this process: flags 3 by tester
+  a new file: no flag
+  an old file emptied and written: no flag
+  an old file written on: no flag
+  an old file changed in memory: no flag
+  an old file opened to write, not written: no flag
+  a new empty file: no flag
+  mkdir: ok
+  a new folder: no flag
+  a new link: no flag
+  a hard link to an old file: no flag
+  an old file renamed: no flag
+  a new pipe: no flag
+  clonefile: ok
+  a clone: no flag
+  copyfile, all: ok
+  a copy of a flagged file, all of it: 0083;<now>;tester; (4 fields)
+  copyfile, data: ok
+  ... its data alone: 0083;<now>;tester; (4 fields)
+  an old file made a program: no flag
+  a new program: no flag
+  the flag taken off: Attribute not found
+  the new file then: no flag
+  the flag changed: Operation not permitted
+  the empty file then: no flag
+  a child
+  this process: flags 3 by tester
+  a child's new file: no flag
+  this process: flags 3 by tester
+== a program with the flag 4
+  apply to self: 0
+  this process: flags 4 by tester
+  a new file: 0004;<now>;tester; (4 fields)
+  an old file emptied and written: no flag
+  an old file written on: no flag
+  an old file changed in memory: no flag
+  an old file opened to write, not written: no flag
+  a new empty file: 0004;<now>;tester; (4 fields)
+  mkdir: ok
+  a new folder: 0004;00000000;tester; (4 fields)
+  a new link: 0004;<now>;tester; (4 fields)
+  a hard link to an old file: no flag
+  an old file renamed: no flag
+  a new pipe: 0004;<now>;tester; (4 fields)
+  clonefile: ok
+  a clone: 0004;<now>;tester; (4 fields)
+  copyfile, all: ok
+  a copy of a flagged file, all of it: 0083;<now>;tester; (4 fields)
+  copyfile, data: ok
+  ... its data alone: 0083;<now>;tester; (4 fields)
+  an old file made a program: no flag
+  a new program: 0004;<now>;tester; (4 fields)
+  the flag taken off: ok
+  the new file then: no flag
+  the flag changed: ok
+  the empty file then: 0000;<now>;me; (4 fields)
+  a child
+  this process: flags 4 by tester
+  a child's new file: 0004;<now>;tester; (4 fields)
+  this process: flags 4 by tester
+== a program with the flag 6
+  apply to self: 0
+  this process: flags 6 by tester
+  a new file: no flag
+  an old file emptied and written: no flag
+  an old file written on: no flag
+  an old file changed in memory: no flag
+  an old file opened to write, not written: no flag
+  a new empty file: no flag
+  mkdir: ok
+  a new folder: no flag
+  a new link: no flag
+  a hard link to an old file: no flag
+  an old file renamed: no flag
+  a new pipe: no flag
+  clonefile: ok
+  a clone: no flag
+  copyfile, all: ok
+  a copy of a flagged file, all of it: 0083;<now>;tester; (4 fields)
+  copyfile, data: ok
+  ... its data alone: 0083;<now>;tester; (4 fields)
+  an old file made a program: no flag
+  a new program: no flag
+  the flag taken off: Attribute not found
+  the new file then: no flag
+  the flag changed: Operation not permitted
+  the empty file then: no flag
+  a child
+  this process: flags 6 by tester
+  a child's new file: no flag
+  this process: flags 6 by tester
+== a program with the flag 83
+  apply to self: 0
+  this process: flags 3 by tester
+  a new file: no flag
+  an old file emptied and written: no flag
+  an old file written on: no flag
+  an old file changed in memory: no flag
+  an old file opened to write, not written: no flag
+  a new empty file: no flag
+  mkdir: ok
+  a new folder: no flag
+  a new link: no flag
+  a hard link to an old file: no flag
+  an old file renamed: no flag
+  a new pipe: no flag
+  clonefile: ok
+  a clone: no flag
+  copyfile, all: ok
+  a copy of a flagged file, all of it: 0083;<now>;tester; (4 fields)
+  copyfile, data: ok
+  ... its data alone: 0083;<now>;tester; (4 fields)
+  an old file made a program: no flag
+  a new program: no flag
+  the flag taken off: Attribute not found
+  the new file then: no flag
+  the flag changed: Operation not permitted
+  the empty file then: no flag
+  a child
+  this process: flags 3 by tester
+  a child's new file: no flag
+  this process: flags 3 by tester
+== a sandboxed program, in its container
+  this process: flags 2 by sandboxed
+  a new file: 0086;<now>;sandboxed; (4 fields)
+  an old file emptied and written: 0086;<now>;sandboxed; (4 fields)
+  an old file written on: 0086;<now>;sandboxed; (4 fields)
+  an old file changed in memory: 0086;<now>;sandboxed; (4 fields)
+  an old file opened to write, not written: 0086;<now>;sandboxed; (4 fields)
+  a new empty file: 0086;<now>;sandboxed; (4 fields)
+  mkdir: ok
+  a new folder: 0086;00000000;sandboxed; (4 fields)
+  a new link: 0086;<now>;sandboxed; (4 fields)
+  a hard link to an old file: 0086;<now>;sandboxed; (4 fields)
+  an old file renamed: 0086;<now>;sandboxed; (4 fields)
+  a new pipe: 0086;<now>;sandboxed; (4 fields)
+  clonefile: ok
+  a clone: 0086;<now>;sandboxed; (4 fields)
+  copyfile, all: ok
+  a copy of a flagged file, all of it: 0086;<now>;sandboxed; (4 fields)
+  copyfile, data: ok
+  ... its data alone: 0086;<now>;sandboxed; (4 fields)
+  an old file made a program: 0086;<now>;sandboxed; (4 fields)
+  a new program: 0086;<now>;sandboxed; (4 fields)
+  the flag taken off: Operation not permitted
+  the new file then: 0086;<now>;sandboxed; (4 fields)
+  the flag changed: Operation not permitted
+  the empty file then: 0086;<now>;sandboxed; (4 fields)
+  a child
+  this process: flags 2 by sandboxed
+  a child's new file: 0086;<now>;sandboxed; (4 fields)
+  status 0
+== macOS' own tools, on a flagged archive
+  ditto, a file: 0083 by Safari
+  ditto, a program: 0083 by Safari
+  ditto, a folder: 0083 by Safari
+  unzip, a file: 0083 by Safari
+  tar, a file: 0083 by Safari
+  cp: 0083 by Safari
+  cp -p: 0083 by Safari
+  cp -c: 0083 by Safari
+  mv: 0083 by Safari
+  cat: no flag
+  ditto: 0083 by Safari
+== a flagged program, started by hand
+  status 142
+== opening an app
+  flag none: open's status 0, it ran
+  its flag then: no flag
+  flag 0083: open's status 0, it didn't run
+  its flag then: 0083 by Safari
+  flag 0081: open's status 0, it didn't run
+  its flag then: 0081 by Safari
+  flag 0001: open's status 0, it didn't run
+  its flag then: 0001 by Safari
+  flag 00c3: open's status 0, it ran
+  its flag then: 00c3 by Safari
+  flag 0002: open's status 0, it didn't run
+  its flag then: 0002 by Safari
+  flag 0006: open's status 1, it didn't run, error -10810
+  its flag then: 0006 by Safari
+== Gatekeeper
+  assessments enabled
