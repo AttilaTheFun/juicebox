@@ -3110,12 +3110,54 @@ static long quarantine_refuses(long nr, const long* args)
 	return -1; // EPERM
 }
 
-// A file's flag as a number (its first field); -1: it has none.
+// The flag of an attached disk image, which holds for all files of its volume that have none of their own. It is kept with the
+// disk's blocks (iokitd's, helper/disk/disk_device.h in libsystem_kernel), and so gone with the disk. By a path, or a descriptor if
+// it is NULL. Its text into `text`, if there is one: its length, or an error as the kernel says it (-93, ENOATTR: none).
+#define DISK_FILES "/private/var/db/juicebox-disks/"
+#define DISK_FLAG "com.apple.quarantine"
+struct volume { uint32_t head[14], owner, type, flags, subtype; char kind[16], on[1024], from[1024]; uint32_t rest[8]; }; // (struct statfs64)
+_Static_assert(sizeof(struct volume) == 2168, "struct statfs64");
+
+static bool volume_of(const char* path, int fd, struct volume* v, char blocks[64])
+{
+	long there[9] = { (long) DISK_FILES, 0 };
+	if (as_the_kernel(33 /* access */, there) < 0) // (no image is attached: nearly always)
+		return false;
+	long look[9] = { path ? (long) path : fd, (long) v };
+	if (as_the_kernel(path ? 345 /* statfs64 */ : 346 /* fstatfs64 */, look) != 0)
+		return false;
+	if (strcmp(v->kind, "nullfs") == 0) // (the view of an app that its first start is from: what it views may be on an image)
+	{
+		char viewed[sizeof(v->from)];
+		memcpy(viewed, v->from, sizeof(viewed));
+		long again[9] = { (long) viewed, (long) v };
+		if (as_the_kernel(345 /* statfs64 */, again) != 0)
+			return false;
+	}
+	if (strcmp(v->kind, "hfs") != 0 || strncmp(v->from, "/dev/disk", 9) != 0)
+		return false;
+	return snprintf(blocks, 64, DISK_FILES "%s", v->from + 5) < 64 && !strchr(v->from + 5, '/');
+}
+
+static long volume_flag(const char* path, int fd, char* text, size_t room)
+{
+	struct volume v;
+	char blocks[64];
+	if (!volume_of(path, fd, &v, blocks))
+		return -93;
+	long flag[9] = { (long) blocks, (long) DISK_FLAG, (long) text, room, 0, 0 };
+	long length = as_the_kernel(234 /* getxattr */, flag);
+	return length > 0 ? length : -93;
+}
+
+// A file's flag as a number (its first field), or that of the disk image it is on; -1: it has none.
 static long quarantine_of(const char* path)
 {
 	char value[320];
 	long look[9] = { (long) path, (long) QUARANTINE_NAME, (long) value, sizeof(value) - 1 };
 	long length = as_the_kernel(234 /* getxattr */, look);
+	if (length < 0)
+		length = volume_flag(path, -1, value, sizeof(value) - 1);
 	if (length < 0)
 		return -1;
 	value[length] = 0;
@@ -3602,6 +3644,8 @@ static void quarantine_hold_library(int fd)
 	char value[320];
 	long look[9] = { fd, (long) QUARANTINE_NAME, (long) value, sizeof(value) - 1 };
 	long length = as_the_kernel(235 /* fgetxattr */, look);
+	if (length < 0)
+		length = volume_flag(NULL, fd, value, sizeof(value) - 1);
 	if (length < 0)
 		return;
 	value[length] = 0;
@@ -4836,6 +4880,8 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			char flag[4096];
 			long given[8] = { (long) asked[0], (long) name, (long) flag, sizeof(flag), 0, 0 };
 			ret = bsd(args[1] == 0x50 ? 234 /* getxattr */ : 235 /* fgetxattr */, given);
+			if (ret == -93 /* ENOATTR */) // (the attribute isn't there on a flagged image's volume either; this call tells it)
+				ret = volume_flag(args[1] == 0x50 ? (const char*) asked[0] : NULL, (int) asked[0], flag, sizeof(flag));
 			if (ret >= 0 && (!length || !text || *length < (uint64_t) ret + 2))
 				ret = -34 /* ERANGE */;
 			if (ret >= 0)
@@ -4887,6 +4933,47 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				text = changed;
 				long given[9] = { (long) asked[0], (long) name, (long) text, length, 0, 0 };
 				ret = as_the_kernel(args[1] == 0x51 ? 236 /* setxattr */ : 237 /* fsetxattr */, given);
+			}
+		}
+		else if (args[0] && strcmp((const char*) args[0], "Quarantine") == 0 && args[1] == 0x58 && args[2])
+		{
+			// The flag of a mounted image (qtn_file_init_with_mount_point): the length and its room, the folder, the text
+			uint64_t* asked = (uint64_t*) args[2];
+			uint64_t* length = (uint64_t*) asked[1];
+			char flag[1200];
+			ret = asked[0] && length && asked[2] ? volume_flag((const char*) asked[0], -1, flag, sizeof(flag)) : -22 /* EINVAL */;
+			if (ret >= 0 && *length < (uint64_t) ret + 3)
+				ret = -34 /* ERANGE */;
+			if (ret >= 0)
+			{
+				snprintf((char*) asked[2], *length, "q/%.*s", (int) ret, flag);
+				*length = ret + 3;
+				ret = 0;
+			}
+		}
+		else if (args[0] && strcmp((const char*) args[0], "Quarantine") == 0 && args[1] == 0x59 && args[2])
+		{
+			// ... and set (qtn_file_apply_to_mount_point: the disk images' helper, when it has mounted a flagged one): the
+			// folder, the text's length, the text. Only for who mounted it, and for root.
+			const uint64_t* asked = (const uint64_t*) args[2];
+			const char* text = (const char*) asked[2];
+			long length = text && asked[1] <= 1024 ? (long) strnlen(text, asked[1]) - 2 : 0, none[9] = {};
+			long user = bsd(25 /* geteuid */, none);
+			struct volume v;
+			char blocks[64];
+			long look[9] = { (long) asked[0], (long) &v };
+			if (!asked[0] || length <= 0 || memcmp(text, "q/", 2) != 0)
+				ret = -22 /* EINVAL */;
+			else if (as_the_kernel(345 /* statfs64 */, look) == 0 && strcmp(v.kind, "nullfs") == 0)
+				ret = 0; // (a view shows the flags of what it views)
+			else if (!volume_of((const char*) asked[0], -1, &v, blocks))
+				ret = -45 /* ENOTSUP */;
+			else if (user != 0 && (uint32_t) user != v.owner)
+				ret = -1 /* EPERM */;
+			else
+			{
+				long given[9] = { (long) blocks, (long) DISK_FLAG, (long) (text + 2), length, 0, 0 };
+				ret = as_the_kernel(236 /* setxattr */, given) < 0 ? -5 /* EIO */ : 0;
 			}
 		}
 		else if (args[0] && strcmp((const char*) args[0], "Quarantine") == 0 && args[1] == 0x57 && args[2])

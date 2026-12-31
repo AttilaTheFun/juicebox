@@ -9,7 +9,7 @@
 # DARLING_PREFIX: where it is installed (default /usr/local; a runtime bundle's placeholder: docs/runtime-bundle.md)
 # Run as root on arm64 Linux (Ubuntu 24.04 or 26.04): a fresh machine gets its packages first. JOBS: parallel jobs.
 set -Eeuo pipefail
-DARLING_PIN=eb669cf4418129f64e010320625664603ebb2144   # AttilaTheFun/darling, branch juicebox-pins
+DARLING_PIN=bd941f0973953a413fb56b0e70fc25b3afa2f80c   # AttilaTheFun/darling, branch juicebox-pins
 D=${1:-$HOME/darling-juicebox}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 JOBS=${JOBS:-$(nproc)}
@@ -88,4 +88,11 @@ rm -rf "$GIT_FOR_CARGO"
 # (from here on nothing is downloaded: --offline)
 echo "metal2vulkan: commit ${M2V:0:12}, $(du -sm "${CARGO_HOME:-$HOME/.cargo}"/git/db/metal2vulkan-* | awk '{ n += $1 } END { print n }') MB in cargo's store"
 (cd "$HERE/mtlvk" && cargo build --release --locked --offline -q)
+# The volumes of disk images (disk-images/, Swift: the machine's own, or where the CI image has it)
+SWIFTC=$(command -v swiftc || echo /opt/swift/usr/bin/swiftc)
+if [ -x "$SWIFTC" ]; then
+	"$SWIFTC" -swift-version 6 -O -static-stdlib "$HERE"/disk-images/*.swift -o "$HERE/disk-images/disk-images"
+else
+	echo "build-darling.sh: no swiftc: disk images will attach, and their volumes won't mount" >&2
+fi
 echo "build-darling.sh: done (Darling ${DARLING_PIN:0:12}, metal2vulkan ${M2V:0:12})"
