@@ -367,3 +367,37 @@ $ cat /Volumes/Jb ends/file
 hello
 $ hdiutil detach /Volumes/Jb ends
 "diskN" ejected.
+== looked
+$ hdiutil attach -noverify …/looked.dmg
+/dev/diskN 	                               	/Volumes/Jb looked
+$ hdiutil detach /Volumes/Jb looked
+"diskN" ejected.
+$ hdiutil attach -noverify …/looked.dmg
+/dev/diskN 	                               	/Volumes/Jb looked
+$ hdiutil detach /Volumes/Jb looked
+"diskN" ejected.
+$ hdiutil attach -noverify …/looked.dmg
+/dev/diskN 	                               	/Volumes/Jb looked
+$ hdiutil detach /Volumes/Jb looked
+"diskN" ejected.
+$ hdiutil attach -noverify …/looked.dmg
+/dev/diskN 	                               	/Volumes/Jb looked
+$ hdiutil detach /Volumes/Jb looked
+"diskN" ejected.
+$ hdiutil attach -noverify …/looked.dmg
+/dev/diskN 	                               	/Volumes/Jb looked
+$ hdiutil detach /Volumes/Jb looked
+"diskN" ejected.
+$ hdiutil attach -noverify …/looked.dmg
+/dev/diskN 	                               	/Volumes/Jb looked
+$ hdiutil attach -noverify -nobrowse …/looked.dmg
+hdiutil: attach failed - Resource busy
+  status 1
+$ hdiutil detach /Volumes/Jb looked
+hdiutil: couldn't unmount "diskN" - Resource busy
+  status 16
+$ umount /Volumes/Jb looked
+umount(/Volumes/Jb looked): Resource busy -- try 'diskutil unmount'
+  status 1
+$ hdiutil detach /Volumes/Jb looked
+"diskN" ejected.

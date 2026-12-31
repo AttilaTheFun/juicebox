@@ -1,0 +1,60 @@
+== a folder
+a file is made in it                         stays
+a folder is made in it                       stays
+a file in it is renamed                      stays
+a file in it is removed                      stays
+chmod                                        stays
+its times are set to now                     stays
+renamed                                      stays
+an attribute is set                          stays
+chflags                                      stays
+chflags, back                                stays
+== a file
+written to                                   stays
+emptied and written                          stays
+truncate                                     stays
+chmod                                        stays
+chown                                        stays
+a second name                                stays
+its first name removed                       stays
+renamed                                      stays
+written to by memory                         stays
+another one renamed over it                  the new one's
+a link, lchmod                               stays
+a link, renamed                              stays
+a pipe, chmod                                stays
+== copies
+cp                                           its own
+cp -p                                        the original's last change
+cp -c                                        the original's
+ditto                                        the original's
+clonefile                                    the original's
+copyfile, everything                         the original's last change
+copyfile, its bytes                          its own
+== set
+utimes, before its birth                     0, born 1600000000.000007000, changed 1600000000.000007000
+... then written to                          0, born 1600000000.000007000, changed now
+utimes, earlier still                        0, born 1500000000.000000000, changed 1500000000.000000000
+utimes, later than that                      0, born 1500000000.000000000, changed 1550000000.000000000
+utimes, now                                  0, born 1500000000.000000000, changed now
+setattrlist, its birth                       0, born 1400000000.123456789, changed now
+... then written to                          0, born 1400000000.123456789, changed now
+... then chflags                             0, born 1400000000.123456789, changed now
+... and back                                 0, born 1400000000.123456789, changed now
+... then chmod                               0, born 1400000000.123456789, changed now
+setattrlist, a file that is only to read     0, born 1420000000.123456789, changed now
+... then renamed                             0, born 1420000000.123456789, changed now
+... cp -p                                    0, born now, changed now
+... cp                                       0, born now, changed now
+... ditto                                    0, born 1420000000.123456789, changed now
+... clonefile                                0, born 1420000000.123456789, changed now
+setattrlist, its birth after its last change 0, born 1590000000.123456789, changed 1550000000.000000000
+setattrlist, birth and change                0, born 1450000000.123456789, changed 1460000000.000000005
+setattrlist, birth later than the change     0, born 1470000000.123456789, changed 1460000000.000000005
+setattrlist, its last change, earlier        0, born 1430000000.123456789, changed 1430000000.123456789
+futimes, later                               0, born 1430000000.123456789, changed 1500000000.000000000
+futimes, earlier                             0, born 1300000000.000000000, changed 1300000000.000000000
+a folder, utimes                             0, born 1600000000.000007000, changed 1600000000.000007000
+... then a file is made in it                0, born 1600000000.000007000, changed now
+a folder, its birth                          0, born 1400000000.123456789, changed now
+... then a folder is made in it              0, born 1400000000.123456789, changed now

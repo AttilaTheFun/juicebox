@@ -8,7 +8,7 @@ printf '<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>%s</stri
 printf '<plist version="1.0"><dict><key>com.apple.security.app-sandbox</key><true/></dict></plist>' > e.plist
 xcrun clang -w -o plain "$here/disk-image-flag.c" && xcrun clang -w -Wl,-sectcreate,__TEXT,__info_plist,i.plist -o boxed "$here/disk-image-flag.c" && codesign -f -s - -i $id --entitlements e.plist boxed 2> /dev/null || exit 2
 
-attach() { "$@" hdiutil attach -quiet -noverify -nobrowse "$image" || echo "attach: status $?"; disk=/private/var/db/juicebox-disks/$(mount | sed -n "s#^/dev/\(disk[0-9s]*\) on $V .*#\1#p"); }
+attach() { said=$("$@" hdiutil attach -noverify -nobrowse "$image" 2>&1) || echo "attach: status $?: $said"; disk=/private/var/db/juicebox-disks/$(mount | sed -n "s#^/dev/\(disk[0-9s]*\) on $V .*#\1#p"); }
 again() { ./plain set 0 "$1" "$V" > /dev/null; } # (a program without a flag of its own puts the image's back)
 says() { printf '%s: ' "$1"; shift; "$@" | tr '\n' ' '; ./plain get "$V"; }
 {
