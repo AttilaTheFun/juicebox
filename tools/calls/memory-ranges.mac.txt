@@ -1,0 +1,106 @@
+munmap, a page: 0 errno 0, w-ww
+munmap, a page, one byte on: -1 errno 22, wwww
+munmap, a page, 1 KB on: -1 errno 22, wwww
+munmap, 1 KB, 1 KB on: -1 errno 22, wwww
+munmap, a byte: 0 errno 0, w-ww
+munmap, nothing: -1 errno 22, wwww
+munmap, a page and a byte: 0 errno 0, w--w
+munmap, nothing, one byte on: -1 errno 22, wwww
+mprotect to read, a page: 0 errno 0, wrww
+mprotect to read, a page, one byte on: -1 errno 22, wwww
+mprotect to read, a page, 1 KB on: -1 errno 22, wwww
+mprotect to read, 1 KB, 1 KB on: -1 errno 22, wwww
+mprotect to read, a byte: 0 errno 0, wrww
+mprotect to read, nothing: 0 errno 0, wwww
+mprotect to read, a page and a byte: 0 errno 0, wrrw
+mprotect to read, nothing, one byte on: -1 errno 22, wwww
+msync, a page: 0 errno 0, wwww
+msync, a page, one byte on: -1 errno 22, wwww
+msync, a page, 1 KB on: -1 errno 22, wwww
+msync, 1 KB, 1 KB on: -1 errno 22, wwww
+msync, a byte: 0 errno 0, wwww
+msync, nothing: -1 errno 22, wwww
+msync, a page and a byte: 0 errno 0, wwww
+msync, nothing, one byte on: -1 errno 22, wwww
+msync, asynchronous, a page: 0 errno 0, wwww
+msync, asynchronous, a page, one byte on: -1 errno 22, wwww
+msync, asynchronous, a page, 1 KB on: -1 errno 22, wwww
+msync, asynchronous, 1 KB, 1 KB on: -1 errno 22, wwww
+msync, asynchronous, a byte: 0 errno 0, wwww
+msync, asynchronous, nothing: -1 errno 22, wwww
+msync, asynchronous, a page and a byte: 0 errno 0, wwww
+msync, asynchronous, nothing, one byte on: -1 errno 22, wwww
+madvise normal, a page: 0 errno 0, wwww
+madvise normal, a page, one byte on: 0 errno 0, wwww
+madvise normal, a page, 1 KB on: 0 errno 0, wwww
+madvise normal, 1 KB, 1 KB on: 0 errno 0, wwww
+madvise normal, a byte: 0 errno 0, wwww
+madvise normal, nothing: 0 errno 0, wwww
+madvise normal, a page and a byte: 0 errno 0, wwww
+madvise normal, nothing, one byte on: 0 errno 0, wwww
+madvise will need, a page: 0 errno 0, wwww
+madvise will need, a page, one byte on: 0 errno 0, wwww
+madvise will need, a page, 1 KB on: 0 errno 0, wwww
+madvise will need, 1 KB, 1 KB on: 0 errno 0, wwww
+madvise will need, a byte: 0 errno 0, wwww
+madvise will need, nothing: 0 errno 0, wwww
+madvise will need, a page and a byte: 0 errno 0, wwww
+madvise will need, nothing, one byte on: 0 errno 0, wwww
+madvise don't need, a page: 0 errno 0, -
+madvise don't need, a page, one byte on: 0 errno 0, -
+madvise don't need, a page, 1 KB on: 0 errno 0, -
+madvise don't need, 1 KB, 1 KB on: 0 errno 0, -
+madvise don't need, a byte: 0 errno 0, -
+madvise don't need, nothing: 0 errno 0, -
+madvise don't need, a page and a byte: 0 errno 0, -
+madvise don't need, nothing, one byte on: 0 errno 0, -
+madvise free, a page: 0 errno 0, -
+madvise free, a page, one byte on: 0 errno 0, -
+madvise free, a page, 1 KB on: 0 errno 0, -
+madvise free, 1 KB, 1 KB on: 0 errno 0, -
+madvise free, a byte: 0 errno 0, -
+madvise free, nothing: 0 errno 0, -
+madvise free, a page and a byte: 0 errno 0, -
+madvise free, nothing, one byte on: 0 errno 0, -
+madvise zero wired, a page: 0 errno 0, wwww
+madvise zero wired, a page, one byte on: 0 errno 0, wwww
+madvise zero wired, a page, 1 KB on: 0 errno 0, wwww
+madvise zero wired, 1 KB, 1 KB on: 0 errno 0, wwww
+madvise zero wired, a byte: 0 errno 0, wwww
+madvise zero wired, nothing: 0 errno 0, wwww
+madvise zero wired, a page and a byte: 0 errno 0, wwww
+madvise zero wired, nothing, one byte on: 0 errno 0, wwww
+madvise reusable, a page: 0 errno 0, -
+madvise reusable, a page, one byte on: 0 errno 0, -
+madvise reusable, a page, 1 KB on: 0 errno 0, -
+madvise reusable, 1 KB, 1 KB on: 0 errno 0, -
+madvise reusable, a byte: 0 errno 0, -
+madvise reusable, nothing: 0 errno 0, -
+madvise reusable, a page and a byte: 0 errno 0, -
+madvise reusable, nothing, one byte on: 0 errno 0, -
+madvise reuse, a page: 0 errno 0, wwww
+madvise reuse, a page, one byte on: 0 errno 0, wwww
+madvise reuse, a page, 1 KB on: 0 errno 0, wwww
+madvise reuse, 1 KB, 1 KB on: 0 errno 0, wwww
+madvise reuse, a byte: 0 errno 0, wwww
+madvise reuse, nothing: 0 errno 0, wwww
+madvise reuse, a page and a byte: 0 errno 0, wwww
+madvise reuse, nothing, one byte on: 0 errno 0, wwww
+madvise zero, a page: 0 errno 0, w0ww
+madvise zero, a page, one byte on: 0 errno 0, w00w
+madvise zero, a page, 1 KB on: 0 errno 0, w00w
+madvise zero, 1 KB, 1 KB on: 0 errno 0, w0ww
+madvise zero, a byte: 0 errno 0, w0ww
+madvise zero, nothing: 0 errno 0, wwww
+madvise zero, a page and a byte: 0 errno 0, w00w
+madvise zero, nothing, one byte on: 0 errno 0, wwww
+madvise 99, a page: -1 errno 22, wwww
+madvise 99, a page, one byte on: -1 errno 22, wwww
+madvise 99, a page, 1 KB on: -1 errno 22, wwww
+madvise 99, 1 KB, 1 KB on: -1 errno 22, wwww
+madvise 99, a byte: -1 errno 22, wwww
+madvise 99, nothing: -1 errno 22, wwww
+madvise 99, a page and a byte: -1 errno 22, wwww
+madvise 99, nothing, one byte on: -1 errno 22, wwww
+munmap with 4, 0, a program: 0, w-ww
+mprotect with 1, 0, a program: 0, wrww

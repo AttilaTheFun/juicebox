@@ -145,7 +145,7 @@ Proof of parity:
 Where it stands (2026-12-28, burndown.md's S72): ten apps get a Mac's verdicts and exit codes from `codesign`, `spctl`
 and `stapler`: notarized, changed program, changed `Info.plist`, a file added, no signature, ad hoc, no ticket,
 quarantined, and Apple's own. `tools/calls/gatekeeper.sh` repeats the part that needs no notarized app. Not tried: a
-changed nested framework, an expired or revoked certificate, wrong entitlements. AMFI's checks at launch are a gap (D1).
+changed nested framework, an expired or revoked certificate, wrong entitlements. The checks at launch are a Mac's since S88.
 - The release jobs move only after the corpus has passed and one real release has shadowed cleanly.
 
 ### B. Release builds made with Xcode itself
