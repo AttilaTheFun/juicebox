@@ -87,7 +87,7 @@ EOF
 }
 
 up() {
-	local wait=${1:-600}
+	local wait=${1:-600} drew
 	if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null && [ -f "$Q/ready" ]; then
 		if server_runs; then echo "juicebox-ci: up since $(cat "$Q/ready")"; return 0; fi
 		echo "juicebox-ci: $(server_ended); booting anew" >&2
@@ -145,6 +145,11 @@ up() {
 	fi
 	# (which source the kernel side of this boot is from, for whoever reads the job's log; an image up to ci:31 has no such line)
 	LC_ALL=C grep -aoE -m1 'applehost built from juicebox [0-9a-z-]+, Darling [0-9a-z]+' /usr/local/libexec/darling/usr/libexec/darling/applehost || true
+	# (a boot that can't draw is no boot: tests and pictures would fail one after the other, and none say why)
+	if [ -f /tmp/macos-mtlvk.pid ] && ! drew=$(run --root --timeout 60 -- /usr/bin/python3 "/Volumes/SystemRoot$JUICEBOX/tools/metal/draws.py" 2>&1); then
+		down > /dev/null 2>&1
+		die "macOS started, but its GPU doesn't draw: $drew"
+	fi
 	echo "juicebox-ci: up after $((SECONDS - s)) s"
 }
 
