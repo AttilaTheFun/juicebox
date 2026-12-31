@@ -28,9 +28,12 @@ static void say(const char* what, pid_t pid)
 	for (unsigned i = 0; i < sizeof names / sizeof *names; i++) if (status & names[i].bit) printf(" %s", names[i].name);
 	printf("\n");
 }
+static void nothing(int signal) {}
 int main(int argc, char** argv)
 {
-	if (argc > 1 && strcmp(argv[1], "wait") == 0) { write(1, "x", 1); pause(); return 0; }
+	signal(SIGUSR1, nothing);
+	if (argc > 1 && strcmp(argv[1], "wait") == 0) { write(1, "x", 1); for (;;) { pause(); say("itself", 0); fflush(stdout); } } // (at each SIGUSR1)
+	if (argc > 2 && strcmp(argv[1], "pid") == 0) { say("another", atoi(argv[2])); return 0; }
 	if (argc > 2 && strcmp(argv[1], "of") == 0) { // of <program> [argument]...: the status another process sees
 		pid_t child = fork();
 		if (child == 0) { execv(argv[2], argv + 2); _exit(127); }
@@ -68,6 +71,22 @@ echo "== seen by another process"
 for k in "ad hoc" "hardened runtime" "an entitlement" com.apple.security.get-task-allow; do echo "$k: $(./p of "$W/$k" wait | sed 's/^x*//; s/^[^:]*: //')"; done
 # (of the system's own programs only what a check of them asks for: whether they're valid, the system's, and closed to a debugger)
 for s in "/bin/sleep 9" "/usr/bin/tail -f /dev/null" "/usr/bin/perl -e sleep(9)" "/usr/bin/caffeinate -t 9"; do ./p of $s 2> /dev/null | grep -a '^/' | tr ' ' '\n' | grep -xE '/.*:|valid|get-task-allow|platform|signed' | xargs echo; done
+echo "== after something became of its file"
+pair() { rm -rf d e; mkdir d; signed_as d/one "$1" $3 > /dev/null; signed_as d/two "$2" $4 > /dev/null; } # <options of one, of two> <entitlement of one, of two>
+after() { # <what> <command>: the status of one as it runs, once the command has run
+	local what=$1 pid= i=; pair "${kind[@]}"; : > out; ./d/one wait > out & pid=$!
+	for i in $(seq 100); do [ -s out ] && break; sleep 0.1; done; eval "$2"; echo "$what: $(./p pid $pid)"; kill -USR1 $pid
+	for i in $(seq 100); do grep -qa signed out && break; sleep 0.1; done; echo "$what: $(sed 's/^x*//' out)"; kill -9 $pid; wait $pid 2> /dev/null
+}
+for k in "-o runtime||" "||com.apple.security.get-task-allow" "|-o runtime|"; do
+	kind=("$(echo "$k" | cut -d'|' -f1)" "$(echo "$k" | cut -d'|' -f2)" "$(echo "$k" | cut -d'|' -f3)"); echo "one is signed with '${kind[0]}${kind[2]}', two with '${kind[1]}'"
+	after "nothing" :
+	after "renamed" "mv d/one d/moved"
+	after "replaced by two" "mv d/two d/one"
+	after "removed" "rm d/one"
+	after "renamed, and two put there" "mv d/one d/moved; mv d/two d/one"
+	after "its folder renamed" "mv d e"
+done
 } > all.txt
 [ "$1" != --print ] || { cat all.txt; exit 0; }
 diff "$here/code-status.mac.txt" all.txt && echo "ok    code-status: $(wc -l < all.txt | tr -d ' ') lines, all as on a Mac"

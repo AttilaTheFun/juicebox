@@ -87,6 +87,7 @@ runs:
         juicebox-ci run --timeout 240 -- tools/calls/user-ids.sh
         juicebox-ci run --timeout 120 -- tools/calls/birth-time.sh
         juicebox-ci run --timeout 120 -- tools/calls/entitlements.sh
+        juicebox-ci run --timeout 120 -- tools/calls/program-identity.sh
         juicebox-ci run --timeout 120 -- tools/calls/unix-peer.sh
         juicebox-ci run --timeout 120 -- tools/calls/unix-peer-pid.sh
         juicebox-ci run --timeout 360 -- tools/calls/quarantine.sh
