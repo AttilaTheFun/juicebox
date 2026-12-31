@@ -3,7 +3,7 @@
 # of its own. In macOS, in a desktop session:
 #   juicebox-ci run --timeout 240 -- tools/calls/disk-images.sh             compares, and exits with 0 when every line is the Mac's
 #   tools/calls/disk-images.sh --print                                      prints its lines instead
-here=$(cd "$(dirname "$0")" && pwd); parts="apple guid none options wrong flagged ends"
+here=$(cd "$(dirname "$0")" && pwd); parts=${PARTS:-apple guid none options wrong flagged ends looked}
 # (what differs from one run to the next: the folder, numbers of disks and processes, dates, and hdiutil's advice to use another command; and a
 # link's mode, which Linux doesn't keep)
 C() { local said status; said=$("$@" 2>&1); status=$?; echo "\$ $*"; echo "$said"; [ $status = 0 ] || echo "  status $status"; }
@@ -49,11 +49,16 @@ ends() { # the process that serves an image is killed: the disk goes, and its vo
 	make ends guid; V="/Volumes/Jb ends"; C hdiutil attach -noverify "$W/ends.dmg"; kill -9 "$(info "$W/ends.dmg" | awk '/^process ID/ { print $4 }')"; for i in $(seq 50); do mount | grep -q "Jb ends" || [ -n "$(info "$W/ends.dmg" 2>&1)" ] || break; sleep 0.2; done; mount | grep "Jb ends"; C ls "$V"; info "$W/ends.dmg"
 	C hdiutil attach -noverify "$W/ends.dmg"; C cat "$V/file"; C hdiutil detach "$V"
 }
+looked() { # a volume that other programs ask about all the time (is there a file? none is opened) goes all the same; attached twice, and with a file open
+	make looked none; V="/Volumes/Jb looked"; for i in 1 2 3; do (while [ ! -e end ]; do [ -e "$V/file" ]; [ -e "$V/none" ]; done) & done
+	for i in 1 2 3 4 5; do C hdiutil attach -noverify "$W/looked.dmg"; C hdiutil detach "$V"; done; : > end; wait
+	C hdiutil attach -noverify "$W/looked.dmg"; C hdiutil attach -noverify -nobrowse "$W/looked.dmg"; exec 9< "$V/file"; C hdiutil detach "$V"; C umount "$V"; exec 9<&-; C hdiutil detach "$V"
+}
 
 W=$(mktemp -d /tmp/disk-images.XXXXXX) && cd "$W" || exit 2; trap 'cd /; for v in /Volumes/"Jb "*; do [ ! -d "$v" ] || hdiutil detach -quiet -force "$v"; done; rm -rf "$W"' EXIT
 printf '#include <stdio.h>\nint main(void) { puts("the program runs"); }\n' > program.c && xcrun clang -o program program.c && xcrun swiftc -o map "$here/disk-image-map.swift" || exit 2
 for part in $parts; do (mkdir "$part.d" && $part) 2>&1 | tidy > "$part.txt" & done; wait
 for part in $parts; do echo "== $part"; cat "$part.txt"; done > all.txt
 [ "$1" != --print ] || { cat all.txt; exit 0; }
-"$here/disk-image-flag.sh" "$W/flagged.dmg" "/Volumes/Jb flagged" || exit 1
-diff "$here/disk-images.mac.txt" all.txt && echo "ok    disk images: $(wc -l < all.txt | tr -d ' ') lines, all as on a Mac"
+diff "$here/disk-images.mac.txt" all.txt && echo "ok    disk images: $(wc -l < all.txt | tr -d ' ') lines, all as on a Mac" || exit 1
+"$here/disk-image-flag.sh" "$W/flagged.dmg" "/Volumes/Jb flagged"
