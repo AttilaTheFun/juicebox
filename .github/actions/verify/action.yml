@@ -64,7 +64,7 @@ runs:
           echo "== $source"
           juicebox-ci run --timeout "$limit" -- /bin/bash -c 't=/tmp/$(basename "$1"); s=$1; shift; xcrun clang -O1 -fobjc-arc -o "$t" "$s" "$@" && cd /tmp && "$t"' check "$source" "$@"
         }
-        for t in quarantine signature-fork data-volume many-events abort-group proc-exit-race timer-due-now signal-during-exec interrupted-send signalled-while-suspending suspend-ending-thread close-unread close-wakes close-reuse spawn-fileport first-wait-during-fork message-order workloop-messages host-side-links large-signature session-inheritance descriptor-limit machdup workloop-sync shared-memory-numbers cpu-usage cancel-rounds killed-while-receiving many-file-ids dirty-flag memory-limit handler-masks interrupted-reply ignored-signals process-group named-descriptors calendar-clock connection-timeout own-registers process-owners; do
+        for t in quarantine signature-fork data-volume many-events abort-group proc-exit-race child-signal timer-due-now signal-during-exec interrupted-send signalled-while-suspending suspend-ending-thread close-unread close-wakes close-reuse spawn-fileport first-wait-during-fork message-order workloop-messages host-side-links large-signature session-inheritance descriptor-limit machdup workloop-sync shared-memory-numbers cpu-usage cancel-rounds killed-while-receiving many-file-ids dirty-flag memory-limit handler-masks interrupted-reply ignored-signals process-group named-descriptors calendar-clock connection-timeout own-registers process-owners; do
           check 240 "tools/calls/$t.c"
         done
         juicebox-ci run --root --timeout 60 -- /tmp/memory-limit.c
@@ -91,6 +91,9 @@ runs:
         tools/code-signatures/test.sh
         juicebox-ci run --timeout 240 -- tools/calls/signatures.sh
         juicebox-ci run --timeout 120 -- /bin/bash -c 'xcrun clang -O1 -o /tmp/memory-ranges tools/calls/memory-ranges.c && /tmp/memory-ranges tools/calls/memory-ranges.mac.txt'
+        tools/disk-images/test.sh
+        juicebox-ci run --timeout 240 -- tools/calls/disk-images.sh
+        check 60 tools/calls/disk-driver.c -framework IOKit -framework CoreFoundation
         juicebox-ci run --timeout 240 -- /bin/bash -c 'xcrun swiftc -O -o /tmp/window-shadows tools/appkit/window-shadows.swift && /tmp/window-shadows'
         juicebox-ci run --timeout 700 -- /bin/bash -c 'U=$(xcrun simctl list devices available | grep "iPhone 17 (" | head -1 | grep -oE "[0-9A-F-]{36}"); xcrun simctl boot "$U"; xcrun simctl bootstatus "$U" > /dev/null; tools/calls/interrupted-sim.sh "$U" 20; r=$?; xcrun simctl shutdown "$U"; exit $r'
         check 60 tools/surfaces/surface-unmap.c -framework IOSurface -framework CoreFoundation

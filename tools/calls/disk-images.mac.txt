@@ -1,0 +1,369 @@
+== apple
+$ hdiutil attach -noverify …/apple.dmg
+/dev/diskN 	Apple_partition_scheme         	
+/dev/diskNs1 	Apple_partition_map            	
+/dev/diskNs2 	Apple_HFS                      	/Volumes/Jb apple
+$ ls -ln /Volumes/Jb apple
+total 8
+drwxr-xr-x@ 3 501  20  102 DATE App.app
+drwxr-xr-x@ 5 501  20  170 DATE Folder
+-rw-r--r--@ 1 501  20    6 DATE file
+-rwxr-xr-x@ 1 501  20   25 DATE tool
+$ ls -lan /Volumes/Jb apple/Folder
+total 1156
+drwxr-xr-x@ 5 501  20     170 DATE .
+drwxr-xr-x@ 6 501  20     204 DATE ..
+drwxr-xr-x@ 2 501  20      68 DATE Empty
+l… 1 501  20       7 DATE link -> ../file
+-rw-------@ 1 501  20  588895 DATE long
+/dev/diskNs2 on /Volumes/Jb apple (hfs, local, nodev, nosuid, read-only, noowners, mounted by me)
+$ diff -r apple /Volumes/Jb apple
+$ cat /Volumes/Jb apple/file
+hello
+$ /Volumes/Jb apple/tool
+/Volumes/Jb apple/tool runs
+$ /Volumes/Jb apple/App.app/Contents/MacOS/App
+the program runs
+$ codesign --verify --strict /Volumes/Jb apple/App.app
+/Volumes/Jb apple/App.app: resource fork, Finder information, or similar detritus not allowed
+  status 1
+$ touch /Volumes/Jb apple/new
+touch: /Volumes/Jb apple/new: Read-only file system
+  status 1
+$ rm /Volumes/Jb apple/file
+rm: /Volumes/Jb apple/file: Read-only file system
+  status 1
+$ test -w /Volumes/Jb apple
+  status 1
+/dev/diskN	Apple_partition_scheme	
+/dev/diskNs1	Apple_partition_map	
+/dev/diskNs2	Apple_HFS	/Volumes/Jb apple
+autodiskmount   : TRUE
+blockcount      : 1800
+blocksize       : 512
+framework name  : DiskImages
+icon-path       : /System/Library/PrivateFrameworks/DiskImages.framework/Resources/CDiskImage.icns
+image-encrypted : false
+image-path      : …/apple.dmg
+image-type      : UDIF read-only compressed (zlib)
+mounting mode   : <unknown>
+mounting user   : me
+process ID      : N
+removable       : TRUE
+shadow-path     : <none>
+system-image    : false
+writeable       : false
+br--r----- 501 20 /dev/diskN
+br--r----- 501 20 /dev/diskNs1
+br--r----- 501 20 /dev/diskNs2
+cr--r----- 501 20 /dev/rdiskN
+cr--r----- 501 20 /dev/rdiskNs1
+cr--r----- 501 20 /dev/rdiskNs2
+$ diskutil list /dev/diskN
+/dev/diskN (disk image):
+   #:                       TYPE NAME                    SIZE       IDENTIFIER
+   0:     Apple_partition_scheme                        +921.6 KB   diskN
+   1:        Apple_partition_map                         32.3 KB    diskNs1
+   2:                  Apple_HFS Jb apple                655.4 KB   diskNs2
+$ hdiutil attach …/apple.dmg
+/dev/diskN 	Apple_partition_scheme         	
+/dev/diskNs1 	Apple_partition_map            	
+/dev/diskNs2 	Apple_HFS                      	/Volumes/Jb apple
+$ hdiutil detach /Volumes/Jb apple
+hdiutil: couldn't unmount "diskN" - Resource busy
+  status 16
+$ umount /Volumes/Jb apple
+umount(/Volumes/Jb apple): Resource busy -- try 'diskutil unmount'
+  status 1
+$ hdiutil detach /Volumes/Jb apple
+"diskN" ejected.
+$ ls /Volumes/Jb apple
+ls: /Volumes/Jb apple: No such file or directory
+  status 1
+$ hdiutil detach /Volumes/Jb apple
+hdiutil: detach failed - No such file or directory
+  status 1
+== guid
+$ hdiutil attach -noverify …/guid.dmg
+/dev/diskN 	GUID_partition_scheme          	
+/dev/diskNs1 	Apple_HFS                      	/Volumes/Jb guid
+$ ls -ln /Volumes/Jb guid
+total 8
+drwxr-xr-x@ 3 501  20  102 DATE App.app
+drwxr-xr-x@ 5 501  20  170 DATE Folder
+-rw-r--r--@ 1 501  20    6 DATE file
+-rwxr-xr-x@ 1 501  20   25 DATE tool
+$ ls -lan /Volumes/Jb guid/Folder
+total 1156
+drwxr-xr-x@ 5 501  20     170 DATE .
+drwxr-xr-x@ 6 501  20     204 DATE ..
+drwxr-xr-x@ 2 501  20      68 DATE Empty
+l… 1 501  20       7 DATE link -> ../file
+-rw-------@ 1 501  20  588895 DATE long
+/dev/diskNs1 on /Volumes/Jb guid (hfs, local, nodev, nosuid, read-only, noowners, mounted by me)
+$ diff -r guid /Volumes/Jb guid
+$ cat /Volumes/Jb guid/file
+hello
+$ /Volumes/Jb guid/tool
+/Volumes/Jb guid/tool runs
+$ /Volumes/Jb guid/App.app/Contents/MacOS/App
+the program runs
+$ codesign --verify --strict /Volumes/Jb guid/App.app
+/Volumes/Jb guid/App.app: resource fork, Finder information, or similar detritus not allowed
+  status 1
+$ touch /Volumes/Jb guid/new
+touch: /Volumes/Jb guid/new: Read-only file system
+  status 1
+$ rm /Volumes/Jb guid/file
+rm: /Volumes/Jb guid/file: Read-only file system
+  status 1
+$ test -w /Volumes/Jb guid
+  status 1
+/dev/diskN	GUID_partition_scheme	
+/dev/diskNs1	48465300-0000-11AA-AA11-00306543ECAC	/Volumes/Jb guid
+autodiskmount   : TRUE
+blockcount      : 1354
+blocksize       : 512
+framework name  : DiskImages
+icon-path       : /System/Library/PrivateFrameworks/DiskImages.framework/Resources/CDiskImage.icns
+image-encrypted : false
+image-path      : …/guid.dmg
+image-type      : UDIF read-only compressed (zlib)
+mounting mode   : <unknown>
+mounting user   : me
+process ID      : N
+removable       : TRUE
+shadow-path     : <none>
+system-image    : false
+writeable       : false
+br--r----- 501 20 /dev/diskN
+br--r----- 501 20 /dev/diskNs1
+cr--r----- 501 20 /dev/rdiskN
+cr--r----- 501 20 /dev/rdiskNs1
+$ diskutil list /dev/diskN
+/dev/diskN (disk image):
+   #:                       TYPE NAME                    SIZE       IDENTIFIER
+   0:      GUID_partition_scheme                        +693.2 KB   diskN
+   1:                  Apple_HFS Jb guid                 655.4 KB   diskNs1
+$ hdiutil attach …/guid.dmg
+/dev/diskN 	GUID_partition_scheme          	
+/dev/diskNs1 	Apple_HFS                      	/Volumes/Jb guid
+$ hdiutil detach /Volumes/Jb guid
+hdiutil: couldn't unmount "diskN" - Resource busy
+  status 16
+$ umount /Volumes/Jb guid
+umount(/Volumes/Jb guid): Resource busy -- try 'diskutil unmount'
+  status 1
+$ hdiutil detach /Volumes/Jb guid
+"diskN" ejected.
+$ ls /Volumes/Jb guid
+ls: /Volumes/Jb guid: No such file or directory
+  status 1
+$ hdiutil detach /Volumes/Jb guid
+hdiutil: detach failed - No such file or directory
+  status 1
+== none
+$ hdiutil attach -noverify …/none.dmg
+/dev/diskN 	                               	/Volumes/Jb none
+$ ls -ln /Volumes/Jb none
+total 8
+drwxr-xr-x@ 3 501  20  102 DATE App.app
+drwxr-xr-x@ 5 501  20  170 DATE Folder
+-rw-r--r--@ 1 501  20    6 DATE file
+-rwxr-xr-x@ 1 501  20   25 DATE tool
+$ ls -lan /Volumes/Jb none/Folder
+total 1156
+drwxr-xr-x@ 5 501  20     170 DATE .
+drwxr-xr-x@ 6 501  20     204 DATE ..
+drwxr-xr-x@ 2 501  20      68 DATE Empty
+l… 1 501  20       7 DATE link -> ../file
+-rw-------@ 1 501  20  588895 DATE long
+/dev/diskN on /Volumes/Jb none (hfs, local, nodev, nosuid, read-only, noowners, mounted by me)
+$ diff -r none /Volumes/Jb none
+$ cat /Volumes/Jb none/file
+hello
+$ /Volumes/Jb none/tool
+/Volumes/Jb none/tool runs
+$ /Volumes/Jb none/App.app/Contents/MacOS/App
+the program runs
+$ codesign --verify --strict /Volumes/Jb none/App.app
+/Volumes/Jb none/App.app: resource fork, Finder information, or similar detritus not allowed
+  status 1
+$ touch /Volumes/Jb none/new
+touch: /Volumes/Jb none/new: Read-only file system
+  status 1
+$ rm /Volumes/Jb none/file
+rm: /Volumes/Jb none/file: Read-only file system
+  status 1
+$ test -w /Volumes/Jb none
+  status 1
+/dev/diskN		/Volumes/Jb none
+autodiskmount   : TRUE
+blockcount      : 1280
+blocksize       : 512
+framework name  : DiskImages
+icon-path       : /System/Library/PrivateFrameworks/DiskImages.framework/Resources/CDiskImage.icns
+image-encrypted : false
+image-path      : …/none.dmg
+image-type      : UDIF read-only compressed (zlib)
+mounting mode   : <unknown>
+mounting user   : me
+process ID      : N
+removable       : TRUE
+shadow-path     : <none>
+system-image    : false
+writeable       : false
+br--r----- 501 20 /dev/diskN
+cr--r----- 501 20 /dev/rdiskN
+$ diskutil list /dev/diskN
+/dev/diskN (disk image):
+   #:                       TYPE NAME                    SIZE       IDENTIFIER
+   0:                            Jb none                +655.4 KB   diskN
+$ hdiutil attach …/none.dmg
+/dev/diskN 	                               	/Volumes/Jb none
+$ hdiutil detach /Volumes/Jb none
+hdiutil: couldn't unmount "diskN" - Resource busy
+  status 16
+$ umount /Volumes/Jb none
+umount(/Volumes/Jb none): Resource busy -- try 'diskutil unmount'
+  status 1
+$ hdiutil detach /Volumes/Jb none
+"diskN" ejected.
+$ ls /Volumes/Jb none
+ls: /Volumes/Jb none: No such file or directory
+  status 1
+$ hdiutil detach /Volumes/Jb none
+hdiutil: detach failed - No such file or directory
+  status 1
+== options
+$ hdiutil attach -noverify -nobrowse -readonly -mountpoint …/at …/options.dmg
+/dev/diskN 	                               	…/at
+/dev/diskN on …/at (hfs, local, nodev, nosuid, read-only, noowners, nobrowse, mounted by me)
+$ ls at
+App.app
+Folder
+file
+tool
+$ hdiutil detach …/at
+"diskN" ejected.
+$ ls at
+$ hdiutil attach -noverify -nomount …/options.dmg
+/dev/diskN 	                               	
+$ ls /Volumes/Jb options
+ls: /Volumes/Jb options: No such file or directory
+  status 1
+H+
+$ dd if=/dev/zero of=/dev/diskN count=1
+dd: /dev/diskN: Permission denied
+  status 1
+$ diskutil mount /dev/diskN
+Volume Jb options on /dev/diskN mounted
+$ hdiutil detach /dev/diskN
+"diskN" ejected.
+$ ls /Volumes/Jb options
+ls: /Volumes/Jb options: No such file or directory
+  status 1
+$ hdiutil attach -quiet -noverify -nobrowse -mountrandom …/any …/options.dmg
+App.app
+Folder
+file
+tool
+$ hdiutil detach -quiet any/dmg.X
+$ hdiutil attach …/options.dmg
+Checksumming whole disk (Apple_HFS : 0)…
+          whole disk (Apple_HFS : 0): verified   CRC32 SUM
+verified   CRC32 SUM
+/dev/diskN 	                               	/Volumes/Jb options
+$ hdiutil detach /Volumes/Jb options
+"diskN" ejected.
+$ hdiutil verify …/options.dmg
+Checksumming whole disk (Apple_HFS : 0)…
+          whole disk (Apple_HFS : 0): verified   CRC32 SUM
+verified   CRC32 SUM
+hdiutil: verify: checksum of "…/options.dmg" is VALID
+$ hdiutil attach -noverify …/options.dmg
+/dev/diskN 	                               	/Volumes/Jb options
+$ diskutil eject /Volumes/Jb options
+Disk /Volumes/Jb options ejected
+$ hdiutil attach -noverify …/options.dmg
+/dev/diskN 	                               	/Volumes/Jb options
+$ umount /Volumes/Jb options
+/dev/diskN		
+autodiskmount   : TRUE
+blockcount      : 1280
+blocksize       : 512
+framework name  : DiskImages
+icon-path       : /System/Library/PrivateFrameworks/DiskImages.framework/Resources/CDiskImage.icns
+image-encrypted : false
+image-path      : …/options.dmg
+image-type      : UDIF read-only compressed (zlib)
+mounting mode   : <unknown>
+mounting user   : me
+process ID      : N
+removable       : TRUE
+shadow-path     : <none>
+system-image    : false
+writeable       : false
+$ diskutil eject /dev/diskN
+Disk /dev/diskN ejected
+== wrong
+$ hdiutil attach missing.dmg
+hdiutil: attach failed - No such file or directory
+  status 1
+$ hdiutil attach short.dmg
+hdiutil: attach failed - image not recognized
+  status 1
+$ hdiutil attach text.dmg
+hdiutil: attach failed - image not recognized
+  status 1
+$ hdiutil attach empty.dmg
+hdiutil: attach failed - image not recognized
+  status 1
+$ hdiutil attach bad.dmg
+Checksumming whole disk (Apple_HFS : 0)…
+          whole disk (Apple_HFS : 0): checksum failed with error 1000.
+calculated CRC32 SUM, expected   CRC32 SUM
+hdiutil: attach failed - image data corrupted
+  status 1
+$ hdiutil detach /Volumes/none
+hdiutil: detach failed - No such file or directory
+  status 1
+$ hdiutil detach /dev/diskN
+hdiutil: detach failed - No such file or directory
+  status 1
+$ hdiutil attach wrong.dmg
+hdiutil: attach failed - Permission denied
+  status 1
+== flagged
+$ hdiutil attach -noverify …/flagged.dmg
+/dev/diskN 	GUID_partition_scheme          	
+/dev/diskNs1 	Apple_HFS                      	/Volumes/Jb flagged
+/dev/diskNs1 on /Volumes/Jb flagged (hfs, local, nodev, nosuid, read-only, noowners, quarantine, mounted by me)
+$ xattr -p com.apple.quarantine /Volumes/Jb flagged/file
+xattr: /Volumes/Jb flagged/file: No such xattr: com.apple.quarantine
+  status 1
+$ xattr -p com.apple.quarantine out
+0083;65000000;Safari;
+$ xattr -p com.apple.quarantine Out.app Out.app/Contents/MacOS/App
+Out.app: 0083;65000000;Safari;
+Out.app/Contents/MacOS/App: 0083;65000000;Safari;
+$ ditto --noqtn /Volumes/Jb flagged/file bare
+$ xattr -p com.apple.quarantine bare
+xattr: bare: No such xattr: com.apple.quarantine
+  status 1
+$ hdiutil detach /Volumes/Jb flagged
+"diskN" ejected.
+== ends
+$ hdiutil attach -noverify …/ends.dmg
+/dev/diskN 	GUID_partition_scheme          	
+/dev/diskNs1 	Apple_HFS                      	/Volumes/Jb ends
+$ ls /Volumes/Jb ends
+ls: /Volumes/Jb ends: No such file or directory
+  status 1
+$ hdiutil attach -noverify …/ends.dmg
+/dev/diskN 	GUID_partition_scheme          	
+/dev/diskNs1 	Apple_HFS                      	/Volumes/Jb ends
+$ cat /Volumes/Jb ends/file
+hello
+$ hdiutil detach /Volumes/Jb ends
+"diskN" ejected.

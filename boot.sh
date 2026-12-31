@@ -290,10 +290,16 @@ if [ -z "$METAL_HOST_READY" ] && [ -x "$MTLVK_BIN" ]; then
 elif [ -z "$METAL_HOST_READY" ]; then
 	echo "boot.sh: no mtlvk at ${MTLVK:-$(dirname "${BASH_SOURCE[0]}")/mtlvk/target/release/mtlvk} (build-darling.sh builds it): nothing that the GPU draws will be there" >&2
 fi
+# The volumes of attached disk images: mount("hfs") in Darling's emulation asks here (disk-images/main.swift)
+DISK_IMAGES=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/disk-images/disk-images
+[ -f /tmp/macos-disks.pid ] && kill "$(cat /tmp/macos-disks.pid)" 2>/dev/null
+rm -f /tmp/macos-disks.sock
+[ ! -x "$DISK_IMAGES" ] || (env -i setsid "$DISK_IMAGES" /tmp/macos-disks.sock > /tmp/macos-disks.log 2>&1 < /dev/null & echo $! > /tmp/macos-disks.pid)
 # (a small environment: process 1 inherits it)
 env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" DPREFIX="$DPREFIX" ${APPLEHOST_VERBOSE:+APPLEHOST_VERBOSE=1} ${JUICEBOX_CRASH_REPORTS:+JUICEBOX_CRASH_REPORTS="$JUICEBOX_CRASH_REPORTS"} ${DSERVER_LOG_CATEGORIES:+DSERVER_LOG_CATEGORIES="$DSERVER_LOG_CATEGORIES"} ${DTAPE_LOG_SAFE_STUBS:+DTAPE_LOG_SAFE_STUBS=1} DARLING_LOWER_PATH="${PREPARED:+$PREPARED:}$ROOT" DSERVER_INIT_LOG="$LOG" DSERVER_INIT="$INIT" setsid timeout "$WAIT" darling shell true < /dev/null &   # (it says why, if darlingserver can't start)
 sleep "$WAIT"; sleep 1
 stop
+[ -f /tmp/macos-disks.pid ] && kill "$(cat /tmp/macos-disks.pid)" 2>/dev/null
 [ -f /tmp/macos-mtlvk.pid ] && kill "$(cat /tmp/macos-mtlvk.pid)" 2>/dev/null
 if [ -n "$APPLEHOST_VERBOSE" ]; then
 	echo "the trace is $LOG ($(wc -l < "$LOG") lines); what the processes wrote:"

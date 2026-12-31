@@ -261,6 +261,9 @@ while read -r at; do
 	*) over "$at" ;;
 	esac
 done < <(awk '$9 ~ /^(ext4|xfs|btrfs|tmpfs)$/ || $8 ~ /^(ext4|xfs|btrfs|tmpfs)$/ {print $5}' /proc/self/mountinfo | sort -u)
+# (/tmp is tester's to the Mac with this: the socket where volumes are asked for is a mount of its own, which can't be renamed or
+# removed, so that nobody else answers there)
+[ ! -S /tmp/macos-disks.sock ] || mount --bind /tmp/macos-disks.sock /tmp/macos-disks.sock || failed=1
 # Files of tester's from a boot that didn't keep owners (the image's own first boots), once
 if [ ! -e "$prefix/private/var/db/.owners-kept" ]; then
 	find "$prefix/Users/tester" "$prefix"/private/var/folders/x2 -xdev \( -uid 0 -o -uid 4294967195 \) -exec chown -h 501:20 {} + 2>/dev/null
@@ -363,7 +366,8 @@ down() {
 	# (and the boot's GPU host, which boot.sh started and only a next boot would stop: a CI job's runner found it still
 	# running after `down`, an orphan to clean up)
 	[ -f /tmp/macos-mtlvk.pid ] && kill "$(cat /tmp/macos-mtlvk.pid)" 2>/dev/null
-	rm -f /tmp/macos-mtlvk.pid
+	[ -f /tmp/macos-disks.pid ] && kill "$(cat /tmp/macos-disks.pid)" 2>/dev/null
+	rm -f /tmp/macos-mtlvk.pid /tmp/macos-disks.pid
 	rm -f "$PIDFILE" "$Q/ready"
 	rm -f /dev/shm/darling-socket-users # (who used a socket last: the boot's processes made it)
 	readlink /proc/1/exe > /dev/null || { echo "juicebox-ci: can't see what other processes run, so not whether the boot ended (as root it can)" >&2; return 1; }
