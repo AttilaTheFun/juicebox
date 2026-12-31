@@ -63,7 +63,8 @@ for key in com.apple.security.get-task-allow com.apple.security.cs.allow-jit com
 echo "== two at once"
 two() { n=$((n+1)); cp p "p$n"; printf '<plist version="1.0"><dict>%s</dict></plist>\n' "$2" > e.plist; codesign -s - -f -i "dev.juicebox.p$n" --entitlements e.plist "p$n" 2> /dev/null; echo "$1: $( { "./p$n"; echo $?; } 2> /dev/null)"; }
 two "none" ''
-two "two free ones" "<key>com.apple.security.x</key>$T<key>get-task-allow</key>$T"
+two "two free ones" "<key>com.apple.security.x</key>$T<key>com.apple.application-identifier</key>$S"
+two "a free one and get-task-allow" "<key>com.apple.security.x</key>$T<key>get-task-allow</key>$T"
 two "a free one and another" "<key>com.apple.security.x</key>$T<key>dev.juicebox.x</key>$T"
 two "another and a free one" "<key>dev.juicebox.x</key>$T<key>com.apple.security.x</key>$T"
 two "an app's three" "<key>com.apple.application-identifier</key><string>TEAM.dev.juicebox.p</string><key>com.apple.developer.team-identifier</key><string>TEAM</string><key>com.apple.security.get-task-allow</key>$T"

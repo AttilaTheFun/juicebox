@@ -82,7 +82,8 @@ com.apple.trust-settings.admin: 137, 137
 seatbelt-profiles: 137, 137
 == two at once
 none: 0
-two free ones: 137
+two free ones: 0
+a free one and get-task-allow: 137
 a free one and another: 137
 another and a free one: 137
 an app's three: 137
