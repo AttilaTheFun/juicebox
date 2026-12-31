@@ -1,0 +1,28 @@
+the linker's signature: itself: 0x22020201 valid kill linker-signed platform-dyld signed
+ad hoc: itself: 0x22000201 valid kill platform-dyld signed
+hardened runtime: itself: 0x22011311 valid forced-lv hard kill enforcement runtime platform-dyld signed
+hard: itself: 0x22000301 valid hard kill platform-dyld signed
+kill: itself: 0x22000201 valid kill platform-dyld signed
+hard and kill: itself: 0x22000301 valid hard kill platform-dyld signed
+library validation: itself: 0x22002201 valid kill require-lv platform-dyld signed
+restrict: itself: 0x22000a01 valid kill restrict platform-dyld signed
+expires: itself: 0x22000201 valid kill platform-dyld signed
+all of them: itself: 0x22013b01 valid hard kill restrict enforcement require-lv runtime platform-dyld signed
+an entitlement: itself: 0x22000201 valid kill platform-dyld signed
+com.apple.security.get-task-allow: itself: 0x22000205 valid get-task-allow kill platform-dyld signed
+runtime and com.apple.security.get-task-allow: itself: 0x22011315 valid get-task-allow forced-lv hard kill enforcement runtime platform-dyld signed
+runtime and cs.disable-library-validation: itself: 0x22011301 valid hard kill enforcement runtime platform-dyld signed
+runtime and cs.allow-jit: itself: 0x22011311 valid forced-lv hard kill enforcement runtime platform-dyld signed
+runtime and cs.allow-unsigned-executable-memory: itself: 0x22010311 valid forced-lv hard kill runtime platform-dyld signed
+runtime and cs.disable-executable-page-protection: itself: 0x22010211 valid forced-lv kill runtime platform-dyld signed
+runtime and cs.allow-dyld-environment-variables: itself: 0x22011311 valid forced-lv hard kill enforcement runtime platform-dyld signed
+runtime and cs.debugger: itself: 0x22011311 valid forced-lv hard kill enforcement runtime platform-dyld signed
+== seen by another process
+ad hoc: 0x22000201 valid kill platform-dyld signed
+hardened runtime: 0x22011311 valid forced-lv hard kill enforcement runtime platform-dyld signed
+an entitlement: 0x22000201 valid kill platform-dyld signed
+com.apple.security.get-task-allow: 0x22000205 valid get-task-allow kill platform-dyld signed
+/bin/sleep: valid platform signed
+/usr/bin/tail: valid platform signed
+/usr/bin/perl: valid platform signed
+/usr/bin/caffeinate: valid platform signed
