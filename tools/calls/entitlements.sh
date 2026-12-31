@@ -24,8 +24,9 @@ if [ "$1" = --simulator ]; then
 		local said; said=$(xcrun simctl spawn "$sim" "$W/p$n" 2> /dev/null) || said=refused
 		[ "$3" = app ] || { echo "$1: $said"; return; }
 		xcrun simctl install "$sim" S.app > /dev/null 2>&1; said="$said; an app: installed, $?"
-		# (a simulator's first launch can take a minute)
-		perl -e 'alarm 100; exec @ARGV' xcrun simctl launch --console "$sim" "dev.juicebox.s$n" > launched 2>&1; grep -q '^ran' launched && said="$said, ran" || said="$said, refused"
+		# (a simulator's first launch can take a minute, more on a busy machine. One that never answers isn't refused)
+		perl -e 'alarm 240; exec @ARGV' xcrun simctl launch --console "$sim" "dev.juicebox.s$n" > launched 2>&1; local status=$?
+		if grep -q '^ran' launched; then said="$said, ran"; elif [ $status = 142 ]; then said="$said, no answer in 240 s"; else said="$said, refused"; fi
 		xcrun simctl uninstall "$sim" "dev.juicebox.s$n" > /dev/null 2>&1; echo "$1: $said"
 	}
 	{
