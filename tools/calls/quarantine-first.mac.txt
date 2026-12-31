@@ -1,0 +1,57 @@
+== its first start
+  the program: <view>/d/First App.app/Contents/MacOS/First, nullfs from <work>/First App.app on <view>, flags 4101019, user 1's; owner the user, mode 100755, quarantine 00c3
+  the app: <view>/d/First App.app, nullfs from <work>/First App.app on <view>, flags 4101019, user 1's; owner the user, mode 40755, quarantine 00c3
+  a file of it, by its descriptor: <view>/d/First App.app/Contents/Info.plist
+  ... and its real path: <view>/d/First App.app/Contents/Info.plist
+  writing to a file of it: Read-only file system
+  removing it: Read-only file system
+  its mode: Read-only file system
+  an attribute: Read-only file system
+  taking the flag off: Read-only file system
+  a new file in it: Read-only file system
+  a file of it renamed: Read-only file system
+  the folder it is in: <view>/d, nullfs from <work>/First App.app on <view>, flags 4101019, user 1's; owner the user, mode 40555, quarantine none
+  the view: <view>, nullfs from <work>/First App.app on <view>, flags 4101019, user 1's; owner the user, mode 40555, quarantine none
+  what is in the view: 3 names, d
+  a new file beside the app: Read-only file system
+  a new folder beside it: Read-only file system
+  a new file in the view's folder: Read-only file system
+  its other program: 0
+== mounted then
+  <work>/First App.app on <view>, flags 4101019
+  1 of them
+== another app beside it
+  the program: <view>/d/Second.app/Contents/MacOS/First, nullfs from <work>/Second.app on <view>, flags 4101019, user 1's; owner the user, mode 100755, quarantine 00c3
+  2 of them
+  <work>/First App.app on <view>, flags 4101019
+  <work>/Second.app on <view>, flags 4101019
+== the user unmounts it, as it runs
+  Resource busy
+== ... by force
+  Operation not permitted
+  2 of them
+  <work>/First App.app on <view>, flags 4101019
+  <work>/Second.app on <view>, flags 4101019
+== the user unmounts the system's
+  Operation not permitted
+  Operation not permitted
+  Invalid argument
+  Invalid argument
+== a program without the entitlement mounts one
+  Operation not permitted
+== the user unmounts one whose app has ended
+  Operation not permitted
+  Operation not permitted
+== they end
+  the view is gone
+  <work>/Second.app on <view>, flags 4101019
+  1 of them
+  the view is gone
+  0 of them
+  its folder is gone
+== an app that a person has moved
+  the program: <work>/Moved.app/Contents/MacOS/First, in no view; owner the user, mode 100755, quarantine 01c3
+  the app: <work>/Moved.app, in no view; owner the user, mode 40755, quarantine 01c3
+  a file of it, by its descriptor: <work>/Moved.app/Contents/Info.plist
+  ... and its real path: <work>/Moved.app/Contents/Info.plist
+  its other program: 0
