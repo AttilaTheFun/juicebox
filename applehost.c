@@ -70,6 +70,9 @@ struct darling_applehost_interface
 	void* (**user_state)(void* uc, void** call_uc); // a stopped thread's registers as a debugger sees them (user_state_hook)
 	int (*set_program_file)(int fd);           // the file this process runs, said once before it does: the server holds it
 	int (*program_file)(int pid, int* fd);     // ... and a process's, open for reading (not 0: none was said)
+	// who answers for a process, as the server has it: its number (0: nobody), its version, and its program's file; `ended`: the
+	// one that did has ended, and the last two are what it was (not 0: there is no such process)
+	int (*responsible_process)(int pid, bool with_file, int* responsible, unsigned* version, bool* ended, int* fd);
 };
 extern const struct darling_applehost_interface* __darling_applehost_interface(void);
 static const struct darling_applehost_interface* kernel;
@@ -4929,11 +4932,19 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		}
 		else if (args[0] && strcmp((const char*) args[0], "Quarantine") == 0 && args[1] == 0xb4 && args[2])
 		{
-			// responsibility_get_pid_responsible_for_pid: which process answers for a process (the application an
-			// XPC service or a tool belongs to; TCC asks). What is asked: the process, where the answer goes, where
-			// its unique ID goes. Here each answers for itself. (The emulation said yes and wrote nothing: process 0.)
+			// responsibility_get_pid_responsible_for_pid: which process answers for a process: what it may do is asked
+			// about that one (TCC). A program answers for those it starts, launchd for none, and nobody for launchd; the
+			// server has it. What is asked: the process, where the answer goes, where its unique ID goes.
 			uint64_t** asked = (uint64_t**) args[2];
-			uint64_t pid = (uint64_t) asked[0];
+			int answers = 0, file = -1;
+			unsigned version;
+			bool ended;
+			if (kernel->responsible_process((int) (uint64_t) asked[0], false, &answers, &version, &ended, &file) != 0)
+			{
+				ret = -3; // ESRCH
+				break;
+			}
+			uint64_t pid = answers ? (uint64_t) answers : (uint64_t) -1;
 			if (asked[1])
 				*asked[1] = pid;
 			if (asked[2])
@@ -4942,7 +4953,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			{
 				// (... and its program's path: the room's address, then the buffer's)
 				char path[1024];
-				uint64_t need = program_of((int) pid, path, sizeof(path)) ? strlen(path) + 1 : 0;
+				uint64_t need = answers && program_of(answers, path, sizeof(path)) ? strlen(path) + 1 : 0;
 				if (need && *asked[3] >= need)
 					memcpy(asked[4], path, need);
 				*asked[3] = need;
@@ -4951,24 +4962,35 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		}
 		else if (args[0] && strcmp((const char*) args[0], "Quarantine") == 0 && args[1] == 0xb6 && args[2])
 		{
-			// ... and the same with who that is (responsibility_get_attribution_for_audittoken): twenty-five words,
-			// the process and its version, then where each thing goes, strings as a length's address (the room
+			// ... and who that is (responsibility_get_attribution_for_audittoken): twenty-five words,
+			// the process asked about and its version, then where each thing goes, strings as a length's address (the room
 			// there, then what was written) and the buffer's: the program's path (+0x18, +0x20), its signing
 			// identifier (+0x30, +0x38), its team's (+0x40, +0x48), its entitlements (+0x60, +0x68), its audit
 			// token (+0x80), its process and version (+0x88, +0x90), its unique ID (+0x98), its signature's flags
 			// (+0xa0), where its code starts in its file (+0xa8), whether it is the system's (+0xc0).
 			uint64_t* asked = (uint64_t*) args[2];
-			int pid = (int) asked[0];
+			int pid = 0, fd = -1;
+			unsigned version = 0;
+			bool ended = false;
+			if (kernel->responsible_process((int) asked[0], true, &pid, &version, &ended, &fd) != 0 || pid == 0)
+			{
+				ret = -3; // ESRCH
+				break;
+			}
+			// (one that has ended is still who it was: its program is asked about, by its file)
+			if (fd < 0 && !ended)
+				fd = program_open(pid);
+			uint64_t slice = fd >= 0 ? slice_offset(fd) : 0;
 			char path[1024];
 			const long room = 0x40000;
 			uint8_t* directory = scratch(room);
 			const char* identifier = "";
 			path[0] = 0;
-			program_of(pid, path, sizeof(path));
-			int fd = directory ? program_open(pid) : -1;
 			if (fd >= 0)
 			{
-				long length = signature_blob(fd, 0xfade0c02u, directory, room);
+				if (!file_path(fd, path) || strstr(path, " (deleted)"))
+					path[0] = 0;
+				long length = directory ? signature_blob(fd, 0xfade0c02u, directory, room) : 0;
 				close(fd);
 				if (length > room)
 					length = room; // (its strings are at its start)
@@ -4996,26 +5018,26 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			for (int at = 0x10; at <= 0x80; at += 0x70)
 				if (asked[at / 8])
 				{
-					uint32_t token[8] = { 0xffffffffu, 0, 0, 0, 0, (uint32_t) pid, 0, (uint32_t) asked[1] };
+					uint32_t token[8] = { 0xffffffffu, 0, 0, 0, 0, (uint32_t) pid, 0, version };
 					memcpy((void*) asked[at / 8], token, sizeof(token));
 				}
 			if (asked[0x88 / 8])
 				*(uint32_t*) asked[0x88 / 8] = (uint32_t) pid;
 			if (asked[0x90 / 8])
-				*(uint32_t*) asked[0x90 / 8] = (uint32_t) asked[1];
+				*(uint32_t*) asked[0x90 / 8] = version;
 			if (asked[0x98 / 8])
 				*(uint64_t*) asked[0x98 / 8] = (uint64_t) pid;
 			if (asked[0xa0 / 8])
 				*(uint32_t*) asked[0xa0 / 8] = code_status(pid, 0); // (as csops says)
 			if (asked[0xa8 / 8])
-				*(uint64_t*) asked[0xa8 / 8] = program_offset(pid);
+				*(uint64_t*) asked[0xa8 / 8] = slice;
 			if (asked[0xb0 / 8])
 				*(uint64_t*) asked[0xb0 / 8] = 0;
 			if (asked[0xc0 / 8])
 				*(uint8_t*) asked[0xc0 / 8] = 1;
 			scratch_done(directory, room);
 			if (verbose)
-				LOG("applehost[%d]: who answers for process %d: itself, %s (%s)\n", trace_pid, pid, path, identifier);
+				LOG("applehost[%d]: who answers for process %d: %d%s, %s (%s)\n", trace_pid, (int) asked[0], pid, ended ? " (what has ended)" : "", path, identifier);
 			ret = 0;
 		}
 		else if (args[0] && strcmp((const char*) args[0], "Quarantine") == 0 && (args[1] == 0x50 || args[1] == 0x52) && args[2])
