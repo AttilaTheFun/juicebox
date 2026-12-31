@@ -271,6 +271,22 @@ static bool signed_string_allowed_by(struct signed_text wanted, const struct sig
 	return false;
 }
 
+// (but for the white space, of which each list has its own)
+static bool signed_same_text(struct signed_text a, struct signed_text b)
+{
+	for (;; a.from++, b.from++)
+	{
+		while (a.from < a.to && (*a.from == ' ' || (*a.from >= '\t' && *a.from <= '\r')))
+			a.from++;
+		while (b.from < b.to && (*b.from == ' ' || (*b.from >= '\t' && *b.from <= '\r')))
+			b.from++;
+		if (a.from == a.to || b.from == b.to)
+			return a.from == a.to && b.from == b.to;
+		if (*a.from != *b.from)
+			return false;
+	}
+}
+
 static bool signed_value_allowed(const struct signed_tag* tag, struct signed_text wanted, const struct signed_tag* allowed_tag, struct signed_text allowed)
 {
 	if (signed_tag_is(tag, "false"))
@@ -289,8 +305,7 @@ static bool signed_value_allowed(const struct signed_tag* tag, struct signed_tex
 				return false;
 		return true;
 	}
-	return tag->length == allowed_tag->length && memcmp(tag->name, allowed_tag->name, tag->length) == 0 && wanted.to - wanted.from == allowed.to - allowed.from
-		&& memcmp(wanted.from, allowed.from, wanted.to - wanted.from) == 0;
+	return tag->length == allowed_tag->length && memcmp(tag->name, allowed_tag->name, tag->length) == 0 && signed_same_text(wanted, allowed);
 }
 
 static bool signed_contains(const uint8_t* in, size_t length, const void* what, size_t size)
@@ -348,14 +363,141 @@ static bool signed_by_apple(const struct signed_file* is)
 	return signed_contains(is->signature + 8, length, "Apple Root CA", 13);
 }
 
-// The first entitlement that a program asks for and may not have; false: there is none. profile: its app's embedded one, or an
-// empty text; now: the time as a profile writes it ("2026-12-30T21:00:00Z"); why: said about the profile.
-static bool signed_entitlement_refused(const struct signed_file* is, struct signed_text profile, const char* now, struct signed_text* refused, const char** why)
+// ---- the second form of the entitlements, DER: [application 16] { INTEGER 1, [context 16] { { key, value }... } }, or as older
+// ones have it a SET of the pairs alone
+
+// The tag and the length of what is at *p; *p: past them. False: it isn't whole.
+static bool signed_der_next(const uint8_t** p, const uint8_t* end, uint8_t* tag, size_t* length)
 {
-	if (!is->entitlements || signed_by_apple(is))
+	if (end - *p < 2)
 		return false;
+	*tag = (*p)[0];
+	uint32_t first = (*p)[1], more = first & 0x80 ? first & 0x7f : 0;
+	*p += 2;
+	if (more > 4 || (first & 0x80 && !more) || (size_t) (end - *p) < more)
+		return false;
+	*length = more ? 0 : first;
+	while (more--)
+		*length = *length << 8 | *(*p)++;
+	return *length <= (size_t) (end - *p);
+}
+
+struct signed_writer { char* to; size_t room, used; }; // (used > room: it had no room)
+
+static void signed_write(struct signed_writer* out, const char* text, size_t length)
+{
+	if (out->used <= out->room && length <= out->room - out->used)
+		memcpy(out->to + out->used, text, length);
+	else
+		out->used = out->room + 1;
+	if (out->used <= out->room)
+		out->used += length;
+}
+
+static void signed_write_text(struct signed_writer* out, const uint8_t* text, size_t length)
+{
+	for (size_t i = 0; i < length; i++)
+	{
+		const char* as = text[i] == '<' ? "&lt;" : text[i] == '>' ? "&gt;" : text[i] == '&' ? "&amp;" : NULL;
+		signed_write(out, as ? as : (const char*) text + i, as ? strlen(as) : 1);
+	}
+}
+
+static bool signed_der_value(const uint8_t** p, const uint8_t* end, struct signed_writer* out, int depth);
+
+static bool signed_der_pairs(const uint8_t* p, const uint8_t* end, struct signed_writer* out, int depth)
+{
+	if (p == end)
+	{
+		signed_write(out, "<dict/>", 7);
+		return true;
+	}
+	signed_write(out, "<dict>", 6);
+	while (p < end)
+	{
+		uint8_t tag;
+		size_t length;
+		if (!signed_der_next(&p, end, &tag, &length) || tag != 0x30 /* SEQUENCE */)
+			return false;
+		const uint8_t* pair_end = p + length;
+		if (!signed_der_next(&p, pair_end, &tag, &length) || tag != 0x0c /* UTF8String */)
+			return false;
+		signed_write(out, "<key>", 5);
+		signed_write_text(out, p, length);
+		signed_write(out, "</key>", 6);
+		p += length;
+		if (!signed_der_value(&p, pair_end, out, depth) || p != pair_end)
+			return false;
+	}
+	signed_write(out, "</dict>", 7);
+	return true;
+}
+
+static bool signed_der_value(const uint8_t** p, const uint8_t* end, struct signed_writer* out, int depth)
+{
+	uint8_t tag;
+	size_t length;
+	if (depth > 16 || !signed_der_next(p, end, &tag, &length))
+		return false;
+	const uint8_t* value = *p;
+	*p += length;
+	if (tag == 0x01 /* BOOLEAN */ && length == 1)
+		signed_write(out, *value ? "<true/>" : "<false/>", *value ? 7 : 8);
+	else if (tag == 0x02 /* INTEGER */ && length > 0 && length <= 8)
+	{
+		int64_t number = (int8_t) value[0];
+		for (size_t i = 1; i < length; i++)
+			number = (int64_t) ((uint64_t) number << 8 | value[i]);
+		char text[48];
+		snprintf(text, sizeof(text), "<integer>%lld</integer>", (long long) number);
+		signed_write(out, text, strlen(text));
+	}
+	else if (tag == 0x0c /* UTF8String */)
+	{
+		signed_write(out, "<string>", 8);
+		signed_write_text(out, value, length);
+		signed_write(out, "</string>", 9);
+	}
+	else if (tag == 0x30 /* SEQUENCE: an array */)
+	{
+		signed_write(out, length ? "<array>" : "<array/>", length ? 7 : 8);
+		while (value < *p)
+			if (!signed_der_value(&value, *p, out, depth + 1))
+				return false;
+		signed_write(out, "</array>", length ? 8 : 0);
+	}
+	else if (tag == 0xb0 || tag == 0x31 /* a dictionary */)
+		return signed_der_pairs(value, *p, out, depth + 1);
+	else
+		return false;
+	return true;
+}
+
+// The entitlements in DER as the property list says them; an empty text: they can't be read.
+static struct signed_text signed_list_of_der(const uint8_t* blob, char* to, size_t room)
+{
+	struct signed_text none = { NULL, NULL };
+	struct signed_writer out = { to, room, 0 };
+	const uint8_t* p = blob + 8;
+	const uint8_t* end = blob + signed_big32(blob + 4);
+	uint8_t tag;
+	size_t length;
+	if (!signed_der_next(&p, end, &tag, &length) || (tag != 0x70 && tag != 0x31))
+		return none;
+	end = p + length;
+	if (tag == 0x70 && (!signed_der_next(&p, end, &tag, &length) || tag != 0x02 || length != 1 || *p++ != 1
+		|| !signed_der_next(&p, end, &tag, &length) || tag != 0xb0 || p + length != end))
+		return none;
+	if (!signed_der_pairs(p, end, &out, 0) || out.used > room)
+		return none;
+	return (struct signed_text) { to, to + out.used };
+}
+
+// The first entitlement that a program asks for and may not have; false: there is none. list: what it asks for; profile: its app's embedded one, or an
+// empty text; now: the time as a profile writes it ("2026-12-30T21:00:00Z"); why: said about the profile.
+static bool signed_list_refused(const struct signed_file* is, struct signed_text list, struct signed_text profile, const char* now, struct signed_text* refused, const char** why)
+{
 	struct signed_text wanted, all, allowed = { NULL, NULL };
-	struct signed_text list = { (const char*) is->entitlements + 8, (const char*) is->entitlements + signed_big32(is->entitlements + 4) };
 	if (!signed_dictionary(list, &wanted))
 		return false;
 	*why = is->signature ? "there is no profile" : "it is signed ad hoc";
@@ -405,4 +547,29 @@ static bool signed_entitlement_refused(const struct signed_file* is, struct sign
 		return true;
 	}
 	return false;
+}
+
+// The same for both forms, of which each must be allowed (a Mac goes by the second one where there is one, and codesign writes
+// the same into both). to: room for the second one as a list, SIGNED_ROOM(is) bytes; `refused` may be in it.
+#define SIGNED_ROOM(is) ((is)->second_entitlements ? 64 + 9 * (size_t) signed_big32((is)->second_entitlements + 4) : 0) // (`0c 00` is 17 characters)
+static bool signed_entitlement_refused(const struct signed_file* is, struct signed_text profile, const char* now, char* to, struct signed_text* refused, const char** why)
+{
+	if ((!is->entitlements && !is->second_entitlements) || signed_by_apple(is))
+		return false;
+	if (is->second_entitlements)
+	{
+		struct signed_text list = signed_list_of_der(is->second_entitlements, to, to ? SIGNED_ROOM(is) : 0);
+		if (!list.from)
+		{
+			*refused = signed_name("(its entitlements in DER)");
+			*why = "they can't be read";
+			return true;
+		}
+		if (signed_list_refused(is, list, profile, now, refused, why))
+			return true;
+	}
+	struct signed_text list = { NULL, NULL };
+	if (is->entitlements)
+		list = (struct signed_text) { (const char*) is->entitlements + 8, (const char*) is->entitlements + signed_big32(is->entitlements + 4) };
+	return list.from && signed_list_refused(is, list, profile, now, refused, why);
 }

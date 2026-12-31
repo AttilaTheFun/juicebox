@@ -31,22 +31,48 @@ static uint8_t* blob(uint32_t magic, const void* what, size_t length)
 static uint8_t certificate[600];
 static char base64[900];
 
-// 1: refused; `said` has what and why
+static char* room_for(const struct signed_file* is) { return malloc(SIGNED_ROOM(is) + !SIGNED_ROOM(is)); }
+
+// 1: refused; `said` has what and why. der: the second form too, if it isn't NULL
 static char said[300];
-static int judge(const char* signer, const char* entitlements, const char* profile, const char* now)
+static int judge_forms(const char* signer, const char* entitlements, const uint8_t* der, size_t der_length, const char* profile, const char* now)
 {
 	char list[4000];
-	int n = snprintf(list, sizeof(list), "<?xml version=\"1.0\"?><!DOCTYPE plist><!-- <key>x</key> --><plist version=\"1.0\"><dict>%s</dict></plist>", entitlements);
+	int n = snprintf(list, sizeof(list), "<?xml version=\"1.0\"?><!DOCTYPE plist><!-- <key>x</key> --><plist version=\"1.0\"><dict>%s</dict></plist>", entitlements ? entitlements : "");
 	uint8_t cms[2000] = { 0x30, 0x82 };
 	int at = 2 + sprintf((char*) cms + 2, "Apple Root CA%s", signer ? signer : "");
 	memcpy(cms + at, certificate, sizeof(certificate));
-	struct signed_file is = { .present = true, .entitlements = blob(0xfade7171u, list, n), .signature = signer ? blob(0xfade0b01u, cms, at + sizeof(certificate)) : NULL };
+	struct signed_file is = { .present = true, .entitlements = entitlements ? blob(0xfade7171u, list, n) : NULL, .second_entitlements = der ? blob(0xfade7172u, der, der_length) : NULL, .signature = signer ? blob(0xfade0b01u, cms, at + sizeof(certificate)) : NULL };
 	struct signed_text refused, given = { profile, profile ? profile + strlen(profile) : NULL };
 	const char* why = "";
-	int r = signed_entitlement_refused(&is, given, now, &refused, &why);
+	int r = signed_entitlement_refused(&is, given, now, room_for(&is), &refused, &why);
 	snprintf(said, sizeof(said), "%.*s: %s", r ? (int) (refused.to - refused.from) : 0, r ? refused.from : "", why);
 	return r;
 }
+
+static int judge(const char* signer, const char* entitlements, const char* profile, const char* now) { return judge_forms(signer, entitlements, NULL, 0, profile, now); }
+
+// ---- entitlements in DER, written here
+struct der { uint8_t bytes[3000]; size_t length; };
+static struct der der(uint8_t tag, const void* what, size_t length)
+{
+	struct der d = { { tag }, 1 };
+	if (length < 128)
+		d.bytes[d.length++] = (uint8_t) length;
+	else
+		d.bytes[d.length++] = 0x82, d.bytes[d.length++] = (uint8_t) (length >> 8), d.bytes[d.length++] = (uint8_t) length;
+	memcpy(d.bytes + d.length, what, length);
+	d.length += length;
+	return d;
+}
+static struct der der_text(const char* text) { return der(0x0c, text, strlen(text)); }
+static struct der der_two(uint8_t tag, struct der a, struct der b)
+{
+	memcpy(a.bytes + a.length, b.bytes, b.length);
+	return der(tag, a.bytes, a.length + b.length);
+}
+static struct der der_whole(struct der pairs) { return der_two(0x70, der(0x02, "\1", 1), der(0xb0, pairs.bytes, pairs.length)); }
+static struct der der_one(const char* key, struct der value) { return der_whole(der_two(0x30, der_text(key), value)); }
 
 static char* profile(const char* certificate, const char* expires, const char* devices, const char* entitlements)
 {
@@ -89,7 +115,7 @@ static uint32_t make_signed(uint8_t* f, const char* list)
 	test_sha256(super + at, made_list_size, directory + made_hashes - 5 * 32);
 	at += made_list_size;
 	made_second = made_limit + at;
-	uint32_t length = put_blob(super + at, 0xfade7172, "\x70\x03\x02\x01\x01", 5);
+	uint32_t length = put_blob(super + at, 0xfade7172, "\x70\x05\x02\x01\x01\xb0\x00", 7);
 	test_sha256(super + at, length, directory + made_hashes - 7 * 32);
 	at += length;
 	made_cms = made_limit + at;
@@ -120,7 +146,7 @@ static int read_made(const uint8_t* file, uint32_t size)
 	const char* why;
 	if (answer >= 0 && is.team)
 		answer += strlen(is.team) > size;
-	if (answer >= 0 && signed_entitlement_refused(&is, profile, "2026-12-30T21:00:00Z", &refused, &why))
+	if (answer >= 0 && signed_entitlement_refused(&is, profile, "2026-12-30T21:00:00Z", room_for(&is), &refused, &why))
 		answer += 1000;
 	free(exact);
 	return answer;
@@ -152,7 +178,7 @@ static void damaged(void)
 			if (at == 80)
 				at = made_limit; // (what is before are the pages)
 			bool little = at < made_limit;
-			if (WITH(little ? put_little(f + at, wild[w]) : put_big(f + at, wild[w])) == 0 && at >= made_list && at < made_cms)
+			if (WITH(little ? put_little(f + at, wild[w]) : put_big(f + at, wild[w])) == 0 && at >= made_list && at + 4 <= made_cms)
 				failures++;
 			places++;
 		}
@@ -257,6 +283,65 @@ int main(int n, char** a)
 	CHECK(judge(id, "<key>com.apple.vm.hypervisor</key><true/>", profile(base64, later, all, allows), today), "not in the profile, refused (%s)", said);
 	CHECK(!judge("Software Signing", "<key>com.apple.private.tcc.manager</key><true/>", NULL, today), "Apple's own needs none");
 
+	// the second form
+	struct der yes = der(0x01, "\xff", 1), no = der(0x01, "", 1), free_one = der_one("com.apple.security.cs.allow-jit", yes);
+	struct der group = der_one("keychain-access-groups", der(0x30, der_text("TEAM.one").bytes, der_text("TEAM.one").length));
+#define FORMS(signer, list, d, profile) judge_forms(signer, list, (d).bytes, (d).length, profile, today)
+	const char* jit = "<key>com.apple.security.cs.allow-jit</key><true/>";
+	CHECK(!FORMS(NULL, NULL, free_one, NULL), "DER alone, a free one");
+	CHECK(FORMS(NULL, NULL, group, NULL), "DER alone, keychain groups refused (%s)", said);
+	CHECK(FORMS(NULL, jit, group, NULL), "a free one in the list, keychain groups in DER, refused (%s)", said);
+	CHECK(FORMS(NULL, groups, free_one, NULL), "the other way round, refused (%s)", said);
+	CHECK(!FORMS(id, NULL, group, profile(base64, later, all, allows)), "DER alone, signed, covered");
+	CHECK(FORMS(id, NULL, group, NULL), "DER alone, signed, no profile, refused (%s)", said);
+	CHECK(FORMS(id, NULL, der_one("com.apple.vm.networking", yes), profile(base64, later, all, allows)), "true in DER where the profile says false, refused");
+	CHECK(!FORMS(id, NULL, der_one("com.apple.vm.networking", no), profile(base64, later, all, allows)), "false in DER where the profile says false");
+	CHECK(FORMS(id, NULL, der_one("com.apple.developer.aps-environment", der_text("development")), profile(base64, later, all, allows)), "another string in DER, refused");
+	struct der older = der_two(0x30, der_text("keychain-access-groups"), der(0x01, "\xff", 1));
+	older = der(0x31, older.bytes, older.length);
+	CHECK(FORMS(NULL, NULL, older, NULL), "the older form of DER, refused (%s)", said);
+	CHECK(!FORMS(NULL, NULL, der_whole((struct der) { .length = 0 }), NULL), "DER, nothing asked for");
+	CHECK(!FORMS("Software Signing", NULL, group, NULL), "DER, Apple's own needs none");
+	char text[3000];
+	struct der inner = der_two(0xb0, der_two(0x30, der_text("a&b"), der_two(0x30, der(0x02, "\xfe\xd4", 2), der_text("<x>"))), der_two(0x30, der_text("n"), der(0xb0, "", 0)));
+	struct der nested = der_one("dev.x", inner);
+	uint8_t* nested_blob = blob(0xfade7172u, nested.bytes, nested.length);
+	struct signed_text as = signed_list_of_der(nested_blob, text, sizeof(text));
+	const char* means = "<dict><key>dev.x</key><dict><key>a&amp;b</key><array><integer>-300</integer><string>&lt;x&gt;</string></array><key>n</key><dict/></dict></dict>";
+	CHECK(as.from && as.to - as.from == (long) strlen(means) && memcmp(as.from, means, strlen(means)) == 0, "a dictionary in one, with a list, a number and a text, as a property list");
+	for (size_t room = 0; room < strlen(means); room++)
+	{
+		char* small = malloc(room + 1); // (the sanitizer says if more is written)
+		if (signed_list_of_der(nested_blob, small, room).from)
+			CHECK(false, "with room for %zu", room);
+		free(small);
+	}
+	int cut = 0, changed = 0;
+	for (size_t length = 0; length < nested.length; length++)
+	{
+		uint8_t* b = blob(0xfade7172u, nested.bytes, length);
+		cut += signed_list_of_der(b, text, sizeof(text)).from != NULL;
+		free(b);
+	}
+	CHECK(cut == 0, "cut off anywhere it isn't read");
+	for (size_t at = 0; at < nested.length; at++)
+		for (int v = 0; v < 256; v++)
+		{
+			uint8_t* b = blob(0xfade7172u, nested.bytes, nested.length);
+			b[8 + at] = (uint8_t) v;
+			struct signed_file is = { .second_entitlements = b };
+			char* to = room_for(&is);
+			struct signed_text l = signed_list_of_der(b, to, SIGNED_ROOM(&is));
+			changed += l.from != NULL;
+			free(to);
+			free(b);
+		}
+	CHECK(changed > (int) nested.length, "any byte changed: read or not (%d of %d), within its bounds", changed, (int) nested.length * 256);
+	struct der deep = der(0x30, "", 0);
+	for (int i = 0; i < 40; i++)
+		deep = der(0x30, deep.bytes, deep.length);
+	CHECK(FORMS(NULL, NULL, der_one("com.apple.security.x", deep), NULL), "lists 40 deep aren't read, refused (%s)", said);
+
 	damaged();
 
 	for (int i = 1; i < n; i++)
@@ -278,6 +363,27 @@ int main(int n, char** a)
 		bool read = signed_file_read(at, size, true, bad, 3, &is);
 		printf("%s: %s, %s, flags %x, pages of %u, %u changed; %s%s; %.0f MB/s\n", a[i], read ? "read" : "not read", is.present ? "signed" : "NO SIGNATURE", is.flags, is.page_size,
 			is.bad_count, is.signature ? "certificate" : "ad hoc", is.team ? ", a team" : "", size / 1e6 / ((double) (clock() - from + 1) / CLOCKS_PER_SEC));
+		// (the two forms say the same)
+		struct signed_text one, two, list = { NULL, NULL };
+		if (is.entitlements && is.second_entitlements)
+		{
+			list = (struct signed_text) { (const char*) is.entitlements + 8, (const char*) is.entitlements + signed_big32(is.entitlements + 4) };
+			struct signed_text second = signed_list_of_der(is.second_entitlements, room_for(&is), SIGNED_ROOM(&is));
+			int same = 0, others = 0;
+			struct signed_tag tag, tag_two;
+			struct signed_text key, value, value_two;
+			if (second.from && signed_dictionary(list, &one) && signed_dictionary(second, &two))
+			{
+				for (const char* p = one.from; signed_next_pair(&p, one.to, &key, &tag, &value); )
+					if (signed_look_up(two, key, &tag_two, &value_two) && tag.length == tag_two.length && memcmp(tag.name, tag_two.name, tag.length) == 0 && signed_same_text(value, value_two))
+						same++;
+					else
+						others++, printf("    only in the list: %.*s\n", (int) (key.to - key.from), key.from);
+				for (const char* p = two.from; signed_next_pair(&p, two.to, &key, &tag, &value); )
+					same--;
+			}
+			printf("    %s\n", !second.from ? "DER NOT READ" : same || others ? "THE FORMS DIFFER" : "both forms say the same");
+		}
 		// (an app's program: with its profile)
 		char path[4096];
 		snprintf(path, sizeof(path), "%s", a[i]);
@@ -289,10 +395,10 @@ int main(int n, char** a)
 		struct signed_text profile = { text, text ? text + s.st_size : NULL }, refused;
 		const char* why = "";
 		signed_time(time(NULL), now);
-		if (signed_entitlement_refused(&is, profile, now, &refused, &why))
+		if (signed_entitlement_refused(&is, profile, now, room_for(&is), &refused, &why))
 			printf("    refused: %.*s, %s\n", (int) (refused.to - refused.from), refused.from, why);
 		else
-			printf("    its entitlements are allowed%s\n", is.entitlements ? text ? ", with its profile" : ", without a profile" : ": it has none");
+			printf("    its entitlements are allowed%s\n", is.entitlements || is.second_entitlements ? text ? ", with its profile" : ", without a profile" : ": it has none");
 	}
 	return failures ? 1 : 0;
 }
