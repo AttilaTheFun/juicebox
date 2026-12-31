@@ -2,7 +2,9 @@
 // A Home Screen at rest isn't enough: with the GPU's results lost on the way, iOS put its blank icon for every app and left the
 // Maps widget black, and stayed like that.
 //
-//   swiftc -O -o home-screen home-screen.swift && ./home-screen picture.png
+//   swiftc -O -o home-screen home-screen.swift && ./home-screen [--draw] picture.png
+//
+// --draw also draws the two widgets in characters, dark to light, for a log that can't hold a picture.
 //
 // Every icon is looked at: once only the last two, Siri and Settings, were missing. What stands in for an icon is either gray lines
 // on white or a glass that the wallpaper shows through: neither has strong colors or black, and the glass is part gray where the
@@ -11,11 +13,12 @@ import CoreGraphics
 import Foundation
 import ImageIO
 
-guard CommandLine.arguments.count == 2,
-    let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: CommandLine.arguments[1]) as CFURL, nil),
+let draws = CommandLine.arguments.dropFirst().first == "--draw"
+guard CommandLine.arguments.count == (draws ? 3 : 2),
+    let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: CommandLine.arguments.last!) as CFURL, nil),
     let picture = CGImageSourceCreateImageAtIndex(source, 0, nil)
 else {
-    print("usage: home-screen picture.png")
+    print("usage: home-screen [--draw] picture.png")
     exit(2)
 }
 // (460 x 1000 is near enough the screen's shape, and makes a place in it easy to read)
@@ -57,4 +60,17 @@ let map = share(124, 197, 80) { $1 - $0 > 60 }, paper = share(124, 197, 80) { $0
 if map >= 50 { check("the Maps widget shows a map:", map, atLeast: 50) } else { check("the Maps widget shows a map, or its squared paper:", paper, atLeast: 85) }
 check("the Calendar widget is a white page,", share(336, 197, 80) { low, _ in low > 250 }, atLeast: 60)
 check("... with something written on it:", share(336, 197, 80) { $1 < 100 }, atLeast: 0.5)
+if draws {
+    // (each character stands for 4 x 8 pixels, by their mean: a letter of the widget's text is about one character)
+    let shades = Array("@%#*+=-:. ")
+    for y in stride(from: 106, to: 290, by: 8) {
+        var line = ""
+        for x in stride(from: 32, to: 428, by: 4) {
+            var sum = 0
+            for row in y..<(y + 8) { for column in x..<(x + 4) { for color in 0..<3 { sum += Int(bytes[(row * width + column) * 4 + color]) } } }
+            line.append(shades[min(sum * shades.count / (8 * 4 * 3 * 256), shades.count - 1)])
+        }
+        print("|\(line)|")
+    }
+}
 exit(wrong ? 1 : 0)

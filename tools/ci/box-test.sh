@@ -19,13 +19,15 @@ desktop='for i in $(seq 60); do pgrep -qx Dock && break; sleep 1; done; for i in
 
 # (its icons are drawn one by one and put on the screen together: on a busy machine nothing changed for two minutes, with five of them
 # still to come (2026-12-30). So it waits for the icons and widgets themselves, not for the screen to be still, and says what is missing
-# when the time is over.)
+# when the time is over, with a coarse drawing of the widgets, so that the log of a job shows what was there instead.)
 phone='xcrun swiftc -O -o home-screen "$2" || exit 2
 U=$(xcrun simctl create box "iPhone 17 Pro") && xcrun simctl boot $U && xcrun simctl bootstatus $U > /dev/null || { echo "it does not boot"; exit 1; }
 while [ $SECONDS -lt 700 ]; do
 	xcrun simctl io $U screenshot "$1" > /dev/null 2>&1; ./home-screen "$1" > found.txt && { cat found.txt; echo "all there after $SECONDS s"; exit 0; }
+	now=$(sed -n "s/^WRONG \(.*[:,]\) .*%, at least.*/\1/p" found.txt | tr "\n" " "); [ "$now" = "$last" ] || { last=$now; echo "$SECONDS s, not yet: $now"; }
 	sleep 3
-done; cat found.txt; echo "not all there after $SECONDS s"; exit 1'
+done; ./home-screen --draw "$1"; echo "not all there after $SECONDS s; the processes of the widgets:"
+ps -axo pid,stat,etime,time,command | sed -n -E "s/ \/Library\/Developer.*\/(chronod|GeneralMapsWidget|CalendarWidgetExtension) .*/ \1/p"; exit 1'
 
 [ -n "${IMAGE_PREFIX:-}" ] && [ "${1:-}" = box ] || juicebox-ci down > /dev/null 2>&1
 mkdir -p "$T"
