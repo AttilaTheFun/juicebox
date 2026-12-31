@@ -55,4 +55,5 @@ printf '#include <stdio.h>\nint main(void) { puts("the program runs"); }\n' > pr
 for part in $parts; do (mkdir "$part.d" && $part) 2>&1 | tidy > "$part.txt" & done; wait
 for part in $parts; do echo "== $part"; cat "$part.txt"; done > all.txt
 [ "$1" != --print ] || { cat all.txt; exit 0; }
+"$here/disk-image-flag.sh" "$W/flagged.dmg" "/Volumes/Jb flagged" || exit 1
 diff "$here/disk-images.mac.txt" all.txt && echo "ok    disk images: $(wc -l < all.txt | tr -d ' ') lines, all as on a Mac"

@@ -3092,13 +3092,68 @@ static void quarantine_after(const long* args, long ret, const struct quarantine
 		quarantine_put(-1, call->path, call->itself, folder, call->kind == QUARANTINE_LINKED);
 }
 
+// What a flag that a program sets with libquarantine's calls becomes (the text after "q/"), where `had` is the one that is there
+// ("": none): its length in `changed`. A program with a flag of its own puts its own name and the time, whatever it asks for (copyfile
+// hands on the flag of what it copies). With 2, under which it may not write a flag otherwise, it can't approve a file, nor take
+// a 2 away (or a 4: not measured).
+static long quarantine_set(const char* asked, const char* had, char* changed, size_t room)
+{
+	char* rest;
+	uint32_t flags = (uint32_t) strtoull(asked, &rest, 16) | 0x80; // (a flag set this way always has it)
+	long length;
+	if (quarantine.flags)
+	{
+		for (int fields = 0; *rest && fields < 3; rest += fields < 3) // (past the time and the name)
+			fields += *rest == ';';
+		if (quarantine.flags & 2)
+			flags = (flags & ~0x40u) | ((uint32_t) strtoull(had, NULL, 16) & 6) | (quarantine.sandboxed ? 0x86 : 0);
+		struct { long seconds, nanoseconds; } now = { 0, 0 };
+		linux_syscall(0 /* CLOCK_REALTIME */, (long) &now, 0, 0, 0, 0, 113 /* clock_gettime */);
+		length = snprintf(changed, room, "%04x;%08lx;%s%.40s", flags, now.seconds, quarantine.agent, *rest ? rest : ";");
+	}
+	else
+		length = snprintf(changed, room, "%04x%s", flags, rest);
+	return length < (long) room ? length : (long) room - 1;
+}
+
+// The blocks of the attached disk images (iokitd's, helper/disk/disk_device.h in libsystem_kernel). An image's flag is kept with them.
+#define DISK_FILES "/private/var/db/juicebox-disks/"
+#define DISK_FLAG "com.apple.quarantine"
+
+// Whether a call for an extended attribute (by path, or by descriptor) is about one of them, by whatever name
+static bool about_a_disk(long nr, const long* args)
+{
+	long folder[9] = { (long) DISK_FILES, 0x1100000 /* O_DIRECTORY, O_CLOEXEC */ };
+	int directory = (int) as_the_kernel(5 /* open */, folder);
+	if (directory < 0)
+		return directory != -2 /* ENOENT: no image is attached */;
+	uint8_t file[256], disk[256]; // (struct stat64: the device is at +0, the file's number at +8)
+	const bool by_path = nr == 236 || nr == 238;
+	long look[9] = { args[0], (long) file };
+	bool found = false;
+	if (as_the_kernel(by_path ? 338 /* stat64 */ : 339 /* fstat64 */, look) == 0)
+	{
+		uint64_t entries[128]; // (struct linux_dirent64: the entry's length is at +16, its name at +19)
+		for (long length; !found && (length = linux_syscall(directory, (long) entries, sizeof(entries), 0, 0, 0, 61 /* getdents64 */)) > 0; )
+			for (const uint8_t* entry = (const uint8_t*) entries; !found && entry < (const uint8_t*) entries + length; entry += *(const uint16_t*) (entry + 16))
+			{
+				char path[sizeof(DISK_FILES) + 256];
+				snprintf(path, sizeof(path), DISK_FILES "%s", (const char*) entry + 19);
+				long one[9] = { (long) path, (long) disk };
+				found = as_the_kernel(340 /* lstat64 */, one) == 0 && memcmp(file, disk, 4) == 0 && memcmp(file + 8, disk + 8, 8) == 0;
+			}
+	}
+	linux_syscall(directory, 0, 0, 0, 0, 0, 57 /* close */);
+	return found;
+}
+
 // May this process set (or take off) a file's flag with the calls for extended attributes? 0, or the error.
 static long quarantine_refuses(long nr, const long* args)
 {
 	const char* name = (const char*) args[1];
 	if (!(quarantine.flags & 2) || !name || strcmp(name, QUARANTINE_NAME) != 0)
 		return 0;
-	if ((nr == 238 || nr == 239) && !quarantine.sandboxed) // (with a 2 of its own alone it may take one off, though not set one)
+	if ((nr == 238 || nr == 239) && !quarantine.sandboxed && !about_a_disk(nr, args)) // (with a 2 of its own alone it may take one off, though not set one)
 		return 0;
 	if (nr == 238 || nr == 239) // (a flag that isn't there is said to be missing)
 	{
@@ -3111,10 +3166,8 @@ static long quarantine_refuses(long nr, const long* args)
 }
 
 // The flag of an attached disk image, which holds for all files of its volume that have none of their own. It is kept with the
-// disk's blocks (iokitd's, helper/disk/disk_device.h in libsystem_kernel), and so gone with the disk. By a path, or a descriptor if
+// disk's blocks, and so gone with the disk. By a path, or a descriptor if
 // it is NULL. Its text into `text`, if there is one: its length, or an error as the kernel says it (-93, ENOATTR: none).
-#define DISK_FILES "/private/var/db/juicebox-disks/"
-#define DISK_FLAG "com.apple.quarantine"
 struct volume { uint32_t head[14], owner, type, flags, subtype; char kind[16], on[1024], from[1024]; uint32_t rest[8]; }; // (struct statfs64)
 _Static_assert(sizeof(struct volume) == 2168, "struct statfs64");
 
@@ -4905,33 +4958,14 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				ret = -22 /* EINVAL */;
 			else
 			{
-				char* rest;
-				uint32_t flags = (uint32_t) strtoull(text + 2, &rest, 16) | 0x80; // (a flag set this way always has it)
-				if (quarantine.flags)
-				{
-					// A program with a flag of its own puts its own name and the time, whatever it asks for (copyfile hands on
-					// the flag of what it copies). With 2, under which it may not write a flag otherwise, it can't approve a
-					// file, nor take a 2 away (or a 4: not measured).
-					for (int fields = 0; *rest && fields < 3; rest += fields < 3) // (past the time and the name)
-						fields += *rest == ';';
-					if (quarantine.flags & 2)
-					{
-						char had[256];
-						long look[9] = { (long) asked[0], (long) name, (long) had, sizeof(had) - 1, 0, 0 };
-						long was = as_the_kernel(args[1] == 0x51 ? 234 /* getxattr */ : 235 /* fgetxattr */, look);
-						had[was > 0 ? was : 0] = 0;
-						flags = (flags & ~0x40u) | (was > 0 ? (uint32_t) strtoull(had, NULL, 16) & 6 : 0) | (quarantine.sandboxed ? 0x86 : 0);
-					}
-					struct { long seconds, nanoseconds; } now = { 0, 0 };
-					linux_syscall(0 /* CLOCK_REALTIME */, (long) &now, 0, 0, 0, 0, 113 /* clock_gettime */);
-					length = snprintf(changed, sizeof(changed), "%04x;%08lx;%s%.40s", flags, now.seconds, quarantine.agent, *rest ? rest : ";");
-				}
-				else
-					length = snprintf(changed, sizeof(changed), "%04x%s", flags, rest);
-				if (length >= (long) sizeof(changed))
-					length = sizeof(changed) - 1;
-				text = changed;
-				long given[9] = { (long) asked[0], (long) name, (long) text, length, 0, 0 };
+				char had[1200];
+				long look[9] = { (long) asked[0], (long) name, (long) had, sizeof(had) - 1, 0, 0 };
+				long was = as_the_kernel(args[1] == 0x51 ? 234 /* getxattr */ : 235 /* fgetxattr */, look);
+				had[was > 0 ? was : 0] = 0;
+				if (was == -34 /* ERANGE: longer than any of ours, and so not known */)
+					strcpy(had, "6");
+				length = quarantine_set(text + 2, had, changed, sizeof(changed));
+				long given[9] = { (long) asked[0], (long) name, (long) changed, length, 0, 0 };
 				ret = as_the_kernel(args[1] == 0x51 ? 236 /* setxattr */ : 237 /* fsetxattr */, given);
 			}
 		}
@@ -4954,13 +4988,13 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		else if (args[0] && strcmp((const char*) args[0], "Quarantine") == 0 && args[1] == 0x59 && args[2])
 		{
 			// ... and set (qtn_file_apply_to_mount_point: the disk images' helper, when it has mounted a flagged one): the
-			// folder, the text's length, the text. Only for who mounted it, and for root.
+			// folder, the text's length, the text. Only for who mounted it, and for root; by the same rules as a file's.
 			const uint64_t* asked = (const uint64_t*) args[2];
 			const char* text = (const char*) asked[2];
 			long length = text && asked[1] <= 1024 ? (long) strnlen(text, asked[1]) - 2 : 0, none[9] = {};
 			long user = bsd(25 /* geteuid */, none);
 			struct volume v;
-			char blocks[64];
+			char blocks[64], changed[1200], had[1200];
 			long look[9] = { (long) asked[0], (long) &v };
 			if (!asked[0] || length <= 0 || memcmp(text, "q/", 2) != 0)
 				ret = -22 /* EINVAL */;
@@ -4972,7 +5006,10 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				ret = -1 /* EPERM */;
 			else
 			{
-				long given[9] = { (long) blocks, (long) DISK_FLAG, (long) (text + 2), length, 0, 0 };
+				long was = volume_flag((const char*) asked[0], -1, had, sizeof(had) - 1);
+				had[was > 0 ? was : 0] = 0;
+				length = quarantine_set(text + 2, had, changed, sizeof(changed));
+				long given[9] = { (long) blocks, (long) DISK_FLAG, (long) changed, length, 0, 0 };
 				ret = as_the_kernel(236 /* setxattr */, given) < 0 ? -5 /* EIO */ : 0;
 			}
 		}
