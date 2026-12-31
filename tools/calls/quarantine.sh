@@ -1,12 +1,12 @@
 #!/bin/bash
 # Quarantine line by line as on a Mac (each *.mac.txt is the same program's output on macOS 27.0.1): which files get a flag,
 # who may change one, and what a flagged program, app, script or library may do. In macOS, in a desktop session:
-#   juicebox-ci run --timeout 360 -- tools/calls/quarantine.sh [own|writes|more|updater|first ...]
+#   juicebox-ci run --timeout 360 -- tools/calls/quarantine.sh [own|writes|more|updater|first|bundle ...]
 # Exit status 0 when every line is the Mac's, but for three kinds, which are counted: juicebox doesn't start something that a
 # Mac starts or asks about, and a link, pipe or socket has no flag (Linux keeps no attributes of ours on those);
 # and a view that is in use is refused to a user who unmounts it as "not permitted", where a Mac says "busy" first.
 here=$(cd "$(dirname "$0")" && pwd); work=$(mktemp -d /tmp/quarantine-test.XXXXXX); trap 'rm -rf "$work"' EXIT; bad=0
-[ $# -gt 0 ] || set -- own writes more updater first
+[ $# -gt 0 ] || set -- own writes more updater first bundle
 run() { case $1 in own) xcrun clang -O1 -w -o "$work/own" "$here/quarantine-own.c" && "$work/own" ;; *) "$here/quarantine-$1.sh" ;; esac; }
 for part; do run "$part" 2>&1 | grep -v "line [0-9]*: *[0-9]* \(Alarm clock\|Terminated\)" > "$work/$part.txt" & done; wait # (bash's notes on what the tests end)
 for part; do

@@ -3233,21 +3233,48 @@ static bool quarantine_refuses_program(const char* path)
 	return true;
 }
 
-// The program that starts here is quarantined, or the app it is the program of, and nobody has approved it (0x40): macOS
-// asks the person first, and until somebody has answered the process is there and its code hasn't run. Nobody answers here.
-static void quarantine_hold(const char* path)
+static bool file_path(int fd, char path[1024]);
+
+// The outermost bundle a file is in, or false: a folder called .app, or one with any other ending that has a Contents/MacOS, a
+// Contents/Info.plist or an Info.plist in it.
+static bool outermost_bundle(const char* file, char bundle[1048])
 {
-	char app[1024];
-	long flags = quarantine_of(path);
-	const char* what = path;
-	const char* inside = strstr(path, ".app/Contents/MacOS/");
-	if ((flags < 0 || (flags & 0x40)) && inside && (size_t) (inside + 4 - path) < sizeof(app))
+	static const char* const inside[] = { "/Contents/MacOS", "/Contents/Info.plist", "/Info.plist" };
+	for (const char *name = file, *end; *name == '/' && (end = strchr(name + 1, '/')); name = end)
 	{
-		memcpy(app, path, inside + 4 - path);
-		app[inside + 4 - path] = 0;
-		what = app;
-		flags = quarantine_of(app);
+		const char* ending = end;
+		while (ending > name && *ending != '.')
+			ending--;
+		size_t length = end - file;
+		if (ending <= name + 1 || ending + 1 == end || length >= 1024)
+			continue;
+		memcpy(bundle, file, length);
+		bundle[length] = 0;
+		if (end - ending == 4 && memcmp(ending, ".app", 4) == 0)
+			return true;
+		for (unsigned i = 0; i < sizeof(inside) / sizeof(inside[0]); i++)
+		{
+			memcpy(bundle + length, inside[i], strlen(inside[i]) + 1);
+			long look[9] = { (long) bundle, 0 };
+			bool there = as_the_kernel(33 /* access */, look) == 0;
+			bundle[length] = 0;
+			if (there)
+				return true;
+		}
 	}
+	return false;
+}
+
+// The program that starts here is quarantined and nobody has approved it (0x40): macOS asks the person first, and until
+// somebody has answered the process is there and its code hasn't run. Nobody answers here. The flag that counts is the
+// outermost bundle's, however the program was started, and the program's own only outside any (tools/calls/quarantine-bundle.sh).
+static void quarantine_hold(int fd, const char* path)
+{
+	char file[1024], bundle[1048];
+	const char* what = file_path(fd, file) ? file : path;
+	if (outermost_bundle(what, bundle))
+		what = bundle;
+	long flags = quarantine_of(what);
 	if (flags < 0 || (flags & 0x40))
 		return;
 	last_words("process %ld waits and does not run: %s is quarantined (%04lx) and nobody has approved it; a Mac asks the person\n",
@@ -7804,7 +7831,7 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 #endif
 	// (after the server knows the process, as a Mac's is there while the person is asked: `open` returns)
 	signature_check_program(own_file, path);
-	quarantine_hold(path);
+	quarantine_hold(own_file, path);
 	long tid = linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid);
 	struct thread_entry* t = thread_entry(tid, true);
 	t->native_tp = get_tp();

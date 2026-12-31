@@ -1,0 +1,65 @@
+none flagged, by its full path: runs
+none flagged, by a path from beside the app: runs
+none flagged, by ./app inside it: runs
+none flagged, by a link outside the app: runs
+none flagged, through a link to the app: runs
+none flagged, by a second name outside the app: runs
+folder flagged, by its full path: waits
+folder flagged, by a path from beside the app: waits
+folder flagged, by ./app inside it: waits
+folder flagged, by a link outside the app: waits
+folder flagged, through a link to the app: waits
+folder flagged, by a second name outside the app: runs
+program flagged, by its full path: runs
+program flagged, by a path from beside the app: runs
+program flagged, by ./app inside it: runs
+program flagged, by a link outside the app: runs
+program flagged, through a link to the app: runs
+program flagged, by a second name outside the app: waits
+both flagged, by its full path: waits
+both flagged, by a path from beside the app: waits
+both flagged, by ./app inside it: waits
+both flagged, by a link outside the app: waits
+both flagged, through a link to the app: waits
+both flagged, by a second name outside the app: waits
+an app in a flagged app, by its full path: waits
+a tool in a flagged app: waits
+a program in a flagged .bundle: waits
+only the inner app flagged, the inner's program: runs
+only the inner app flagged, the outer's program: runs
+only the inner's program flagged, that: runs
+a program in a flagged plain folder: runs
+a flagged .app without Info.plist: waits
+a flagged program in a .app without Info.plist: runs
+a program right in a flagged .app folder without Contents: waits
+an app whose folder has no ending, flagged: runs
+an app whose folder has no ending, its program flagged: waits
+a flagged .framework: waits
+a flagged .xpc: waits
+a flagged .appex: waits
+a flagged .plugin: waits
+a flagged .kext: waits
+a flagged .txt: waits
+a flagged tool in an app that isn't: runs
+a tool beside Contents in a flagged app: waits
+an approved app, its program flagged: runs
+a flagged app, its program approved: waits
+an app that isn't, its program written by a sandboxed one (0086): refused (126)
+an app written by a sandboxed one (0086 on the folder only): waits
+a program right in a flagged A.txt: runs
+a program right in a flagged A.xyz: runs
+a program right in a flagged A.bundle: runs
+a program right in a flagged A.framework: runs
+a program right in a flagged A.d: runs
+a program right in a flagged A.1: runs
+in Contents/MacOS of a flagged A.xyz, no Info.plist: waits
+in Contents/MacOS of a flagged A, no Info.plist: runs
+in a flagged A.xyz with an Info.plist beside it: waits
+a flagged app in Out.app that isn't: runs
+a flagged app in Out.app/Contents that isn't: runs
+a flagged app in Out.xyz that isn't: waits
+a flagged app in Out.xyz/Contents that isn't: waits
+a flagged app in Out.framework that isn't: waits
+a flagged app in Out/Contents that isn't: waits
+only the app's Contents folder flagged: runs
+a flagged program right in a .app that isn't: runs
