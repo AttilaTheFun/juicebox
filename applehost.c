@@ -3258,7 +3258,7 @@ static void quarantine_hold(const char* path)
 // Who signed is codesign's and Gatekeeper's to say, as on a Mac.
 #include "code-signatures.h"
 
-struct signature { bool mach_o, present, apple; uint32_t flags, team; uint32_t page_size, bad_count; uint64_t* bad; }; // (bad: from the file's start)
+struct signature { bool mach_o, present, apple, tied; uint32_t flags, team; uint32_t page_size, bad_count; uint64_t* bad; }; // (bad: from the file's start)
 
 // The files looked at that are in order, for all processes of this boot, by what Linux says of them (their number, size and times:
 // a file that is written to has another time): two words an entry, of which the second is the first and the key mixed, so
@@ -3345,6 +3345,53 @@ static const struct signature* changed_file_of(const struct file_key* key)
 	return NULL;
 }
 
+// Whether that is a copy of one of the system's programs that a Mac starts from the system volume alone: its own list says so (the one
+// its kernel is given at boot, which LaunchList.swift puts into the root: 24 bytes, of which the last four are the count, then 24 for each
+// program, sorted by the hash of its code directory). Which of the list's kinds of programs are tied was measured on macOS 27.0.1.
+// Without the list nothing is, and that is said once in a boot.
+#define LAUNCH_LIST "/usr/standalone/firmware/system.trustcache"
+static bool is_tied_to_the_system(const struct signed_file* is)
+{
+	int fd = open(LAUNCH_LIST, O_RDONLY | O_CLOEXEC);
+	uint32_t head[6], length = signed_big32(is->directory + 4);
+	long programs = fd >= 0 ? (lseek(fd, 0, SEEK_END) - 24) / 24 : 0;
+	bool tied = false;
+	if (programs <= 0 || pread(fd, head, sizeof(head), 0) != sizeof(head) || head[0] != 2 || head[5] != programs)
+	{
+		long first = linux_syscall(-100, (long) "/dev/shm/applehost-no-launch-list", 02000301 /* write, create, only if new, close on exec */, 0600, 0, 0, 56 /* openat */);
+		if (first >= 0)
+		{
+			linux_syscall(first, 0, 0, 0, 0, 0, 57 /* close */);
+			last_words("no " LAUNCH_LIST " that can be read: copies of the system's own programs start, as they don't on a Mac\n");
+		}
+		if (fd >= 0)
+			close(fd);
+		return false;
+	}
+	uint8_t hash[32], entry[24];
+	signed_hash(is->directory[37], is->directory, length, hash);
+	for (long low = 0, high = programs; low < high; )
+	{
+		long middle = low + (high - low) / 2;
+		if (pread(fd, entry, sizeof(entry), 24 + 24 * middle) != sizeof(entry))
+			break;
+		int order = memcmp(hash, entry, 20);
+		if (order == 0)
+		{
+			// (the kinds that ask for the place)
+			static const uint32_t kinds = 1u << 1 | 1u << 2 | 1u << 3 | 1u << 8 | 1u << 10 | 1u << 11 | 1u << 12 | 1u << 14 | 1u << 15 | 1u << 19 | 1u << 20;
+			tied = entry[22] < 32 && (kinds >> entry[22] & 1);
+			break;
+		}
+		if (order < 0)
+			high = middle;
+		else
+			low = middle + 1;
+	}
+	close(fd);
+	return tied;
+}
+
 // The file's signature, with every page looked at once. False: it can't be read (nothing is said about it).
 static bool signature_of(int fd, struct signature* is)
 {
@@ -3369,6 +3416,7 @@ static bool signature_of(int fd, struct signature* is)
 		is->mach_o = value & 1;
 		is->present = value & 2;
 		is->apple = value & 4;
+		is->tied = value & 0x10;
 		is->team = (uint32_t) (value >> 8) & 0xffffff;
 		is->flags = (uint32_t) (value >> 32);
 		return true;
@@ -3384,6 +3432,7 @@ static bool signature_of(int fd, struct signature* is)
 	is->mach_o = signed_file_read(file, size, true, NULL, 0, &of);
 	is->present = of.present;
 	is->apple = of.present && !(of.team && *of.team) && signed_by_apple(&of);
+	is->tied = of.present && is_tied_to_the_system(&of);
 	is->flags = of.flags;
 	uint64_t team = 0;
 	for (const char* p = of.signature ? of.team : NULL; p && *p; p++)
@@ -3409,7 +3458,7 @@ static bool signature_of(int fd, struct signature* is)
 	struct file_key after;
 	if (table && !of.bad_count && file_key(fd, &after) && after.key == key.key)
 	{
-		uint64_t value = (is->mach_o ? 1 : 0) | (is->present ? 2 : 0) | (is->apple ? 4 : 0) | 8 | (uint64_t) is->team << 8 | (uint64_t) is->flags << 32;
+		uint64_t value = (is->mach_o ? 1 : 0) | (is->present ? 2 : 0) | (is->apple ? 4 : 0) | 8 | (is->tied ? 0x10 : 0) | (uint64_t) is->team << 8 | (uint64_t) is->flags << 32;
 		unsigned i = 0;
 		while (i < 3 && __atomic_load_n(&table[(place + i) % SIGNATURES][0], __ATOMIC_RELAXED))
 			i++;
@@ -3598,6 +3647,8 @@ static void signature_check_program(const char* given)
 	}
 	if (!is.present)
 		signature_kill("%s has no code signature%.*s", path, "", 0);
+	if (is.tied)
+		signature_kill("%s is a copy of one of the system's own programs, which start from the system volume alone%.*s", path, "", 0);
 	uint64_t slice = slice_offset(fd), size = (uint64_t) lseek(fd, 0, SEEK_END) - slice;
 	const uint8_t* file = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, (off_t) slice);
 	struct signed_file of;

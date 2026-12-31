@@ -114,3 +114,28 @@ import CHost
     #expect(list.count == 40)
     #expect(list[0..<20].lexicographicallyPrecedes(list[20..<40]))
 }
+
+@Test func readsTheListOfTheSystemsPrograms() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("lists-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    func der(_ tag: UInt8, _ body: [UInt8]) -> [UInt8] { [tag, 0x82, UInt8(body.count >> 8), UInt8(body.count & 255)] + body }
+    func list(_ kind: String, version: UInt8 = 2, hashes: [UInt8]) -> [UInt8] {
+        let entries = hashes.flatMap { hash -> [UInt8] in [UInt8](repeating: hash, count: 20) + [2, 0, 10, 0] }
+        let head: [UInt8] = [version, 0, 0, 0] + [UInt8](repeating: 7, count: 16) + [UInt8(hashes.count), 0, 0, 0]
+        return der(0x30, der(0x16, Array("IM4P".utf8)) + der(0x16, Array(kind.utf8)) + der(0x16, Array("1".utf8)) + der(0x04, head + entries))
+    }
+    func file(_ name: String, _ bytes: [UInt8]) throws -> String {
+        let url = folder.appendingPathComponent(name)
+        try Data(bytes).write(to: url)
+        return url.path
+    }
+    let root = folder.appendingPathComponent("root").path
+    let another = try file("another.trustcache", list("bstc", hashes: [1])), system = try file("system.trustcache", list("trst", hashes: [1, 2, 3]))
+    #expect(try LaunchList.write(from: [another, system], into: root) == 3)
+    #expect(FileManager.default.contents(atPath: root + LaunchList.path)?.count == 24 + 3 * 24)
+    #expect(throws: (any Error).self) { try LaunchList.write(from: [another], into: root) }
+    #expect(throws: (any Error).self) { try LaunchList.write(from: [file("old", list("trst", version: 1, hashes: [1, 2]))], into: root) }
+    #expect(throws: (any Error).self) { try LaunchList.write(from: [file("mixed", list("trst", hashes: [2, 1]))], into: root) }
+    #expect(throws: (any Error).self) { try LaunchList.write(from: [file("short", Array(list("trst", hashes: [1, 2]).dropLast(9)))], into: root) }
+}

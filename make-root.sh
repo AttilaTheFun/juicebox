@@ -39,6 +39,7 @@ for kind in sys app; do
 	# (apfs-fuse takes no comma in a path, and the directory is named after the device)
 	mv "$(find cx-$kind -name '*.dmg' | head -1)" cx-$kind.dmg
 done
+ipsw extract --pattern 'trustcache$' --flat mac.ipsw -o lists # (the system's list of its programs: LaunchList.swift)
 rm -f mac.ipsw
 mkdir -p mnt && apfs-fuse -o allow_other "$(ls fs/*.dmg | head -1)" mnt
 mkdir -p root && cp -a mnt/root/. root/
@@ -161,5 +162,7 @@ dscbake "$(ls -d cache/*/ | head -1)" root/System/Library/dyld/baked
 cp "$DYLD" root/System/Library/dyld/baked/dyld
 # which programs are the system's own, for what a Mac's kernel has its trust cache (applehost's is_the_systems)
 swift run -q -c release --package-path "$HERE/runtime" applejuice trust-list "$W/root"
+find lists -name '*.trustcache' -exec swift run -q -c release --package-path "$HERE/runtime" applejuice launch-list "$W/root" {} +
+rm -rf lists
 fusermount3 -u mnt 2> /dev/null || umount mnt || true
 echo "$W/root is ready: run-init.sh $W/root <script>"
