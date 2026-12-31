@@ -587,6 +587,9 @@ clean() {
 	rm -rf /root/.ssh /root/.git-credentials /root/.config/gh
 	# (Gradle's daemon registry: check's run of isomer's job tools makes one in /root/.gradle; ci:12 had it)
 	rm -rf /root/.gradle
+	# (what the verify action's tests leave in the checkout and beside it, where they ran on the machine that is saved)
+	git -C /root/juicebox clean -fdxq runtime; rm -rf /root/.swiftpm
+	pkill -x disk-images || true
 	apt-get clean
 	# (macOS is down, so nothing uses them; the folders themselves keep their modes)
 	find /tmp /var/tmp -xdev -mindepth 1 -delete || true

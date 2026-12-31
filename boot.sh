@@ -286,7 +286,12 @@ if [ -z "$METAL_HOST_READY" ] && [ -x "$MTLVK_BIN" ]; then
 	else
 		(setsid "$MTLVK_BIN" "$MTLVK_SOCKET" > /tmp/macos-mtlvk.log 2>&1 < /dev/null & echo $! > /tmp/macos-mtlvk.pid)
 	fi
-	for i in $(seq 1 50); do [ -S "$MTLVK_SOCKET" ] && break; sleep 0.1; done
+	# (until it listens: iokitd asks for it once, and a boot that went on without it drew nothing to its end)
+	for i in $(seq 1 600); do [ -S "$MTLVK_SOCKET" ] || ! kill -0 "$(cat /tmp/macos-mtlvk.pid)" 2>/dev/null || { sleep 0.1; continue; }; break; done
+	if [ ! -S "$MTLVK_SOCKET" ]; then
+		echo "boot.sh: the GPU's host, mtlvk, $(kill "$(cat /tmp/macos-mtlvk.pid)" 2>/dev/null && echo "isn't ready after 60 s" || echo "ended at its start"), and without it nothing is drawn: $(tail -3 /tmp/macos-mtlvk.log)" >&2
+		exit 1
+	fi
 elif [ -z "$METAL_HOST_READY" ]; then
 	echo "boot.sh: no mtlvk at ${MTLVK:-$(dirname "${BASH_SOURCE[0]}")/mtlvk/target/release/mtlvk} (build-darling.sh builds it): nothing that the GPU draws will be there" >&2
 fi
