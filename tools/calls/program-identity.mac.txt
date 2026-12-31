@@ -1,0 +1,225 @@
+one, to know its hash and UUID
+   it says: entitled as one
+two, to know its hash and UUID
+   it says: entitled as two
+the two are told apart: hash yes, UUID yes
+one
+   it says: entitled as one
+   its path …/one
+   signed as dev.juicebox.one, entitled as one, ps' name one
+   its hash one's, its UUID one's
+   its arguments: of …/one, first "…/one"
+   Security: valid 0, as one 0, as two -67050, its file …/one, its name dev.juicebox.one
+-- by posix_spawn
+one, called two (its whole path)
+   it says: entitled as one
+   its path …/one
+   signed as dev.juicebox.one, entitled as one, ps' name one
+   its hash one's, its UUID one's
+   its arguments: of …/one, first "…/two"
+   Security: valid 0, as one 0, as two -67050, its file …/one, its name dev.juicebox.one
+one, called /bin/ls
+   it says: entitled as one
+   its path …/one
+   signed as dev.juicebox.one, entitled as one, ps' name one
+   its hash one's, its UUID one's
+   its arguments: of …/one, first "/bin/ls"
+   Security: valid 0, as one 0, as two -67050, its file …/one, its name dev.juicebox.one
+one, called by a word
+   it says: entitled as one
+   its path …/one
+   signed as dev.juicebox.one, entitled as one, ps' name one
+   its hash one's, its UUID one's
+   its arguments: of …/one, first "word"
+   Security: valid 0, as one 0, as two -67050, its file …/one, its name dev.juicebox.one
+one, called nothing
+   it says: entitled as one
+   its path …/one
+   signed as dev.juicebox.one, entitled as one, ps' name one
+   its hash one's, its UUID one's
+   its arguments: of …/one, first "an argument"
+   Security: valid 0, as one 0, as two -67050, its file …/one, its name dev.juicebox.one
+one, by a short path
+   it says: entitled as one
+   its path …/one
+   signed as dev.juicebox.one, entitled as one, ps' name one
+   its hash one's, its UUID one's
+   its arguments: of one, first "…/two"
+   Security: valid 0, as one 0, as two -67050, its file …/one, its name dev.juicebox.one
+one, by a path with ..
+   it says: entitled as one
+   its path …/one
+   signed as dev.juicebox.one, entitled as one, ps' name one
+   its hash one's, its UUID one's
+   its arguments: of deep/../one, first "…/two"
+   Security: valid 0, as one 0, as two -67050, its file …/one, its name dev.juicebox.one
+-- by execv
+one, called two (its whole path)
+   it says: entitled as one
+   its path …/one
+   signed as dev.juicebox.one, entitled as one, ps' name one
+   its hash one's, its UUID one's
+   its arguments: of …/one, first "…/two"
+   Security: valid 0, as one 0, as two -67050, its file …/one, its name dev.juicebox.one
+one, called /bin/ls
+   it says: entitled as one
+   its path …/one
+   signed as dev.juicebox.one, entitled as one, ps' name one
+   its hash one's, its UUID one's
+   its arguments: of …/one, first "/bin/ls"
+   Security: valid 0, as one 0, as two -67050, its file …/one, its name dev.juicebox.one
+one, called by a word
+   it says: entitled as one
+   its path …/one
+   signed as dev.juicebox.one, entitled as one, ps' name one
+   its hash one's, its UUID one's
+   its arguments: of …/one, first "word"
+   Security: valid 0, as one 0, as two -67050, its file …/one, its name dev.juicebox.one
+one, called nothing
+   it says: entitled as one
+   its path …/one
+   signed as dev.juicebox.one, entitled as one, ps' name one
+   its hash one's, its UUID one's
+   its arguments: of …/one, first "an argument"
+   Security: valid 0, as one 0, as two -67050, its file …/one, its name dev.juicebox.one
+one, by a short path
+   it says: entitled as one
+   its path …/one
+   signed as dev.juicebox.one, entitled as one, ps' name one
+   its hash one's, its UUID one's
+   its arguments: of one, first "…/two"
+   Security: valid 0, as one 0, as two -67050, its file …/one, its name dev.juicebox.one
+one, by a path with ..
+   it says: entitled as one
+   its path …/one
+   signed as dev.juicebox.one, entitled as one, ps' name one
+   its hash one's, its UUID one's
+   its arguments: of deep/../one, first "…/two"
+   Security: valid 0, as one 0, as two -67050, its file …/one, its name dev.juicebox.one
+-- links
+a link to one, called two
+   it says: entitled as one
+   its path …/one
+   signed as dev.juicebox.one, entitled as one, ps' name one
+   its hash one's, its UUID one's
+   its arguments: of link, first "…/two"
+   Security: valid 0, as one 0, as two -67050, its file …/one, its name dev.juicebox.one
+a link to one, by its whole path
+   it says: entitled as one
+   its path …/one
+   signed as dev.juicebox.one, entitled as one, ps' name one
+   its hash one's, its UUID one's
+   its arguments: of …/link, first "…/link"
+   Security: valid 0, as one 0, as two -67050, its file …/one, its name dev.juicebox.one
+another name of one's file
+   it says: entitled as one
+   its path …/hard
+   signed as dev.juicebox.one, entitled as one, ps' name hard
+   its hash one's, its UUID one's
+   its arguments: of hard, first "…/two"
+   Security: valid 0, as one 0, as two -67050, its file …/hard, its name dev.juicebox.one
+one in a folder that a link leads to
+   it says: entitled as one
+   its path …/deep/one
+   signed as dev.juicebox.one, entitled as one, ps' name one
+   its hash one's, its UUID one's
+   its arguments: of folder/one, first "folder/one"
+   Security: valid 0, as one 0, as two -67050, its file …/deep/one, its name dev.juicebox.one
+-- scripts
+a script whose interpreter is one, called two
+   it says: entitled as one
+   its path …/one
+   signed as dev.juicebox.one, entitled as one, ps' name one
+   its hash one's, its UUID one's
+   its arguments: of …/one, first "…/one"
+   Security: valid 0, as one 0, as two -67050, its file …/one, its name dev.juicebox.one
+... by execv
+   it says: entitled as one
+   its path …/one
+   signed as dev.juicebox.one, entitled as one, ps' name one
+   its hash one's, its UUID one's
+   its arguments: of …/one, first "…/one"
+   Security: valid 0, as one 0, as two -67050, its file …/one, its name dev.juicebox.one
+a script whose interpreter is a link to one
+   it says: entitled as one
+   its path …/one
+   signed as dev.juicebox.one, entitled as one, ps' name one
+   its hash one's, its UUID one's
+   its arguments: of link, first "link"
+   Security: valid 0, as one 0, as two -67050, its file …/one, its name dev.juicebox.one
+-- becoming another
+one that becomes two, called /bin/ls
+   it says: entitled as two
+   its path …/two
+   signed as dev.juicebox.two, entitled as two, ps' name two
+   its hash two's, its UUID two's
+   its arguments: of …/two, first "/bin/ls"
+   Security: valid 0, as one -67050, as two 0, its file …/two, its name dev.juicebox.two
+one's copy (fork)
+   it says: entitled as one
+   its path …/one
+   signed as dev.juicebox.one, entitled as one, ps' name one
+   its hash one's, its UUID one's
+   its arguments: of …/one, first "…/two"
+   Security: valid 0, as one 0, as two -67050, its file …/one, its name dev.juicebox.one
+-- while it runs
+its file is renamed
+   it says: entitled as one
+   its path …/moved
+   signed as dev.juicebox.one, entitled as one, ps' name moving
+   its hash one's, its UUID one's
+   its arguments: of …/moving, first "…/two"
+   Security: valid 0, as one 0, as two -67050, its file …/moved, its name dev.juicebox.one
+its file is replaced by two's (rename)
+   it says: entitled as one
+   its path …/moving
+   signed as dev.juicebox.one, entitled as one, ps' name moving
+   its hash one's, its UUID one's
+   its arguments: of …/moving, first "…/two"
+   Security: valid -67034, as one -67034, as two -67034, its file …/moving, its name dev.juicebox.two
+its file is removed
+   it says: entitled as one
+   its path none, errno 2
+   signed as dev.juicebox.one, entitled as one, ps' name moving
+   its hash one's, its UUID one's
+   its arguments: of …/moving, first "…/two"
+   Security: finds no such code, 100002
+its file is removed, and two's is put there
+   it says: entitled as one
+   its path …/moving
+   signed as dev.juicebox.one, entitled as one, ps' name moving
+   its hash one's, its UUID one's
+   its arguments: of …/moving, first "…/two"
+   Security: valid -67034, as one -67034, as two -67034, its file …/moving, its name dev.juicebox.two
+its file is renamed, and two's is put there
+   it says: entitled as one
+   its path …/moved
+   signed as dev.juicebox.one, entitled as one, ps' name moving
+   its hash one's, its UUID one's
+   its arguments: of …/moving, first "…/two"
+   Security: valid 0, as one 0, as two -67050, its file …/moved, its name dev.juicebox.one
+its folder is renamed
+   it says: entitled as one
+   its path …/elsewhere/one
+   signed as dev.juicebox.one, entitled as one, ps' name one
+   its hash one's, its UUID one's
+   its arguments: of place/one, first "…/two"
+   Security: valid 0, as one 0, as two -67050, its file …/elsewhere/one, its name dev.juicebox.one
+its folder is renamed, and another with two under that name is put there
+   it says: entitled as one
+   its path …/elsewhere/one
+   signed as dev.juicebox.one, entitled as one, ps' name one
+   its hash one's, its UUID one's
+   its arguments: of place/one, first "…/two"
+   Security: valid 0, as one 0, as two -67050, its file …/elsewhere/one, its name dev.juicebox.one
+a link to it leads to two now
+   it says: entitled as one
+   its path …/one
+   signed as dev.juicebox.one, entitled as one, ps' name one
+   its hash one's, its UUID one's
+   its arguments: of link, first "link"
+   Security: valid 0, as one 0, as two -67050, its file …/one, its name dev.juicebox.one
+-- a file without a name
+an open file that was removed
+   not started: errno 13
+status 0

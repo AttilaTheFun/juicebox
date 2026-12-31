@@ -26,3 +26,43 @@ com.apple.security.get-task-allow: 0x22000205 valid get-task-allow kill platform
 /usr/bin/tail: valid platform signed
 /usr/bin/perl: valid platform signed
 /usr/bin/caffeinate: valid platform signed
+== after something became of its file
+one is signed with '-o runtime', two with ''
+nothing: another: 0x22011311 valid forced-lv hard kill enforcement runtime platform-dyld signed
+nothing: itself: 0x22011311 valid forced-lv hard kill enforcement runtime platform-dyld signed
+renamed: another: 0x22011311 valid forced-lv hard kill enforcement runtime platform-dyld signed
+renamed: itself: 0x22011311 valid forced-lv hard kill enforcement runtime platform-dyld signed
+replaced by two: another: 0x22011311 valid forced-lv hard kill enforcement runtime platform-dyld signed
+replaced by two: itself: 0x22011311 valid forced-lv hard kill enforcement runtime platform-dyld signed
+removed: another: 0x22011311 valid forced-lv hard kill enforcement runtime platform-dyld signed
+removed: itself: 0x22011311 valid forced-lv hard kill enforcement runtime platform-dyld signed
+renamed, and two put there: another: 0x22011311 valid forced-lv hard kill enforcement runtime platform-dyld signed
+renamed, and two put there: itself: 0x22011311 valid forced-lv hard kill enforcement runtime platform-dyld signed
+its folder renamed: another: 0x22011311 valid forced-lv hard kill enforcement runtime platform-dyld signed
+its folder renamed: itself: 0x22011311 valid forced-lv hard kill enforcement runtime platform-dyld signed
+one is signed with 'com.apple.security.get-task-allow', two with ''
+nothing: another: 0x22000205 valid get-task-allow kill platform-dyld signed
+nothing: itself: 0x22000205 valid get-task-allow kill platform-dyld signed
+renamed: another: 0x22000205 valid get-task-allow kill platform-dyld signed
+renamed: itself: 0x22000205 valid get-task-allow kill platform-dyld signed
+replaced by two: another: 0x22000205 valid get-task-allow kill platform-dyld signed
+replaced by two: itself: 0x22000205 valid get-task-allow kill platform-dyld signed
+removed: another: 0x22000205 valid get-task-allow kill platform-dyld signed
+removed: itself: 0x22000205 valid get-task-allow kill platform-dyld signed
+renamed, and two put there: another: 0x22000205 valid get-task-allow kill platform-dyld signed
+renamed, and two put there: itself: 0x22000205 valid get-task-allow kill platform-dyld signed
+its folder renamed: another: 0x22000205 valid get-task-allow kill platform-dyld signed
+its folder renamed: itself: 0x22000205 valid get-task-allow kill platform-dyld signed
+one is signed with '', two with '-o runtime'
+nothing: another: 0x22000201 valid kill platform-dyld signed
+nothing: itself: 0x22000201 valid kill platform-dyld signed
+renamed: another: 0x22000201 valid kill platform-dyld signed
+renamed: itself: 0x22000201 valid kill platform-dyld signed
+replaced by two: another: 0x22000201 valid kill platform-dyld signed
+replaced by two: itself: 0x22000201 valid kill platform-dyld signed
+removed: another: 0x22000201 valid kill platform-dyld signed
+removed: itself: 0x22000201 valid kill platform-dyld signed
+renamed, and two put there: another: 0x22000201 valid kill platform-dyld signed
+renamed, and two put there: itself: 0x22000201 valid kill platform-dyld signed
+its folder renamed: another: 0x22000201 valid kill platform-dyld signed
+its folder renamed: itself: 0x22000201 valid kill platform-dyld signed

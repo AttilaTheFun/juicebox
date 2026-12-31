@@ -68,6 +68,8 @@ struct darling_applehost_interface
 	int (*get_tracer)(int* tracer);            // the process that traces this one, or 0
 	void (**thread_ports)(int port);           // bsdthread_terminate's: the ending thread's port name given back
 	void* (**user_state)(void* uc, void** call_uc); // a stopped thread's registers as a debugger sees them (user_state_hook)
+	int (*set_program_file)(int fd);           // the file this process runs, said once before it does: the server holds it
+	int (*program_file)(int pid, int* fd);     // ... and a process's, open for reading (not 0: none was said)
 };
 extern const struct darling_applehost_interface* __darling_applehost_interface(void);
 static const struct darling_applehost_interface* kernel;
@@ -161,8 +163,10 @@ struct thread_entry
 
 static void patch_image_text(const struct mach_header_64* mh, uint64_t slide);
 static bool program_of(int pid, char* path, size_t room);
+static int program_open(int pid);
+static int own_file = -1; // the program's, while it is made ready to start
 static bool entitled(const char* name);
-static uint32_t code_status(const char* path, uint32_t before);
+static uint32_t code_status(int pid, uint32_t before);
 
 // Memory for one call. (Not a buffer of the program's under a lock: the child of a fork, or a signal's handler, would wait for ever for a
 // thread that has it.)
@@ -197,11 +201,11 @@ static bool on_system_volume(const char* path);
 static long named_descriptor(const char* path);
 static bool descriptor_on_system_volume(long fd);
 static bool audit_read(const char* name, uint8_t* info);
-static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_t room);
+static long signature_blob(int fd, uint32_t magic, uint8_t* out, size_t room);
 static bool switch_file(const char* name);
 static uint64_t slice_offset(int fd);
 static bool writable(uint64_t address, uint64_t length);
-static bool code_directory_hash(const char* path, uint8_t hash[32]);
+static bool code_directory_hash(int fd, uint8_t hash[32]);
 static bool is_the_systems(const uint8_t* hash, uint64_t length);
 static uint32_t big32(const uint8_t* p);
 static void program_uuid(int pid, uint8_t* uuid);
@@ -3634,20 +3638,14 @@ static void changed_program_close(const struct mach_header_64* program)
 static struct signature program_signature;
 
 // The program that starts here: its signature, and what it asks for. Said and ended here if a Mac wouldn't run it.
-static void signature_check_program(const char* given)
+static void signature_check_program(int fd, const char* given)
 {
 	char path[1024];
-	int fd = open(given, O_RDONLY | O_CLOEXEC);
-	if (fd < 0)
-		return;
 	if (!file_path(fd, path))
 		snprintf(path, sizeof(path), "%s", given);
 	struct signature is;
 	if (is_system_file(path) || !signature_of(fd, &is) || !is.mach_o)
-	{
-		close(fd);
 		return;
-	}
 	if (!is.present)
 		signature_kill("%s has no code signature%.*s", path, "", 0);
 	if (is.tied)
@@ -3694,7 +3692,6 @@ static void signature_check_program(const char* given)
 		munmap((void*) file, size);
 	if (is.bad_count)
 		changed_file_keep(fd, &is);
-	close(fd);
 }
 
 // Does this program take only libraries of the system's and its own team's? (one with the hardened runtime, unless it is
@@ -3704,8 +3701,7 @@ static bool program_is_hardened(void)
 	static int answer;
 	if (!answer)
 	{
-		char path[1024];
-		int fd = program_of(getpid(), path, sizeof(path)) ? open(path, O_RDONLY | O_CLOEXEC) : -1;
+		int fd = program_open(getpid());
 		struct signature is = { 0 };
 		if (fd >= 0)
 		{
@@ -4442,10 +4438,14 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			const long room = 0x400000;
 			uint8_t* blob = scratch(room);
 			char path[1024] = "";
-			long length = 0;
 			const uint32_t* token = nr == 170 ? (const uint32_t*) args[4] : NULL;
-			if (blob && program_of(args[0] ? (int) args[0] : token && token[5] ? (int) token[5] : (int) getpid(), path, sizeof(path)))
-				length = signature_blob(path, args[1] == 7 ? 0xfade7171u : args[1] == 16 ? 0xfade7172u : 0xfade0cc0u, blob, room);
+			int pid = args[0] ? (int) args[0] : token && token[5] ? (int) token[5] : (int) getpid();
+			int fd = blob ? program_open(pid) : -1;
+			long length = signature_blob(fd, args[1] == 7 ? 0xfade7171u : args[1] == 16 ? 0xfade7172u : 0xfade0cc0u, blob, room);
+			if (fd >= 0)
+				close(fd);
+			if (verbose)
+				program_of(pid, path, sizeof(path));
 			if (length > room)
 				length = 0;
 			if (verbose)
@@ -4487,31 +4487,28 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			ret = bsd(nr, args);
 			if (ret == 0)
 			{
-				char path[1024];
 				const uint32_t* token = nr == 170 ? (const uint32_t*) args[4] : NULL;
 				uint32_t* status = (uint32_t*) args[2];
-				if (program_of(args[0] ? (int) args[0] : token && token[5] ? (int) token[5] : (int) getpid(), path, sizeof(path)))
-					*status = code_status(path, *status);
-				else
-					*status |= 0x24000001u; // (a program of the kernel's, or one that has just ended)
+				*status = code_status(args[0] ? (int) args[0] : token && token[5] ? (int) token[5] : (int) getpid(), *status);
 			}
 			break;
 		}
 		if (args[1] == 5 && args[2] && (uint64_t) args[3] >= 20)
 		{
 			// (operation 5, the code directory's hash: 20 bytes of its SHA-256, or its SHA-1 for an old one)
-			char path[1024] = "";
 			const uint32_t* token = nr == 170 ? (const uint32_t*) args[4] : NULL;
-			int pid = args[0] ? (int) args[0] : token && token[5] ? (int) token[5] : (int) getpid();
+			int fd = program_open(args[0] ? (int) args[0] : token && token[5] ? (int) token[5] : (int) getpid());
 			uint8_t hash[32];
-			bool hashed = program_of(pid, path, sizeof(path)) && code_directory_hash(path, hash);
+			bool hashed = code_directory_hash(fd, hash);
 			if (hashed)
 			{
 				memcpy((void*) args[2], hash, 20);
 				ret = 0;
 			}
 			else
-				ret = path[0] ? -2 : bsd(nr, args);
+				ret = fd >= 0 ? -2 : bsd(nr, args);
+			if (fd >= 0)
+				close(fd);
 			break;
 		}
 		if (args[1] == 11 || args[1] == 14)
@@ -4526,8 +4523,13 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			int pid = args[0] ? (int) args[0] : token && token[5] ? (int) token[5] : (int) getpid();
 			long length = 0;
 			const char* string = NULL;
-			if (directory && program_of(pid, path, sizeof(path)))
-				length = signature_blob(path, 0xfade0c02u, directory, room);
+			int fd = directory ? program_open(pid) : -1;
+			bool there = fd >= 0;
+			length = signature_blob(fd, 0xfade0c02u, directory, room);
+			if (fd >= 0)
+				close(fd);
+			if (verbose)
+				program_of(pid, path, sizeof(path));
 			// (its strings are at its start, before the hashes of the program's pages: a large program's directory,
 			// Nimbus' 440 KB, is longer than this. Taken for "no such string" before, and secinitd then stopped the
 			// app in libsecinit, before its main.)
@@ -4564,7 +4566,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				break;
 			}
 			scratch_done(directory, room);
-			if (path[0] && !string)
+			if (there && !string)
 			{
 				ret = -2; // ENOENT: no such string in its signature (or no signature)
 				break;
@@ -4931,9 +4933,12 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			uint8_t* directory = scratch(room);
 			const char* identifier = "";
 			path[0] = 0;
-			if (directory && program_of(pid, path, sizeof(path)))
+			program_of(pid, path, sizeof(path));
+			int fd = directory ? program_open(pid) : -1;
+			if (fd >= 0)
 			{
-				long length = signature_blob(path, 0xfade0c02u, directory, room);
+				long length = signature_blob(fd, 0xfade0c02u, directory, room);
+				close(fd);
 				if (length > room)
 					length = room; // (its strings are at its start)
 				if (length >= 52)
@@ -4970,7 +4975,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			if (asked[0x98 / 8])
 				*(uint64_t*) asked[0x98 / 8] = (uint64_t) pid;
 			if (asked[0xa0 / 8])
-				*(uint32_t*) asked[0xa0 / 8] = path[0] ? code_status(path, 0x24000001) : 0x24000001; // (as csops says)
+				*(uint32_t*) asked[0xa0 / 8] = code_status(pid, 0); // (as csops says)
 			if (asked[0xa8 / 8])
 				*(uint64_t*) asked[0xa8 / 8] = program_offset(pid);
 			if (asked[0xb0 / 8])
@@ -6633,34 +6638,28 @@ static void audit_start(void)
 // ---------------------------------------------------------------------------------------------------------------------
 // Code signatures: what a program is entitled to
 
-// the path of a process's program (the first string of its arguments, as ps reads it)
+// The file that a process runs, open for reading: the one it was started from, which the server holds from then on. What a
+// program is (its signature, its entitlements, its UUID) is read from that, as a Mac's kernel has it from the program's start.
+static int program_open(int pid)
+{
+	int fd = -1;
+	if (kernel->program_file(pid, &fd) == 0 && fd >= 0)
+		return fd;
+	// (one of Darling's own, which says none)
+	char path[1024];
+	return program_of(pid, path, sizeof(path)) ? open(path, O_RDONLY | O_CLOEXEC) : -1;
+}
+
+// Where that file is, as proc_pidpath says it: false when it is nowhere any more
 static bool program_of(int pid, char* path, size_t room)
 {
-	char arguments[2048];
-	int name[3] = { 1 /* CTL_KERN */, 49 /* KERN_PROCARGS2 */, pid };
-	size_t length = sizeof(arguments);
-	long a[9] = { (long) name, 3, (long) arguments, (long) &length, 0, 0 };
-	if (bsd(202 /* sysctl */, a) != 0 || length < 6)
+	char whole[1024] = "";
+	long a[9] = { 2 /* PROC_INFO_CALL_PIDINFO */, pid, 11 /* PROC_PIDPATHINFO */, 0, (long) whole, sizeof(whole) };
+	if (bsd(336 /* proc_info */, a) < 0) // (0 when it is found)
 		return false;
-	arguments[sizeof(arguments) - 1] = 0;
-	strncpy(path, arguments + 4, room - 1);
+	whole[sizeof(whole) - 1] = 0;
+	strncpy(path, whole, room - 1);
 	path[room - 1] = 0;
-	if (path[0] != '/')
-	{
-		// The emulation's "executable path" there is what the program was started as, and launchd starts its
-		// xpcproxy as "xpcproxy": no file to read a signature from, so xpcproxy had no entitlements, and
-		// xpcroleaccountd turned it away ("refusing incoming connection - process doesn't have xpcproxy
-		// entitlements"): no XPC service with a _RoleAccount started (Xcode's dtarbiter, which its DTServiceHub
-		// needs before a UI test's runner is set going). The process's path, as proc_pidpath gives it.
-		char whole[1024] = "";
-		long b[9] = { 2 /* PROC_INFO_CALL_PIDINFO */, pid, 11 /* PROC_PIDPATHINFO */, 0, (long) whole, sizeof(whole) };
-		if (bsd(336 /* proc_info */, b) >= 0 && whole[0] == '/') // (0 when it is found)
-		{
-			whole[sizeof(whole) - 1] = 0;
-			strncpy(path, whole, room - 1);
-			path[room - 1] = 0;
-		}
-	}
 	return path[0] == '/';
 }
 
@@ -6672,30 +6671,13 @@ static uint32_t big32(const uint8_t* p)
 // One blob of the code signature of a program's file (of its arm64e part), by its magic number: its length, with
 // the blob in `out`, or as much of its start as fits; 0 when there is none.
 #define COMMANDS_ROOM 0x8000
-static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_t room)
+static long signature_blob(int fd, uint32_t magic, uint8_t* out, size_t room)
 {
-	uint8_t* commands = scratch(COMMANDS_ROOM);
-	int fd = open(path, O_RDONLY);
-	if (fd < 0 || !commands)
-	{
-		if (fd >= 0)
-			close(fd);
-		scratch_done(commands, COMMANDS_ROOM);
+	uint8_t* commands = fd >= 0 ? scratch(COMMANDS_ROOM) : NULL;
+	if (!commands)
 		return 0;
-	}
 	long found = 0;
-	uint64_t base = 0;
-	uint8_t head[1024];
-	if (pread(fd, head, sizeof(head), 0) >= 32 && big32(head) == 0xcafebabe)
-	{
-		uint32_t count = big32(head + 4);
-		for (uint32_t i = 0; i < count && 8 + 20 * (i + 1) <= sizeof(head); i++)
-		{
-			const uint8_t* arch = head + 8 + 20 * i;
-			if (big32(arch) == 0x0100000c && (base == 0 || (big32(arch + 4) & 0xffffff) == 2))
-				base = big32(arch + 8);
-		}
-	}
+	uint64_t base = slice_offset(fd); // (the part that runs)
 	struct mach_header_64 mh;
 	if (pread(fd, &mh, sizeof(mh), base) == sizeof(mh) && mh.magic == MH_MAGIC_64 && mh.sizeofcmds <= COMMANDS_ROOM
 		&& pread(fd, commands, mh.sizeofcmds, base + sizeof(mh)) == (ssize_t) mh.sizeofcmds)
@@ -6735,19 +6717,18 @@ static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_
 			break;
 		}
 	}
-	close(fd);
 	scratch_done(commands, COMMANDS_ROOM);
 	return found;
 }
 
-// Whether a program's signature grants it an entitlement (a property list: the key, and <true/> after it).
-static bool program_entitled(const char* path, const char* name)
+// Whether the signature of a program's file grants it an entitlement (a property list: the key, and <true/> after it).
+static bool program_entitled(int fd, const char* name)
 {
 	const long room = 0x10000;
 	char* list = scratch(room);
 	char key[256];
 	bool found = false;
-	long length = list ? signature_blob(path, 0xfade7171u, (uint8_t*) list, room - 1) : 0;
+	long length = list ? signature_blob(fd, 0xfade7171u, (uint8_t*) list, room - 1) : 0;
 	if (length > 8 && length < room)
 	{
 		list[length] = 0;
@@ -6768,39 +6749,48 @@ static bool program_entitled(const char* path, const char* name)
 // Whether this program's does.
 static bool entitled(const char* name)
 {
-	char path[1024];
-	return program_of(getpid(), path, sizeof(path)) && program_entitled(path, name);
+	int fd = program_open(getpid());
+	bool found = program_entitled(fd, name);
+	if (fd >= 0)
+		close(fd);
+	return found;
 }
 
-// A running program's status (csops, operation 0): what its signature says, as on macOS 27.0.1 (tools/calls/code-status.mac.txt).
-// before: the emulation's answer, which stands for the system's programs and the simulator's.
-static uint32_t code_status(const char* path, uint32_t before)
+// A running program's status (csops, operation 0): what the signature of the file it was started from says, as on macOS 27.0.1
+// (tools/calls/code-status.mac.txt). before: the emulation's answer, which stands for the system's programs and the simulator's.
+static uint32_t code_status(int pid, uint32_t before)
 {
 	enum { VALID = 1, GET_TASK_ALLOW = 4, FORCED_LV = 0x10, HARD = 0x100, KILL = 0x200, ENFORCEMENT = 0x1000, REQUIRE_LV = 0x2000, ENTITLEMENTS = 0x4000,
 		RUNTIME = 0x10000, PLATFORM_DYLD = 0x2000000, PLATFORM = 0x4000000, SIGNED = 0x20000000 };
-	if (is_system_file(path) || strstr(path, "/RuntimeRoot/"))
+	char path[1024];
+	int fd = program_open(pid);
+	if (fd < 0) // (a program of the kernel's, or one that has just ended)
 		return before | VALID | PLATFORM | SIGNED;
-	int fd = open(path, O_RDONLY | O_CLOEXEC);
-	struct signature is = { 0 };
-	if (fd >= 0)
+	if (program_of(pid, path, sizeof(path)) && (is_system_file(path) || strstr(path, "/RuntimeRoot/")))
 	{
-		signature_of(fd, &is);
 		close(fd);
+		return before | VALID | PLATFORM | SIGNED;
 	}
+	struct signature is = { 0 };
+	signature_of(fd, &is);
 	// (the signature's own flags that a running program keeps: hard, restrict, enforcement, library validation, the hardened runtime, the linker's)
 	uint32_t status = VALID | KILL | PLATFORM_DYLD | SIGNED | (is.flags & 0x33900);
 	if (is.apples_tool)
+	{
+		close(fd);
 		return status | PLATFORM | ENTITLEMENTS;
+	}
 	if (is.flags & RUNTIME)
 	{
-		bool writes_code = program_entitled(path, "com.apple.security.cs.allow-unsigned-executable-memory");
-		bool unprotected = program_entitled(path, "com.apple.security.cs.disable-executable-page-protection");
+		bool writes_code = program_entitled(fd, "com.apple.security.cs.allow-unsigned-executable-memory");
+		bool unprotected = program_entitled(fd, "com.apple.security.cs.disable-executable-page-protection");
 		status |= (unprotected ? 0 : HARD) | (unprotected || writes_code ? 0 : ENFORCEMENT);
-		if (!(is.flags & REQUIRE_LV) && !program_entitled(path, "com.apple.security.cs.disable-library-validation"))
+		if (!(is.flags & REQUIRE_LV) && !program_entitled(fd, "com.apple.security.cs.disable-library-validation"))
 			status |= FORCED_LV;
 	}
-	if (program_entitled(path, "com.apple.security.get-task-allow") || program_entitled(path, "get-task-allow"))
+	if (program_entitled(fd, "com.apple.security.get-task-allow") || program_entitled(fd, "get-task-allow"))
 		status |= GET_TASK_ALLOW;
+	close(fd);
 	return status;
 }
 
@@ -6912,11 +6902,11 @@ static bool is_the_systems(const uint8_t* hash, uint64_t length)
 
 // The hash of a program's code directory, which names the program to the system (its first 20 bytes: of its SHA-256,
 // or its SHA-1 for an old one). False for a program with no signature.
-static bool code_directory_hash(const char* path, uint8_t hash[32])
+static bool code_directory_hash(int fd, uint8_t hash[32])
 {
 	const long room = 0x1000000; // (32 bytes for each 4 KB of the program: enough for one of 2 GB)
 	uint8_t* directory = scratch(room);
-	long length = directory ? signature_blob(path, 0xfade0c02u, directory, room) : 0;
+	long length = directory ? signature_blob(fd, 0xfade0c02u, directory, room) : 0;
 	bool hashed = length >= 44 && length <= room;
 	if (hashed && directory[37] == 1)
 		CC_SHA1(directory, (uint32_t) length, hash);
@@ -6933,29 +6923,26 @@ static bool code_directory_hash(const char* path, uint8_t hash[32])
 // Where the slice that runs here (arm64e) starts in a program's file: 0 in a file of one
 static uint64_t slice_offset(int fd)
 {
+	uint8_t head[8], arch[20];
 	uint64_t base = 0;
-	uint8_t head[1024];
-	if (pread(fd, head, sizeof(head), 0) >= 32 && big32(head) == 0xcafebabe)
+	if (pread(fd, head, sizeof(head), 0) != sizeof(head) || big32(head) != 0xcafebabe)
+		return 0;
+	uint32_t count = big32(head + 4);
+	for (uint32_t i = 0; i < count && i < 204 /* (as many as fit in a page, as on XNU) */ && pread(fd, arch, sizeof(arch), 8 + 20 * (off_t) i) == sizeof(arch); i++)
 	{
-		uint32_t count = big32(head + 4);
-		for (uint32_t i = 0; i < count && 8 + 20 * (i + 1) <= sizeof(head); i++)
-		{
-			const uint8_t* arch = head + 8 + 20 * i;
-			if (big32(arch) == 0x0100000c && ((big32(arch + 4) & 0xffffff) == 2 || base == 0))
-				base = big32(arch + 8); // (the arm64e slice, or the first arm64 one of a file without)
-			if (big32(arch) == 0x0100000c && (big32(arch + 4) & 0xffffff) == 2)
-				break;
-		}
+		bool arm64e = (big32(arch + 4) & 0xffffff) == 2;
+		if (big32(arch) != 0x0100000c || (!arm64e && base))
+			continue;
+		base = big32(arch + 8);
+		if (arm64e)
+			break;
 	}
 	return base;
 }
 
 static uint64_t program_offset(int pid)
 {
-	char path[1024];
-	if (!program_of(pid, path, sizeof(path)))
-		return 0;
-	int fd = open(path, O_RDONLY);
+	int fd = program_open(pid);
 	if (fd < 0)
 		return 0;
 	uint64_t base = slice_offset(fd);
@@ -6965,10 +6952,7 @@ static uint64_t program_offset(int pid)
 
 static void program_uuid(int pid, uint8_t* uuid)
 {
-	char path[1024];
-	if (!program_of(pid ? pid : (int) getpid(), path, sizeof(path)))
-		return;
-	int fd = open(path, O_RDONLY);
+	int fd = program_open(pid ? pid : (int) getpid());
 	if (fd < 0)
 		return;
 	uint64_t base = slice_offset(fd);
@@ -6995,11 +6979,8 @@ static void program_uuid(int pid, uint8_t* uuid)
 // that says nothing.
 static uint32_t program_platform(int pid)
 {
-	char path[1024];
 	uint32_t platform = 1;
-	if (!program_of(pid ? pid : (int) getpid(), path, sizeof(path)))
-		return platform;
-	int fd = open(path, O_RDONLY);
+	int fd = program_open(pid ? pid : (int) getpid());
 	if (fd < 0)
 		return platform;
 	uint64_t base = slice_offset(fd);
@@ -7174,37 +7155,12 @@ static bool map_cache(void)
 // Maps the arm64e slice of a Mach-O file as XNU does at exec: a program (MH_EXECUTE) at the addresses it was linked for,
 // a dyld (MH_DYLINKER) at `base`. Answers where its header is and, for a dyld, its entry point; false if the file is
 // not such a file.
-static bool map_image(const char* path, uint32_t filetype, uint64_t base, uint64_t* header, uint64_t* entry)
+// (the file is the caller's to close)
+static bool map_image(int fd, uint32_t filetype, uint64_t base, uint64_t* header, uint64_t* entry)
 {
-	int fd = open(path, O_RDONLY);
 	if (fd < 0)
 		return false;
-	uint64_t slice = 0;
-	struct fat_header fat;
-	if (pread(fd, &fat, sizeof(fat), 0) != sizeof(fat))
-		goto fail;
-	if (fat.magic == OSSwapInt32(FAT_MAGIC))
-	{
-		// (the arm64e slice; of a program that has none, its plain arm64 one: other people's programs are arm64,
-		// and a Mac runs them on the same cache with the same dyld)
-		bool found = false, arm64e = false;
-		for (uint32_t i = 0; i < OSSwapInt32(fat.nfat_arch) && !arm64e; i++)
-		{
-			struct fat_arch arch;
-			if (pread(fd, &arch, sizeof(arch), sizeof(fat) + i * sizeof(arch)) != sizeof(arch))
-				goto fail;
-			if (OSSwapInt32(arch.cputype) != CPU_TYPE_ARM64)
-				continue;
-			arm64e = (OSSwapInt32(arch.cpusubtype) & 0xffffff) == CPU_SUBTYPE_ARM64E;
-			if (arm64e || (!found && filetype == MH_EXECUTE))
-			{
-				slice = OSSwapInt32(arch.offset);
-				found = true;
-			}
-		}
-		if (!found)
-			goto fail;
-	}
+	uint64_t slice = slice_offset(fd); // (a file for processors that aren't this one starts with no Mach-O header)
 	static char commands[64 * 1024];
 	struct mach_header_64 mh;
 	if (pread(fd, &mh, sizeof(mh), slice) != sizeof(mh) || mh.magic != MH_MAGIC_64 || mh.filetype != filetype
@@ -7262,7 +7218,6 @@ static bool map_image(const char* path, uint32_t filetype, uint64_t base, uint64
 			*entry = base + state[32];
 		}
 	}
-	close(fd);
 	if (!*header)
 		return false;
 	patch_image((const struct mach_header_64*) *header, base, true);
@@ -7277,7 +7232,6 @@ static bool map_image(const char* path, uint32_t filetype, uint64_t base, uint64
 	}
 	return true;
 fail:
-	close(fd);
 	return false;
 }
 
@@ -7525,7 +7479,7 @@ static long exec_stack(uint64_t* sp, uint64_t program, const char* path)
 		if (strncmp(apple[i], "executable_cdhash=", 18) != 0 || strlen(apple[i]) != 18 + 40)
 			continue;
 		// (a file /private/var/db/applehost-no-cdhash leaves mldr's: to measure with and without)
-		if (!switch_file("no-cdhash") && code_directory_hash(path, hash))
+		if (!switch_file("no-cdhash") && code_directory_hash(own_file, hash))
 		{
 			char* p = (char*) apple[i] + 18;
 			for (int k = 0; k < 20; k++)
@@ -7758,9 +7712,16 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 		}
 	}
 	uint64_t program = 0, dyld = 0, entry = 0, unused = 0;
-	if (!map_image(path, MH_EXECUTE, 0, &program, &unused))
+	own_file = open(path, O_RDONLY | O_CLOEXEC);
+	if (!map_image(own_file, MH_EXECUTE, 0, &program, &unused))
 	{
 		LOG("applehost: %s is not an arm64e program\n", path);
+		return 71;
+	}
+	// (the very file that was mapped, before anybody can ask about the process or stop it)
+	if (kernel->set_program_file(own_file) != 0)
+	{
+		last_words("process %ld does not run: the server doesn't take the file of %s\n", linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */), path);
 		return 71;
 	}
 	{
@@ -7801,7 +7762,16 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 			}
 		}
 	}
-	if (!map_image(BAKED "/dyld", MH_DYLINKER, APPLE_DYLD_BASE, &dyld, &entry) && !map_image("/usr/lib/dyld", MH_DYLINKER, APPLE_DYLD_BASE, &dyld, &entry))
+	int dyld_file = open(BAKED "/dyld", O_RDONLY | O_CLOEXEC);
+	bool mapped = map_image(dyld_file, MH_DYLINKER, APPLE_DYLD_BASE, &dyld, &entry);
+	if (!mapped)
+	{
+		close(dyld_file);
+		dyld_file = open("/usr/lib/dyld", O_RDONLY | O_CLOEXEC);
+		mapped = map_image(dyld_file, MH_DYLINKER, APPLE_DYLD_BASE, &dyld, &entry);
+	}
+	close(dyld_file);
+	if (!mapped)
 	{
 		LOG("applehost: no arm64e dyld at " BAKED "/dyld or /usr/lib/dyld\n");
 		return 71;
@@ -7833,7 +7803,7 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	}
 #endif
 	// (after the server knows the process, as a Mac's is there while the person is asked: `open` returns)
-	signature_check_program(path);
+	signature_check_program(own_file, path);
 	quarantine_hold(path);
 	long tid = linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid);
 	struct thread_entry* t = thread_entry(tid, true);
@@ -7891,5 +7861,6 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 		LOG("applehost: the program at 0x%llx, Apple's dyld at 0x%llx, entry 0x%llx\n", program, dyld, entry);
 	// the stack mldr built (the program's header, argc, argv, envp, apple), remade for Apple's dyld
 	long words = exec_stack((uint64_t*) (argv - 2), program, path);
+	close(own_file);
 	enter(entry, (uint64_t*) (argv - 2), t->apple_tsd, exec_vectors, words);
 }
