@@ -162,6 +162,7 @@ struct thread_entry
 static void patch_image_text(const struct mach_header_64* mh, uint64_t slide);
 static bool program_of(int pid, char* path, size_t room);
 static bool entitled(const char* name);
+static uint32_t code_status(const char* path, uint32_t before);
 
 // Memory for one call. (Not a buffer of the program's under a lock: the child of a fork, or a signal's handler, would wait for ever for a
 // thread that has it.)
@@ -3258,7 +3259,7 @@ static void quarantine_hold(const char* path)
 // Who signed is codesign's and Gatekeeper's to say, as on a Mac.
 #include "code-signatures.h"
 
-struct signature { bool mach_o, present, apple, tied; uint32_t flags, team; uint32_t page_size, bad_count; uint64_t* bad; }; // (bad: from the file's start)
+struct signature { bool mach_o, present, apple, apples_tool, tied; uint32_t flags, team; uint32_t page_size, bad_count; uint64_t* bad; }; // (bad: from the file's start)
 
 // The files looked at that are in order, for all processes of this boot, by what Linux says of them (their number, size and times:
 // a file that is written to has another time): two words an entry, of which the second is the first and the key mixed, so
@@ -3417,6 +3418,7 @@ static bool signature_of(int fd, struct signature* is)
 		is->present = value & 2;
 		is->apple = value & 4;
 		is->tied = value & 0x10;
+		is->apples_tool = value & 0x20;
 		is->team = (uint32_t) (value >> 8) & 0xffffff;
 		is->flags = (uint32_t) (value >> 32);
 		return true;
@@ -3431,7 +3433,8 @@ static bool signature_of(int fd, struct signature* is)
 	struct signed_file of;
 	is->mach_o = signed_file_read(file, size, true, NULL, 0, &of);
 	is->present = of.present;
-	is->apple = of.present && !(of.team && *of.team) && signed_by_apple(&of);
+	is->apples_tool = of.present && signed_by_apple(&of); // (with a team's name: Xcode's)
+	is->apple = is->apples_tool && !(of.team && *of.team);
 	is->tied = of.present && is_tied_to_the_system(&of);
 	is->flags = of.flags;
 	uint64_t team = 0;
@@ -3458,7 +3461,7 @@ static bool signature_of(int fd, struct signature* is)
 	struct file_key after;
 	if (table && !of.bad_count && file_key(fd, &after) && after.key == key.key)
 	{
-		uint64_t value = (is->mach_o ? 1 : 0) | (is->present ? 2 : 0) | (is->apple ? 4 : 0) | 8 | (is->tied ? 0x10 : 0) | (uint64_t) is->team << 8 | (uint64_t) is->flags << 32;
+		uint64_t value = (is->mach_o ? 1 : 0) | (is->present ? 2 : 0) | (is->apple ? 4 : 0) | 8 | (is->tied ? 0x10 : 0) | (is->apples_tool ? 0x20 : 0) | (uint64_t) is->team << 8 | (uint64_t) is->flags << 32;
 		unsigned i = 0;
 		while (i < 3 && __atomic_load_n(&table[(place + i) % SIGNATURES][0], __ATOMIC_RELAXED))
 			i++;
@@ -4480,10 +4483,18 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		}
 		if (args[1] == 0 && args[2] && (uint64_t) args[3] >= 4)
 		{
-			// (operation 0, the signature's state: valid, signed, and the system's own, as everything here is)
+			// (operation 0, the program's status)
 			ret = bsd(nr, args);
 			if (ret == 0)
-				*(uint32_t*) args[2] |= 0x24000001u; // CS_VALID | CS_PLATFORM_BINARY | CS_SIGNED
+			{
+				char path[1024];
+				const uint32_t* token = nr == 170 ? (const uint32_t*) args[4] : NULL;
+				uint32_t* status = (uint32_t*) args[2];
+				if (program_of(args[0] ? (int) args[0] : token && token[5] ? (int) token[5] : (int) getpid(), path, sizeof(path)))
+					*status = code_status(path, *status);
+				else
+					*status |= 0x24000001u; // (a program of the kernel's, or one that has just ended)
+			}
 			break;
 		}
 		if (args[1] == 5 && args[2] && (uint64_t) args[3] >= 20)
@@ -4959,7 +4970,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			if (asked[0x98 / 8])
 				*(uint64_t*) asked[0x98 / 8] = (uint64_t) pid;
 			if (asked[0xa0 / 8])
-				*(uint32_t*) asked[0xa0 / 8] = 0x24000001; // (valid, signed, the system's own: as csops says)
+				*(uint32_t*) asked[0xa0 / 8] = path[0] ? code_status(path, 0x24000001) : 0x24000001; // (as csops says)
 			if (asked[0xa8 / 8])
 				*(uint64_t*) asked[0xa8 / 8] = program_offset(pid);
 			if (asked[0xb0 / 8])
@@ -6729,14 +6740,14 @@ static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_
 	return found;
 }
 
-// Whether this program's signature grants it an entitlement (a property list: the key, and <true/> after it).
-static bool entitled(const char* name)
+// Whether a program's signature grants it an entitlement (a property list: the key, and <true/> after it).
+static bool program_entitled(const char* path, const char* name)
 {
 	const long room = 0x10000;
 	char* list = scratch(room);
-	char path[1024], key[256];
+	char key[256];
 	bool found = false;
-	long length = list && program_of(getpid(), path, sizeof(path)) ? signature_blob(path, 0xfade7171u, (uint8_t*) list, room - 1) : 0;
+	long length = list ? signature_blob(path, 0xfade7171u, (uint8_t*) list, room - 1) : 0;
 	if (length > 8 && length < room)
 	{
 		list[length] = 0;
@@ -6752,6 +6763,45 @@ static bool entitled(const char* name)
 	}
 	scratch_done(list, room);
 	return found;
+}
+
+// Whether this program's does.
+static bool entitled(const char* name)
+{
+	char path[1024];
+	return program_of(getpid(), path, sizeof(path)) && program_entitled(path, name);
+}
+
+// A running program's status (csops, operation 0): what its signature says, as on macOS 27.0.1 (tools/calls/code-status.mac.txt).
+// before: the emulation's answer, which stands for the system's programs and the simulator's.
+static uint32_t code_status(const char* path, uint32_t before)
+{
+	enum { VALID = 1, GET_TASK_ALLOW = 4, FORCED_LV = 0x10, HARD = 0x100, KILL = 0x200, ENFORCEMENT = 0x1000, REQUIRE_LV = 0x2000, ENTITLEMENTS = 0x4000,
+		RUNTIME = 0x10000, PLATFORM_DYLD = 0x2000000, PLATFORM = 0x4000000, SIGNED = 0x20000000 };
+	if (is_system_file(path) || strstr(path, "/RuntimeRoot/"))
+		return before | VALID | PLATFORM | SIGNED;
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	struct signature is = { 0 };
+	if (fd >= 0)
+	{
+		signature_of(fd, &is);
+		close(fd);
+	}
+	// (the signature's own flags that a running program keeps: hard, restrict, enforcement, library validation, the hardened runtime, the linker's)
+	uint32_t status = VALID | KILL | PLATFORM_DYLD | SIGNED | (is.flags & 0x33900);
+	if (is.apples_tool)
+		return status | PLATFORM | ENTITLEMENTS;
+	if (is.flags & RUNTIME)
+	{
+		bool writes_code = program_entitled(path, "com.apple.security.cs.allow-unsigned-executable-memory");
+		bool unprotected = program_entitled(path, "com.apple.security.cs.disable-executable-page-protection");
+		status |= (unprotected ? 0 : HARD) | (unprotected || writes_code ? 0 : ENFORCEMENT);
+		if (!(is.flags & REQUIRE_LV) && !program_entitled(path, "com.apple.security.cs.disable-library-validation"))
+			status |= FORCED_LV;
+	}
+	if (program_entitled(path, "com.apple.security.get-task-allow") || program_entitled(path, "get-task-allow"))
+		status |= GET_TASK_ALLOW;
+	return status;
 }
 
 // The descriptor a path names (/dev/fd/<number>, /dev/stdin, /dev/stdout, /dev/stderr), or -1.

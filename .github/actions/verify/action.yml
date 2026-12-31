@@ -91,6 +91,7 @@ runs:
         juicebox-ci run --timeout 360 -- tools/calls/quarantine.sh
         tools/code-signatures/test.sh
         juicebox-ci run --timeout 240 -- tools/calls/signatures.sh
+        juicebox-ci run --timeout 120 -- tools/calls/code-status.sh
         juicebox-ci run --timeout 120 -- /bin/bash -c 'xcrun clang -O1 -o /tmp/memory-ranges tools/calls/memory-ranges.c && /tmp/memory-ranges tools/calls/memory-ranges.mac.txt'
         tools/disk-images/test.sh
         juicebox-ci run --timeout 240 -- tools/calls/disk-images.sh
