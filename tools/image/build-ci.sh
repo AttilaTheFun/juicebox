@@ -581,6 +581,12 @@ clean() {
 	# (root's, from a simulator that ran as root while the image was made. A Mac has no /var/mobile: a simulator's dasd
 	# finds a database there that it can't use, and writes 22,000 log entries about it as the simulator starts)
 	rm -rf /root/.macos-prefix/private/var/mobile
+	# (no container starts with something in the keychain that goes by a program's signature. boot.sh sees to it at every
+	# start; the image has none of its databases to begin with)
+	(DPREFIX=/root/.macos-prefix PREPARED=
+	. /root/juicebox/tools/harness/layers.sh
+	signature_keychains | while read -r f; do prefix_remove "$f"; done
+	[ -z "$(signature_keychains)" ])
 	# (what macOS programs that crashed while the image was made left behind: ci:21 has 31, up to 296 MB each)
 	find /root/.macos-prefix -xdev -name core -type f -delete
 	rm -f /root/.android/adb.5037

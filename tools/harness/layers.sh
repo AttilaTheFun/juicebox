@@ -33,6 +33,22 @@ prefix_file() {
 	done
 }
 
+# prefix_remove <path under the root>: macOS doesn't find that file; where the prepared layer has it, by a mark in the prefix
+prefix_remove() {
+	rm -f "$DPREFIX/$1" || return 1
+	[ -z "$PREPARED" ] || [ ! -e "$PREPARED/$1" ] || { prefix_folder "$(dirname "$1")" && mknod "$DPREFIX/$1" c 0 0; }
+}
+
+# signature_keychains: the databases of the keychain that goes by a program's signature (secd's), the user's and the system's,
+# as paths under the root. No other keychain, and nothing else beside them.
+signature_keychains() {
+	local layer in f
+	for layer in "$DPREFIX" ${PREPARED:+"$PREPARED"}; do
+		find "$layer/Users/tester/Library/Keychains" "$layer/Library/Keychains" -maxdepth 2 -type f -printf "%P %H\n" 2>/dev/null |
+			while read -r f in; do echo "${in#"$layer/"}/$f"; done
+	done | sort -u | grep -xE '(Users/tester/Library/Keychains/[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}/keychain-2|Library/Keychains/system-keychain-2)\.db(-shm|-wal)?' || true
+}
+
 # layers_fit <file>: are the disks the ones this juicebox was made for? The file has a line for each, "<folder> <version>",
 # and the disk its version in <folder>/version.
 layers_fit() {
