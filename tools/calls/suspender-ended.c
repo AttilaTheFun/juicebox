@@ -50,10 +50,23 @@ static pid_t start(int many, int holds, int token, enum end end)
 }
 static void end(pid_t p) { kill(p, SIGKILL); waitpid(p, 0, 0); }
 
-int main(void)
+int main(int argc, char** argv)
 {
 	setvbuf(stdout, 0, _IONBF, 0);
 	m = mmap(0, sizeof *m, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+	if (argc > 1 && !strcmp(argv[1], "hold")) { // leaves a program suspended by one that stays (suspended-down.sh)
+		if (!fork()) {
+			setsid(); freopen("/dev/null", "r", stdin); freopen("/dev/null", "w", stdout); freopen("/dev/null", "w", stderr);
+			m->target = getpid();
+			if (!fork()) {
+				task_t target = MACH_PORT_NULL; kern_return_t kr = task_for_pid(mach_task_self(), m->target, &target);
+				m->error = kr ? kr : task_suspend(target); m->ready[0] = 1; sleep(600); _exit(0);
+			}
+			for (;;) { ++m->count; usleep(1000); }
+		}
+		until(&m->ready[0]); usleep(100000); say("suspended by one that stays", m->error ? 1 : runs(), 0);
+		return bad;
+	}
 	static const char* how[] = { "exits", "is killed", "crashes", "resumes it and exits" };
 	for (int token = 0; token < 2; ++token) for (enum end e = EXITS; e <= RESUMES_FIRST; ++e) for (int holds = 1; holds <= 3; holds += 2) {
 		if (token && holds > 1 && e == RESUMES_FIRST) continue;

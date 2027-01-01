@@ -1,6 +1,7 @@
 // Which process answers for a program: the one macOS' privacy settings look at. A program started from a shell acts
 // with the shell's permissions; an app that was opened, or a program whose starter gave it up, only with its own.
-// Its lines are the same on a Mac (responsible.mac.txt), as the normal user. Run by responsible.sh.
+// Its lines are the same on a Mac (responsible.mac.txt), as the normal user. Run by responsible.sh, and its last modes by
+// responsible-number.sh.
 #include <ApplicationServices/ApplicationServices.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -125,6 +126,74 @@ int main(int argc, char** argv)
 		fprintf(out, "%d %d %d %d %d\n", AXIsProcessTrusted(), CGPreflightPostEventAccess(), CGPreflightListenEventAccess(), CGPreflightScreenCaptureAccess(),
 			responsibility_get_pid_responsible_for_pid(getpid()) == getpid());
 		fclose(out);
+		return 0;
+	}
+
+	if (!strcmp(mode, "leave")) // <folder>: given up, it starts one that looks at its rights later (when <folder>/go is there), and ends
+	{
+		if (argc < 4) // (first itself, given up)
+		{
+			posix_spawnattr_t given_up;
+			posix_spawnattr_init(&given_up);
+			posix_spawnattr_setflags(&given_up, POSIX_SPAWN_SETEXEC);
+			responsibility_spawnattrs_setdisclaim(&given_up, 1);
+			return posix_spawn(NULL, me, NULL, &given_up, (char*[]) { me, "leave", argv[2], "now", NULL }, environ);
+		}
+		pid_t child;
+		if (posix_spawn(&child, me, NULL, NULL, (char*[]) { me, "later", argv[2], NULL }, environ) != 0)
+			return 1;
+		printf("%d %d %d\n", getpid(), child, responsibility_get_pid_responsible_for_pid(child));
+		return 0;
+	}
+	if (!strcmp(mode, "later"))
+	{
+		char go[1024], out[1024];
+		snprintf(go, sizeof(go), "%s/go", argv[2]);
+		snprintf(out, sizeof(out), "%s/rights", argv[2]);
+		for (int i = 0; i < 600 && access(go, F_OK) != 0; i++)
+			usleep(100000);
+		execl(me, me, "rights-to", out, NULL);
+		return 1;
+	}
+	if (!strcmp(mode, "take")) // <number> <folder>: a process of this program's gets that number, and stays until <folder>/rights is there
+	{
+		for (int i = 0, wanted = atoi(argv[2]); i < 20000; i++)
+		{
+			pid_t child = fork();
+			if (!child)
+			{
+				char there[1024];
+				snprintf(there, sizeof(there), "%s/rights", argv[3]);
+				for (int j = 0; getpid() == wanted && j < 300 && access(there, F_OK) != 0; j++)
+					usleep(100000);
+				_exit(0);
+			}
+			if (child == wanted)
+			{
+				printf("%d is another now: %s answers for it\n", wanted, responsibility_get_pid_responsible_for_pid(wanted) == responsibility_get_pid_responsible_for_pid(getpid()) ? "this shell" : "?");
+				fflush(stdout);
+				snprintf(me, sizeof(me), "%s/go", argv[3]);
+				close(open(me, O_CREAT | O_WRONLY, 0644));
+				waitpid(child, NULL, 0);
+				return 0;
+			}
+			waitpid(child, NULL, 0);
+		}
+		return 1;
+	}
+	if (!strcmp(mode, "version")) // who answers for this process, asked with its number and version, and with another version
+	{
+		audit_token_t token;
+		mach_msg_type_number_t count = TASK_AUDIT_TOKEN_COUNT;
+		task_info(mach_task_self(), TASK_AUDIT_TOKEN, (task_info_t) &token, &count);
+		for (unsigned other = 0; other < 2; other++)
+		{
+			uint32_t answers = 0;
+			uint64_t asked[25] = { (uint64_t) getpid(), token.val[7] + other };
+			asked[0x88 / 8] = (uint64_t) &answers;
+			int said = syscall(381 /* __mac_syscall */, "Quarantine", 0xb6, asked);
+			printf("asked with %s version: %s\n", other ? "another" : "its own", said ? strerror(errno) : answers ? "answered" : "nobody");
+		}
 		return 0;
 	}
 

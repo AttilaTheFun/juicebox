@@ -71,8 +71,9 @@ struct darling_applehost_interface
 	int (*set_program_file)(int fd);           // the file this process runs, said once before it does: the server holds it
 	int (*program_file)(int pid, int* fd);     // ... and a process's, open for reading (not 0: none was said)
 	// who answers for a process, as the server has it: its number (0: nobody), its version, and its program's file; `ended`: the
-	// one that did has ended, and the last two are what it was (not 0: there is no such process)
-	int (*responsible_process)(int pid, bool with_file, int* responsible, unsigned* version, bool* ended, int* fd);
+	// one that did has ended, and the last two are what it was. pid_version: the process's own, from its audit token (0: not known).
+	// (not 0: there is no such process, or another has its number now)
+	int (*responsible_process)(int pid, unsigned pid_version, bool with_file, int* responsible, unsigned* version, bool* ended, int* fd);
 };
 extern const struct darling_applehost_interface* __darling_applehost_interface(void);
 static const struct darling_applehost_interface* kernel;
@@ -4955,7 +4956,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			int answers = 0, file = -1;
 			unsigned version;
 			bool ended;
-			if (kernel->responsible_process((int) (uint64_t) asked[0], false, &answers, &version, &ended, &file) != 0)
+			if (kernel->responsible_process((int) (uint64_t) asked[0], 0, false, &answers, &version, &ended, &file) != 0)
 			{
 				ret = -3; // ESRCH
 				break;
@@ -4988,7 +4989,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			int pid = 0, fd = -1;
 			unsigned version = 0;
 			bool ended = false;
-			if (kernel->responsible_process((int) asked[0], true, &pid, &version, &ended, &fd) != 0 || pid == 0)
+			if (kernel->responsible_process((int) asked[0], (unsigned) asked[1], true, &pid, &version, &ended, &fd) != 0 || pid == 0 || (ended && fd < 0))
 			{
 				ret = -3; // ESRCH
 				break;

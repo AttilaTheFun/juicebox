@@ -1,6 +1,7 @@
 #!/bin/bash
 # Which process answers for a program (responsible.c), and the rights a program gets from it: started from this shell,
 # by launchd, and opened as an app. Its lines are the same on a Mac: compared with responsible.mac.txt (--print: only said).
+# --take-away: what such a program may still do once a right is taken from the shell (responsible-taken.mac.txt).
 set -u
 here=$(cd "$(dirname "$0")" && pwd) work=$(mktemp -d /tmp/responsible.XXXXXX)
 trap 'rm -rf "$work"' EXIT
@@ -8,7 +9,16 @@ trap 'rm -rf "$work"' EXIT
 say() { for _ in $(seq 100); do [ -s "$2" ] && break; sleep 0.2; done
 	read -r ax post listen screen self < "$2" || ax=
 	echo "$1: accessibility ${ax:-?}, posting events ${post:-?}, watching events ${listen:-?}, the screen ${screen:-?}, answers for itself ${self:-?}"; }
-last=${!#}
+take_away() { # (the rights of this shell itself: last in a boot, which makes them anew when it starts)
+	xcrun clang -O1 -framework ApplicationServices -o "$work/answers" "$here/responsible.c" || exit 1
+	for right in Accessibility PostEvent ListenEvent ScreenCapture; do
+		sudo -n /usr/bin/tccutil reset $right > /dev/null || echo "$right could not be taken away"
+		"$work/answers" rights > "$work/without"
+		say "a program from this shell without $right" "$work/without" | sed 's/, answers for itself.*//'
+	done; }
+if [ "${1:-}" = --take-away ]; then
+	take_away > "$work/lines"; diff "$here/responsible-taken.mac.txt" "$work/lines" && echo "as on a Mac: $(wc -l < "$work/lines" | tr -d ' ') lines"; exit
+fi
 {
 	mkdir -p "$work/Answers.app/Contents/MacOS"
 	cat > "$work/Answers.app/Contents/Info.plist" <<'P'
@@ -32,13 +42,6 @@ P
 	/bin/launchctl submit -l "$label" -- "$work/answers" rights-to "$work/job"
 	say "a program launchd started" "$work/job"
 	/bin/launchctl remove "$label"
-	if [ "$last" = --take-away ]; then # (the rights of this shell itself: last, and only where nothing else needs them)
-		for right in Accessibility PostEvent ListenEvent ScreenCapture; do
-			sudo -n /usr/bin/tccutil reset $right > /dev/null || echo "$right could not be taken away"
-			"$work/answers" rights > "$work/without"
-			say "a program from this shell without $right" "$work/without"
-		done
-	fi
 } > "$work/lines" 2>&1
 if [ "${1:-}" = --print ]; then cat "$work/lines"; exit; fi
 diff "$here/responsible.mac.txt" "$work/lines" && echo "as on a Mac: $(wc -l < "$work/lines" | tr -d ' ') lines"
