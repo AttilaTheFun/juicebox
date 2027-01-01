@@ -294,6 +294,9 @@ if [ -z "$METAL_HOST_READY" ] && [ -x "$MTLVK_BIN" ]; then
 	# (MTLVK_VRAM_TARGETS=0 turns mtlvk's "VRAM render targets" off: every render target over an IOSurface is then
 	# drawn in the surface's own pages. Slower, and some 3 GB more memory with a simulator up; for telling whether a
 	# missing picture is theirs. patches/mtlvk-vram-target-read.patch was one.)
+	# (it waits for as long as the boot lasts: by itself it ends after 30 s without a connection, and on a busy machine
+	# macOS may take longer than that to ask for it. `stop` and the next boot end it.)
+	export MTLVK_IDLE_EXIT=0
 	# (juicebox's lavapipe where the image has it, mesa/README.md, and none of the host's Vulkan layers)
 	MTLVK_ICD=$(ls /opt/juicebox-mesa/share/vulkan/icd.d/lvp_icd.*.json 2>/dev/null | head -1)
 	if [ -n "$MTLVK_ICD" ]; then

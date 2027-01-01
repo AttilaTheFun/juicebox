@@ -93,6 +93,8 @@ runs:
         tools/calls/many-mounts.sh
         # (it ends the server and leaves a new boot behind)
         tools/calls/server-ended.sh
+        # (a start that takes long still draws; it leaves that boot behind)
+        tools/calls/slow-start.sh
         tools/calls/locked-login.sh
         # (rights it takes away come back with the next boot, which the one after it makes)
         juicebox-ci run --timeout 120 -- tools/calls/responsible.sh --take-away
