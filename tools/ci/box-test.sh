@@ -77,7 +77,11 @@ box() {
 		env -i HOME=/work PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin DPREFIX="$T/boxes/one/prefix" PREPARED="$IMAGE" ROOT="$ROOT" setsid -w sh -c 'cd /work && exec "$@"' in "$@" < /dev/null; }
 	mac() { inside "$here/tools/ci/juicebox-ci" run "$@"; }
 	inside "$here/tools/ci/juicebox-ci" up 240 || { wrong "it doesn't boot"; inside cat /run/box/second/log /var/tmp/juicebox-ci/boot.log | tail -20; kill -9 $C; return; }
-	is "who runs there" "$(mac --timeout 60 -- /usr/bin/id -un)" tester
+	local user status began=$SECONDS
+	user=$(mac --timeout 60 -- /usr/bin/id -un); status=$?
+	if [ $status = 124 ]; then wrong "who runs there: no answer within 60 s"
+	elif [ $status != 0 ]; then wrong "who runs there: id ended with status $status after $((SECONDS - began)) s"
+	else is "who runs there, said after $((SECONDS - began)) s" "$user" tester; fi
 	mac --timeout 200 -- /bin/bash -c 'echo "print(6 * 7)" > six.swift && xcrun swiftc six.swift -o six && ./six' | tail -1 | { read -r n; is "a program built there says" "$n" 42; [ $bad = 0 ]; } || bad=1
 	is "its file's owner, outside" "$(stat -c %u:%g "$T/boxes/one/work/six")" 0:0
 	mac --timeout 150 -- /bin/bash -c "$desktop" desktop desktop.png && ok "the desktop is drawn" || wrong "no desktop"
