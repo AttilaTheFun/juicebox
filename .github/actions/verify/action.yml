@@ -96,6 +96,7 @@ runs:
         juicebox-ci run --timeout 120 -- tools/calls/responsible.sh
         tools/calls/responsible-number.sh
         juicebox-ci run --root --timeout 120 -- /bin/bash -c 'xcrun clang -O1 -o /tmp/suspender-ended tools/calls/suspender-ended.c && /tmp/suspender-ended'
+        juicebox-ci run --root --timeout 120 -- /bin/bash -c 'xcrun clang -O1 -o /tmp/suspended-memory tools/calls/suspended-memory.c && /tmp/suspended-memory 10000'
         juicebox-ci run --timeout 120 -- tools/calls/unix-peer.sh
         juicebox-ci run --timeout 120 -- tools/calls/unix-peer-pid.sh
         juicebox-ci run --timeout 360 -- tools/calls/quarantine.sh
