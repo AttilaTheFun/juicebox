@@ -1,6 +1,8 @@
 // suspended-memory [rounds]: a program reads another one's memory while it has it suspended, by mapping it (as `sample` does), over
-// and over, with the other one's threads stopped wherever they are. Every mapping is there at once and holds what it should. Run it
-// as root (task_for_pid). Prints a line; exits with 1 if a mapping fails, holds something else, or takes longer than 20 s.
+// and over, with the other one's threads stopped wherever they are, while threads come and go in it. Every mapping is there at once
+// and holds what it should. Then all the memory there is of 20 small programs, one after the other, the stacks their threads are on
+// included (one of them a deep one): they go on afterwards, their stacks hold what they held, and their arguments are the same. Run
+// it as root (task_for_pid). Prints two lines; exits with 1 if a mapping fails, holds something else, or takes longer than 20 s.
 #include <mach/mach.h>
 #include <mach/mach_error.h>
 #include <mach/mach_vm.h>
@@ -8,12 +10,14 @@
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
+#include <sys/sysctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 enum { PIECE = 16384, PIECES = 8192 };
-static struct shared { volatile int ready; volatile mach_vm_address_t memory; volatile unsigned long count; volatile unsigned round; } *m;
+static struct shared { volatile int ready; volatile mach_vm_address_t memory; volatile unsigned long count; volatile unsigned round, changed; } *m;
 static pid_t target;
 
 static void* computes(void* unused) { for (;;) ++m->count; }
@@ -24,9 +28,81 @@ static void* receives(void* unused)
 	mach_port_t port; mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port);
 	for (;;) { struct { mach_msg_header_t header; char room[256]; } message; mach_msg(&message.header, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof message, port, 1, MACH_PORT_NULL); }
 }
+static void* ends(void* unused) { ++m->count; return NULL; }
+static void* starts(void* unused) { for (;;) { pthread_t thread; if (pthread_create(&thread, NULL, ends, NULL) == 0) pthread_join(thread, NULL); } }
+static void* keeps(void* number)
+{
+	volatile unsigned long kept[64]; // (on its stack)
+	for (int i = 0; i < 64; i++) kept[i] = (unsigned long) number ^ i;
+	for (;;)
+	{
+		usleep(20); ++m->count;
+		for (int i = 0; i < 64; i++) if (kept[i] != ((unsigned long) number ^ i)) ++m->changed;
+	}
+}
+// (the same with 3 MB of other frames above it, each checked once it is back in it)
+static void* deep(void* left)
+{
+	volatile unsigned long kept[512];
+	for (int i = 0; i < 512; i++) kept[i] = (unsigned long) left * i;
+	if (left) deep((char*) left - 1); else for (const unsigned long from = m->count; m->count < from + 400;) usleep(20);
+	for (int i = 0; i < 512; i++) if (kept[i] != (unsigned long) left * i) ++m->changed;
+	return NULL;
+}
+static void* deeper(void* unused) { for (;;) deep((void*) 750); }
 static void late(int signal)
 {
 	printf("BAD  round %u: no answer after 20 s (process %d, of process %d)\n", m->round, getpid(), target); kill(target, SIGKILL); _exit(1);
+}
+
+// (what it was started with, as `ps` asks: on its first thread's stack)
+static size_t arguments(char* said, size_t room)
+{
+	memset(said, 0, room);
+	return sysctl((int[]) { CTL_KERN, KERN_PROCARGS2, target }, 3, said, &room, NULL, 0) ? 0 : room;
+}
+static int everywhere(int programs)
+{
+	static char before_it[65536], after_it[65536];
+	unsigned long mappings = 0;
+	for (int i = 0; i < programs; i++)
+	{
+		m->round = i; m->ready = 0; m->changed = 0; alarm(20);
+		if (!(target = fork()))
+		{
+			pthread_attr_t large; pthread_attr_init(&large); pthread_attr_setstacksize(&large, 8 << 20);
+			for (long k = 1; k < 6; k++) { pthread_t thread; pthread_create(&thread, &large, k < 4 ? keeps : k < 5 ? starts : deeper, (void*) k); }
+			m->ready = 1;
+			for (;;) pause();
+		}
+		while (!m->ready) usleep(1000);
+		usleep(i * 150);
+		task_t task = MACH_PORT_NULL;
+		kern_return_t error = task_for_pid(mach_task_self(), target, &task);
+		if (error) { printf("BAD  task_for_pid: %s\n", mach_error_string(error)); return 1; }
+		const size_t length = arguments(before_it, sizeof(before_it));
+		for (mach_vm_address_t at = 0;;)
+		{
+			mach_vm_size_t size; vm_region_basic_info_data_64_t about; mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t unused = MACH_PORT_NULL;
+			task_suspend(task);
+			if (mach_vm_region(task, &at, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t) &about, &count, &unused)) { task_resume(task); break; }
+			if ((about.protection & VM_PROT_WRITE) && size <= 64 << 20)
+			{
+				mach_vm_address_t here = 0; vm_prot_t now = VM_PROT_READ, most = VM_PROT_READ;
+				if (!mach_vm_remap_new(mach_task_self(), &here, size, 0, VM_FLAGS_ANYWHERE, task, at, FALSE, &now, &most, VM_INHERIT_NONE)) { ++mappings; mach_vm_deallocate(mach_task_self(), here, size); }
+			}
+			task_resume(task); at += size;
+		}
+		const unsigned long before = m->count;
+		for (int k = 0; k < 5000 && m->count < before + 50; k++) usleep(1000);
+		if (m->count < before + 50 || m->changed) { printf("BAD  program %d %s afterwards\n", i, m->changed ? "has something else on its stacks" : "doesn't go on"); kill(target, SIGKILL); return 1; }
+		if (!length || arguments(after_it, sizeof(after_it)) != length || memcmp(before_it, after_it, length)) { printf("BAD  program %d has other arguments afterwards\n", i); kill(target, SIGKILL); return 1; }
+		mach_port_deallocate(mach_task_self(), task); kill(target, SIGKILL); waitpid(target, 0, 0);
+	}
+	alarm(0);
+	if (!mappings) { printf("BAD  nothing was mapped\n"); return 1; }
+	printf("ok   all the memory of %d suspended programs, their stacks too\n", programs);
+	return 0;
 }
 
 int main(int argc, char** argv)
@@ -38,8 +114,8 @@ int main(int argc, char** argv)
 	{
 		unsigned* memory = mmap(0, (size_t) PIECE * PIECES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
 		for (int i = 0; i < PIECES; i++) memory[i * (PIECE / 4)] = i ^ 0x5a5a5a5a;
-		void* (*const kinds[])(void*) = { computes, sleeps, asks, receives, sleeps, asks };
-		for (int i = 0; i < 6; i++) { pthread_t thread; pthread_create(&thread, NULL, kinds[i], NULL); }
+		void* (*const kinds[])(void*) = { computes, sleeps, asks, receives, sleeps, asks, starts, starts };
+		for (int i = 0; i < 8; i++) { pthread_t thread; pthread_create(&thread, NULL, kinds[i], NULL); }
 		m->memory = (mach_vm_address_t) memory; m->ready = 1;
 		for (;;) pause();
 	}
@@ -65,5 +141,5 @@ int main(int argc, char** argv)
 	}
 	alarm(0); kill(target, SIGKILL); waitpid(target, 0, 0);
 	if (!bad) printf("ok   the memory of a suspended program: %d mappings\n", rounds);
-	return bad;
+	return bad || everywhere(20);
 }
