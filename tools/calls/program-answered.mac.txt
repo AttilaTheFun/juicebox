@@ -1,0 +1,24 @@
+== the starter runs, its file is as it was
+  before: its starter answers, its program first.00, its identifier dev.juicebox.first, its status 20000003, its entitlements first
+  then: its starter answers, its program first.00, its identifier dev.juicebox.first, its status 20000003, its entitlements first
+== the starter runs, its file was opened for writing
+  before: its starter answers, its program first.01, its identifier dev.juicebox.first, its status 20000003, its entitlements first
+  then: its starter answers, its program first.01, its identifier dev.juicebox.first, its status 20000003, its entitlements first
+== the starter runs, its file has the other one's contents
+  before: its starter answers, its program first.02, its identifier dev.juicebox.first, its status 20000003, its entitlements first
+  then: its starter answers, its program first.02, its identifier dev.juicebox.first, its status 20000003, its entitlements first
+== the starter runs, its file was emptied
+  before: its starter answers, its program first.03, its identifier dev.juicebox.first, its status 20000003, its entitlements first
+  then: its starter answers, its program first.03, its identifier dev.juicebox.first, its status 20000003, its entitlements first
+== the starter has ended, its file is as it was
+  before: its starter answers, its program first.10, its identifier dev.juicebox.first, its status 20000003, its entitlements first
+  then: itself answers, its program first.10, its identifier dev.juicebox.first, its status 20000003, its entitlements first
+== the starter has ended, its file was opened for writing
+  before: its starter answers, its program first.11, its identifier dev.juicebox.first, its status 20000003, its entitlements first
+  then: itself answers, its program first.11, its identifier dev.juicebox.first, its status 20000003, its entitlements first
+== the starter has ended, its file has the other one's contents
+  before: its starter answers, its program first.12, its identifier dev.juicebox.first, its status 20000003, its entitlements first
+  then: itself answers, its program first.12, its identifier dev.juicebox.first, its status 20000003, its entitlements first
+== the starter has ended, its file was emptied
+  before: its starter answers, its program first.13, its identifier dev.juicebox.first, its status 20000003, its entitlements first
+  then: itself answers, its program first.13, its identifier dev.juicebox.first, its status 20000003, its entitlements first
