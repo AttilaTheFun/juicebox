@@ -5,7 +5,7 @@
 set -uo pipefail
 launchd=$(ps -eo pid=,args= | awk '$2 == "/sbin/launchd" { print $1; exit }'); [ -n "$launchd" ] || { echo "no launchd: juicebox-ci up first"; exit 2; }
 d=/tmp/responsible-number; in_macos() { juicebox-ci run --timeout 120 -- "$@"; }
-in_macos /bin/bash -c "rm -rf $d; mkdir $d && xcrun clang -O1 -framework ApplicationServices -o $d/answers \"\$1\"" build "$(dirname "$0")/responsible.c" || exit 2
+in_macos /bin/bash -c "rm -rf $d; mkdir $d && xcrun clang -Wno-deprecated-declarations -O1 -framework ApplicationServices -o $d/answers \"\$1\"" build "$(dirname "$0")/responsible.c" || exit 2
 in_macos /bin/bash -c "$d/answers version" | tee /tmp/responsible-number.$$; said=$(cat /tmp/responsible-number.$$); rm -f /tmp/responsible-number.$$
 [ "$said" = $'asked with its own version: answered\nasked with another version: No such process' ] || exit 1
 read -r first child answers <<< "$(in_macos /bin/bash -c "$d/answers leave $d")"

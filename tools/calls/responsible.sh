@@ -10,7 +10,7 @@ say() { for _ in $(seq 100); do [ -s "$2" ] && break; sleep 0.2; done
 	read -r ax post listen screen self < "$2" || ax=
 	echo "$1: accessibility ${ax:-?}, posting events ${post:-?}, watching events ${listen:-?}, the screen ${screen:-?}, answers for itself ${self:-?}"; }
 take_away() { # (the rights of this shell itself: last in a boot, which makes them anew when it starts)
-	xcrun clang -O1 -framework ApplicationServices -o "$work/answers" "$here/responsible.c" || exit 1
+	xcrun clang -Wno-deprecated-declarations -O1 -framework ApplicationServices -o "$work/answers" "$here/responsible.c" || exit 1
 	for right in Accessibility PostEvent ListenEvent ScreenCapture; do
 		sudo -n /usr/bin/tccutil reset $right > /dev/null || echo "$right could not be taken away"
 		"$work/answers" rights > "$work/without"
@@ -25,7 +25,7 @@ fi
 <?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.juicebox.answers</string>
 <key>CFBundleExecutable</key><string>answers</string><key>CFBundlePackageType</key><string>APPL</string><key>LSUIElement</key><true/></dict></plist>
 P
-	xcrun clang -O1 -framework ApplicationServices -o "$work/answers" "$here/responsible.c" || exit 1
+	xcrun clang -Wno-deprecated-declarations -O1 -framework ApplicationServices -o "$work/answers" "$here/responsible.c" || exit 1
 	cp "$work/answers" "$work/Answers.app/Contents/MacOS/answers" && codesign -s - "$work/Answers.app" 2> /dev/null
 	"$work/answers"
 	/usr/bin/open -n "$work/Answers.app" --args rights-to "$work/opened"
