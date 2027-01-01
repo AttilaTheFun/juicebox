@@ -51,8 +51,8 @@ prepared() {
 	cd /; unset DPREFIX PREPARED
 }
 
-# A widget that stays empty (S83): who draws them and who shows them, each with its state, and what its threads wait on, equal ones
-# counted. Read from Linux, so that nothing more is asked of the simulator.
+# Who draws the widgets and who shows them, each with its state, and what its threads wait on, equal ones counted: for a widget that
+# stays empty (S83), and from a good run to compare it with. Read from Linux, so that nothing more is asked of the simulator.
 widgets() {
 	local name p t found
 	for name in chronod CalendarWidgetExtension GeneralMapsWidget SpringBoard backboardd; do
@@ -101,7 +101,8 @@ box() {
 	is "its file's owner, outside" "$(stat -c %u:%g "$T/boxes/one/work/six")" 0:0
 	mac --timeout 150 -- /bin/bash -c "$desktop" desktop desktop.png && ok "the desktop is drawn" || wrong "no desktop"
 	mac --timeout 800 -- /bin/bash -c "$phone" phone home.png "/Volumes/SystemRoot$here/tools/appkit/home-screen.swift" &&
-		ok "the simulator's Home Screen has its icons and widgets" || { wrong "no Home Screen, or icons or widgets are missing: look at boxes/one/work/home.png"; widgets; }
+		ok "the simulator's Home Screen has its icons and widgets" || wrong "no Home Screen, or icons or widgets are missing: look at boxes/one/work/home.png"
+	echo "the widgets' programs:"; widgets
 	# what the box's root can't do: each fails, and says why (a command that fails for another reason shows nothing)
 	refused() { local what=$1 why=$2 said; shift 2
 		if said=$(inside env LC_ALL=C "$@" 2>&1); then wrong "not so: $what"; elif [[ $said == *"$why"* ]]; then ok "$what"; else wrong "$what? It failed otherwise: $said"; fi; }
