@@ -27,7 +27,7 @@ while [ $SECONDS -lt 700 ]; do
 	now=$(sed -n "s/^WRONG \(.*[:,]\) .*%, at least.*/\1/p" found.txt | tr "\n" " "); [ "$now" = "$last" ] || { last=$now; echo "$SECONDS s, not yet: $now"; }
 	sleep 3
 done; ./home-screen --draw "$1"; echo "not all there after $SECONDS s; the processes of the widgets:"
-ps -axo pid,stat,etime,time,command | sed -n -E "s/ \/Library\/Developer.*\/(chronod|GeneralMapsWidget|CalendarWidgetExtension) .*/ \1/p"; exit 1'
+ps -axo pid,stat,etime,time,command | sed -n -E "s/ \/Library\/Developer.*\/(chronod|GeneralMapsWidget|CalendarWidgetExtension)( .*)?$/ \1/p"; exit 1'
 
 [ -n "${IMAGE_PREFIX:-}" ] && [ "${1:-}" = box ] || juicebox-ci down > /dev/null 2>&1
 mkdir -p "$T"
@@ -49,6 +49,21 @@ prepared() {
 	juicebox-ci down
 	is "files written below" "$(find "$ROOT" "$IMAGE" -xdev -cnewer "$T/began" 2>/dev/null | head -5 | tr '\n' ' ')" ""
 	cd /; unset DPREFIX PREPARED
+}
+
+# A widget that stays empty (S83): who draws them and who shows them, each with its state, and what its threads wait on, equal ones
+# counted. Read from Linux, so that nothing more is asked of the simulator.
+widgets() {
+	local name p t found
+	for name in chronod CalendarWidgetExtension GeneralMapsWidget SpringBoard backboardd; do
+		found=
+		for p in /proc/[0-9]*; do
+			[[ $({ tr '\0' '\n' < "$p/cmdline" | head -1; } 2> /dev/null) == */RuntimeRoot/*/$name ]] || continue
+			found=1; echo "$name: $(awk '/^(State|Threads):/ { $1 = ""; printf "%s ", $0 }' "$p/status") threads, processor time $(ps -o time= -p "${p#/proc/}"), started $(ps -o etime= -p "${p#/proc/}") ago"
+			for t in "$p"/task/*; do echo "   $(cat "$t/wchan" 2> /dev/null), call $(cut -d ' ' -f 1 "$t/syscall" 2> /dev/null)"; done | sort | uniq -c
+		done
+		[ -n "$found" ] || echo "$name: doesn't run"
+	done
 }
 
 # the container an agent has: few rights, parts of /proc covered or only to read
@@ -86,7 +101,7 @@ box() {
 	is "its file's owner, outside" "$(stat -c %u:%g "$T/boxes/one/work/six")" 0:0
 	mac --timeout 150 -- /bin/bash -c "$desktop" desktop desktop.png && ok "the desktop is drawn" || wrong "no desktop"
 	mac --timeout 800 -- /bin/bash -c "$phone" phone home.png "/Volumes/SystemRoot$here/tools/appkit/home-screen.swift" &&
-		ok "the simulator's Home Screen has its icons and widgets" || wrong "no Home Screen, or icons or widgets are missing: look at boxes/one/work/home.png"
+		ok "the simulator's Home Screen has its icons and widgets" || { wrong "no Home Screen, or icons or widgets are missing: look at boxes/one/work/home.png"; widgets; }
 	# what the box's root can't do: each fails, and says why (a command that fails for another reason shows nothing)
 	refused() { local what=$1 why=$2 said; shift 2
 		if said=$(inside env LC_ALL=C "$@" 2>&1); then wrong "not so: $what"; elif [[ $said == *"$why"* ]]; then ok "$what"; else wrong "$what? It failed otherwise: $said"; fi; }
