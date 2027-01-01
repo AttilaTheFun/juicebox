@@ -14,7 +14,8 @@ older_ones_are_there() {
 		[ "$(security find-generic-password -a test -s "$1" -w login.keychain-db)" = first ]' kept "$name"
 }
 juicebox-ci up || exit 2
-keychains() { ls "$U/Users/tester/Library/Keychains" | grep "keychain-db"; }
+# (macOS saves a keychain through a file beside it that is there for some milliseconds, login.keychain-dbsb-<16 digits>-<6 letters>)
+keychains() { ls "$U/Users/tester/Library/Keychains" | grep "keychain-db" | grep -vxE '[a-zA-Z_0-9]+\.keychain-dbsb-[0-9a-f]{16}-[A-Za-z0-9]{6}'; }
 before=$(keychains)
 in_macos --root -- /bin/bash -c 'cd "$(mktemp -d)" && openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 30 -subj "/CN=$1" 2> /dev/null &&
 	security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain cert.pem && cp cert.pem /private/var/tmp/keychain-kept.pem && chmod 644 /private/var/tmp/keychain-kept.pem' keep "$name" || exit 2
