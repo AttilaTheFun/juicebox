@@ -2,7 +2,10 @@
 # This checkout's Darling (at DARLING_PIN), mtlvk and applehost are built over the image's; then macOS boots twice with no
 # boot windows left, Apple's programs see the processor's features, a clock in order, and read text and QR codes as a Mac
 # does, every test of what went wrong before passes, and three Swift packages build and pass their tests in macOS.
-# The calling job checks the commit out first and sets JOBS. Each step's shell is a workflow's default one.
+# The calling job checks the commit out first and sets JOBS. Each step's shell is a workflow's default one, run by
+# tools/ci/part.swift from the first build on: a part says its name and when it began, and is ended by name when it goes over its
+# limit (about twice what it takes on a busy day). A pull request's parts must be over 3 minutes before ci.yml's limit ends the
+# job, as then nothing would say which part it was.
 name: verify
 description: Build this checkout's juicebox over the image's and run its tests
 runs:
@@ -21,25 +24,33 @@ runs:
       run: |
         lost=$(git grep -lI '^#!' -- tools/ci | xargs git ls-files -s -- | grep -v '^100755' || true)
         [ -z "$lost" ] || { echo "::error::not executable: $lost"; exit 1; }
-    - name: Build and install this checkout (Darling at DARLING_PIN, mtlvk, applehost)
+    - name: The parts' names, times and limits (tools/ci/part.swift)
       shell: bash -e {0}
+      run: |
+        mkdir -p "$RUNNER_TEMP/part"
+        swiftc -O tools/ci/part.swift -o "$RUNNER_TEMP/part/part"
+        echo "$RUNNER_TEMP/part" >> "$GITHUB_PATH"
+        minutes=$(sed -n 's/^ *timeout-minutes: *\([0-9]*\).*/\1/p' .github/workflows/ci.yml)
+        [ "$GITHUB_JOB" != pr ] || echo "PARTS_UNTIL=$(( $(date +%s) + (minutes - 3) * 60 ))" >> "$GITHUB_ENV"
+    - name: Build and install this checkout (Darling at DARLING_PIN, mtlvk, applehost)
+      shell: part darling 1500 bash -e {0}
       run: |
         tools/ci/with-build-packages bash install.sh "$RUNNER_TEMP/darling" > "$RUNNER_TEMP/install.log" 2>&1 || { tail -40 "$RUNNER_TEMP/install.log"; exit 1; }
         patchelf --set-interpreter /opt/darling-glibc/ld-linux-aarch64.so.1 --set-rpath /opt/darling-glibc /usr/local/libexec/darling/usr/libexec/darling/mldr
         echo "$GITHUB_WORKSPACE/tools/ci" >> "$GITHUB_PATH"
     # (the image's lavapipe is that of the commit it was built from: #241's test met the one without #241's change)
     - name: Build and install this checkout's lavapipe
-      shell: bash -e {0}
+      shell: part lavapipe 300 bash -e {0}
       run: tools/image/build-ci.sh mesa
     # (each boot checked by its own log: a "No boot windows available" logged after that boot began, not an earlier one)
     - name: Runtime tools (runtime/, built and tested on Linux)
-      shell: bash -e {0}
+      shell: part runtime-tools 300 bash -e {0}
       run: |
         cd runtime
         swift build -j "$JOBS" --build-tests
         swift test --skip-build
     - name: Boots (twice; no boot windows left after login)
-      shell: bash -e {0}
+      shell: part boots 600 bash -e {0}
       run: |
         for boot in 1 2; do
           juicebox-ci down || true
@@ -49,7 +60,7 @@ runs:
           juicebox-ci run --timeout 120 -e BOOT_START -- /bin/bash -c 'log show --start "$(date -j -f %s "$BOOT_START" "+%Y-%m-%d %H:%M:%S")" --predicate "eventMessage CONTAINS \"oot windows\"" | grep "No boot windows available"'
         done
     - name: Apple's programs (processor features, clock, text and QR)
-      shell: bash -e {0}
+      shell: part programs 600 bash -e {0}
       run: |
         juicebox-ci run --timeout 300 -- /bin/bash -c 'cd tools/calls && xcrun clang -O1 -o /tmp/hw-optional hw-optional.c && /tmp/hw-optional && xcrun clang -O1 -o /tmp/kernel-clock kernel-clock.c && /tmp/kernel-clock'
         juicebox-ci run --timeout 300 -- /bin/bash -c 'xcrun swiftc -O -o /tmp/text-and-qr tools/vision/text-and-qr.swift && /tmp/text-and-qr'
@@ -57,13 +68,15 @@ runs:
         juicebox-ci run --timeout 300 -- /bin/bash -c 'xcrun clang -O1 -o /tmp/sock-connect-race tools/network/sock-connect-race.c && /tmp/sock-connect-race 2000'
     # Tests of what went wrong before; each exits 0 as on a Mac.
     - name: Kernel, files and graphics (tools/calls, tools/surfaces, tools/metal)
-      shell: bash -e {0}
+      shell: part kernel-files-graphics 3600 bash -e {0}
       run: |
         check() { # <time limit> <source> [clang's arguments]
           local limit=$1 source=$2; shift 2
           echo "== $source"
           juicebox-ci run --timeout "$limit" -- /bin/bash -c 't=/tmp/$(basename "$1"); s=$1; shift; xcrun clang -O1 -fobjc-arc -o "$t" "$s" "$@" && cd /tmp && "$t"' check "$source" "$@"
         }
+        # (each command and when it began, before it runs: the last one said is the one that stands still)
+        trap 'printf "== %(%T)T %s\n" -1 "${BASH_COMMAND:0:150}"' DEBUG
         for t in quarantine signature-fork data-volume many-events abort-group proc-exit-race child-signal timer-due-now signal-during-exec interrupted-send signalled-while-suspending suspend-ending-thread close-unread close-wakes close-reuse spawn-fileport first-wait-during-fork message-order workloop-messages host-side-links large-signature session-inheritance descriptor-limit machdup workloop-sync shared-memory-numbers cpu-usage cancel-rounds killed-while-receiving many-file-ids dirty-flag memory-limit handler-masks interrupted-reply ignored-signals process-group named-descriptors calendar-clock connection-timeout own-registers process-owners link-attributes; do
           check 240 "tools/calls/$t.c"
         done
@@ -123,7 +136,7 @@ runs:
     - name: Swift packages in macOS (build_tools, server_kit, swift_sql), and beside them macOS in a box
       env:
         DARLING_FDCHECK: log
-      shell: bash -e {0}
+      shell: part packages-and-box 1800 bash -e {0}
       run: |
         set -o pipefail
         swiftc -O tools/ci/hang-sampler.swift -o "$RUNNER_TEMP/hang-sampler"
@@ -147,7 +160,7 @@ runs:
         wait $box
     # (last, as it makes the prefix a read-only layer; in this container, whatever its kernel: no machine of its own)
     - name: macOS over read-only layers
-      shell: bash -e {0}
+      shell: part read-only-layers 600 bash -e {0}
       run: tools/ci/box-test.sh prepared
     - name: Hung commands' snapshots (juicebox#179)
       if: always()
