@@ -1,0 +1,4 @@
+a program from this shell without Accessibility: accessibility 1, posting events 1, watching events 1, the screen 1
+a program from this shell without PostEvent: accessibility 1, posting events 1, watching events 1, the screen 1
+a program from this shell without ListenEvent: accessibility 1, posting events 1, watching events 1, the screen 1
+a program from this shell without ScreenCapture: accessibility 1, posting events 1, watching events 1, the screen 0

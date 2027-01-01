@@ -1,0 +1,22 @@
+the test: another
+a child: who answers for the test, asked by its parent: who answers for the test
+a child in a session of its own: who answers for the test
+a copy (fork): who answers for the test
+a child that became another program: who answers for the test
+a child given up by its parent: itself, asked by its parent: itself
+a child that gave itself up as it became another program: itself
+a child's child: who answers for the test
+... after its parent ended: who answers for the test
+the child of one given up: the one given up
+... after that one ended: itself
+launchd: nobody
+no such process: nobody, errno 3
+a child's rights: accessibility yes, posting events yes, watching events yes, the screen yes
+one given up: accessibility no, posting events no, watching events no, the screen no
+one given up, started as /bin/bash: accessibility no, posting events no, watching events no, the screen no
+one given up that names its parent: accessibility no, posting events no, watching events no, the screen no
+... it answers for itself: yes
+an app that was opened: accessibility 0, posting events 0, watching events 0, the screen 0, answers for itself 1
+the same app's program from this shell: accessibility 1, posting events 1, watching events 1, the screen 1, answers for itself 0
+an app in the App Sandbox, from this shell: accessibility 1, posting events 1, watching events 1, the screen 1, answers for itself 0
+a program launchd started: accessibility 0, posting events 0, watching events 0, the screen 0, answers for itself 1

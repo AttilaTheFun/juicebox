@@ -1,0 +1,5 @@
+the system's shared region: Invalid argument
+the first memory there: from its start, no access
+its own cache: above the start
+sample SpringBoard: ends with 0, names its functions: yes, it goes on: yes
+sample backboardd: ends with 0, names its functions: yes, it goes on: yes

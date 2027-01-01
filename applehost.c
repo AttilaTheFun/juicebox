@@ -70,6 +70,10 @@ struct darling_applehost_interface
 	void* (**user_state)(void* uc, void** call_uc); // a stopped thread's registers as a debugger sees them (user_state_hook)
 	int (*set_program_file)(int fd);           // the file this process runs, said once before it does: the server holds it
 	int (*program_file)(int pid, int* fd);     // ... and a process's, open for reading (not 0: none was said)
+	// who answers for a process, as the server has it: its number (0: nobody), its version, and its program's file; `ended`: the
+	// one that did has ended, and the last two are what it was. pid_version: the process's own, from its audit token (0: not known).
+	// (not 0: there is no such process, or another has its number now)
+	int (*responsible_process)(int pid, unsigned pid_version, bool with_file, int* responsible, unsigned* version, bool* ended, int* fd);
 };
 extern const struct darling_applehost_interface* __darling_applehost_interface(void);
 static const struct darling_applehost_interface* kernel;
@@ -167,6 +171,7 @@ static int program_open(int pid);
 static int own_file = -1; // the program's, while it is made ready to start
 static bool entitled(const char* name);
 static uint32_t code_status(int pid, uint32_t before);
+static uint32_t file_status(int fd, const char* path, uint32_t before);
 
 // Memory for one call. (Not a buffer of the program's under a lock: the child of a fork, or a signal's handler, would wait for ever for a
 // thread that has it.)
@@ -3235,11 +3240,11 @@ static bool quarantine_refuses_program(const char* path)
 
 static bool file_path(int fd, char path[1024]);
 
-// The outermost bundle a file is in, or false: a folder called .app, or one with any other ending that has a Contents/MacOS, a
-// Contents/Info.plist or an Info.plist in it.
-static bool outermost_bundle(const char* file, char bundle[1048])
+// The outermost bundle a file is in, or false: a folder whose name ends in .app, or one with any other ending that has a
+// Contents/MacOS or an Info.plist where an app, a flat bundle or a framework has it.
+static bool outermost_bundle(const char* file, char bundle[1072])
 {
-	static const char* const inside[] = { "/Contents/MacOS", "/Contents/Info.plist", "/Info.plist" };
+	static const char* const inside[] = { "/Contents/MacOS", "/Contents/Info.plist", "/Info.plist", "/Versions/Current/Resources/Info.plist" };
 	for (const char *name = file, *end; *name == '/' && (end = strchr(name + 1, '/')); name = end)
 	{
 		const char* ending = end;
@@ -3250,7 +3255,7 @@ static bool outermost_bundle(const char* file, char bundle[1048])
 			continue;
 		memcpy(bundle, file, length);
 		bundle[length] = 0;
-		if (end - ending == 4 && memcmp(ending, ".app", 4) == 0)
+		if (end - ending == 4 && (ending[1] | 32) == 'a' && (ending[2] | 32) == 'p' && (ending[3] | 32) == 'p')
 			return true;
 		for (unsigned i = 0; i < sizeof(inside) / sizeof(inside[0]); i++)
 		{
@@ -3270,7 +3275,7 @@ static bool outermost_bundle(const char* file, char bundle[1048])
 // outermost bundle's, however the program was started, and the program's own only outside any (tools/calls/quarantine-bundle.sh).
 static void quarantine_hold(int fd, const char* path)
 {
-	char file[1024], bundle[1048];
+	char file[1024], bundle[1072];
 	const char* what = file_path(fd, file) ? file : path;
 	if (outermost_bundle(what, bundle))
 		what = bundle;
@@ -4035,11 +4040,26 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			changed_pages_again((uint64_t) args[0], (uint64_t) args[1], false);
 		break;
 	case SYS_shared_region_check_np:
-		// the cache is mapped, at its own address. (-1 is not an address: dyld says it is done with
-		// map_with_linking_np; NULL neither: it gives its shared region up.)
-		if (args[0] && args[0] != -1)
-			*(uint64_t*) args[0] = cache_base;
-		ret = 0;
+		// Where the cache is mapped: at its own address. (-1 is not an address: dyld says it is done with
+		// map_with_linking_np.) NULL: the process gives the cache up, as dyld does before it starts the simulator's own.
+		// It has none from then on: who looks at its memory (`sample`) must not take it for a process with the Mac's.
+		if (!cache_size)
+			ret = -22; // EINVAL: no cache (given up)
+		else if (args[0])
+		{
+			if (args[0] != -1)
+				*(uint64_t*) args[0] = cache_base;
+			ret = 0;
+		}
+		else
+		{
+			ret = 0;
+			if (mc->pc < cache_base || mc->pc >= cache_base + cache_size) // (code of the cache's own couldn't go on)
+			{
+				ret = linux_syscall((long) cache_base, (long) cache_size, 0, 0, 0, 0, LINUX_NR_munmap);
+				cache_size = ret == 0 ? 0 : cache_size;
+			}
+		}
 		break;
 	case SYS_objc_bp_assist_cfg_np:
 		ret = -78; // ENOSYS: no branch predictor to configure for objc_msgSend
@@ -4929,11 +4949,19 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		}
 		else if (args[0] && strcmp((const char*) args[0], "Quarantine") == 0 && args[1] == 0xb4 && args[2])
 		{
-			// responsibility_get_pid_responsible_for_pid: which process answers for a process (the application an
-			// XPC service or a tool belongs to; TCC asks). What is asked: the process, where the answer goes, where
-			// its unique ID goes. Here each answers for itself. (The emulation said yes and wrote nothing: process 0.)
+			// responsibility_get_pid_responsible_for_pid: which process answers for a process: what it may do is asked
+			// about that one (TCC). A program answers for those it starts, launchd for none, and nobody for launchd; the
+			// server has it. What is asked: the process, where the answer goes, where its unique ID goes.
 			uint64_t** asked = (uint64_t**) args[2];
-			uint64_t pid = (uint64_t) asked[0];
+			int answers = 0, file = -1;
+			unsigned version;
+			bool ended;
+			if (kernel->responsible_process((int) (uint64_t) asked[0], 0, false, &answers, &version, &ended, &file) != 0)
+			{
+				ret = -3; // ESRCH
+				break;
+			}
+			uint64_t pid = answers ? (uint64_t) answers : (uint64_t) -1;
 			if (asked[1])
 				*asked[1] = pid;
 			if (asked[2])
@@ -4942,7 +4970,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			{
 				// (... and its program's path: the room's address, then the buffer's)
 				char path[1024];
-				uint64_t need = program_of((int) pid, path, sizeof(path)) ? strlen(path) + 1 : 0;
+				uint64_t need = answers && program_of(answers, path, sizeof(path)) ? strlen(path) + 1 : 0;
 				if (need && *asked[3] >= need)
 					memcpy(asked[4], path, need);
 				*asked[3] = need;
@@ -4951,24 +4979,37 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		}
 		else if (args[0] && strcmp((const char*) args[0], "Quarantine") == 0 && args[1] == 0xb6 && args[2])
 		{
-			// ... and the same with who that is (responsibility_get_attribution_for_audittoken): twenty-five words,
-			// the process and its version, then where each thing goes, strings as a length's address (the room
+			// ... and who that is (responsibility_get_attribution_for_audittoken): twenty-five words,
+			// the process asked about and its version, then where each thing goes, strings as a length's address (the room
 			// there, then what was written) and the buffer's: the program's path (+0x18, +0x20), its signing
 			// identifier (+0x30, +0x38), its team's (+0x40, +0x48), its entitlements (+0x60, +0x68), its audit
 			// token (+0x80), its process and version (+0x88, +0x90), its unique ID (+0x98), its signature's flags
 			// (+0xa0), where its code starts in its file (+0xa8), whether it is the system's (+0xc0).
 			uint64_t* asked = (uint64_t*) args[2];
-			int pid = (int) asked[0];
+			int pid = 0, fd = -1;
+			unsigned version = 0;
+			bool ended = false;
+			if (kernel->responsible_process((int) asked[0], (unsigned) asked[1], true, &pid, &version, &ended, &fd) != 0 || pid == 0 || (ended && fd < 0))
+			{
+				ret = -3; // ESRCH
+				break;
+			}
+			// (one that has ended is still who it was: its program is asked about, by its file)
+			if (fd < 0 && !ended)
+				fd = program_open(pid);
+			uint64_t slice = fd >= 0 ? slice_offset(fd) : 0;
+			uint32_t status = 0; // (no file to ask: nothing is said for it)
 			char path[1024];
 			const long room = 0x40000;
 			uint8_t* directory = scratch(room);
 			const char* identifier = "";
 			path[0] = 0;
-			program_of(pid, path, sizeof(path));
-			int fd = directory ? program_open(pid) : -1;
 			if (fd >= 0)
 			{
-				long length = signature_blob(fd, 0xfade0c02u, directory, room);
+				if (!file_path(fd, path) || strstr(path, " (deleted)"))
+					path[0] = 0;
+				status = file_status(fd, path, 0);
+				long length = directory ? signature_blob(fd, 0xfade0c02u, directory, room) : 0;
 				close(fd);
 				if (length > room)
 					length = room; // (its strings are at its start)
@@ -4996,26 +5037,26 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			for (int at = 0x10; at <= 0x80; at += 0x70)
 				if (asked[at / 8])
 				{
-					uint32_t token[8] = { 0xffffffffu, 0, 0, 0, 0, (uint32_t) pid, 0, (uint32_t) asked[1] };
+					uint32_t token[8] = { 0xffffffffu, 0, 0, 0, 0, (uint32_t) pid, 0, version };
 					memcpy((void*) asked[at / 8], token, sizeof(token));
 				}
 			if (asked[0x88 / 8])
 				*(uint32_t*) asked[0x88 / 8] = (uint32_t) pid;
 			if (asked[0x90 / 8])
-				*(uint32_t*) asked[0x90 / 8] = (uint32_t) asked[1];
+				*(uint32_t*) asked[0x90 / 8] = version;
 			if (asked[0x98 / 8])
 				*(uint64_t*) asked[0x98 / 8] = (uint64_t) pid;
 			if (asked[0xa0 / 8])
-				*(uint32_t*) asked[0xa0 / 8] = code_status(pid, 0); // (as csops says)
+				*(uint32_t*) asked[0xa0 / 8] = status; // (as csops says)
 			if (asked[0xa8 / 8])
-				*(uint64_t*) asked[0xa8 / 8] = program_offset(pid);
+				*(uint64_t*) asked[0xa8 / 8] = slice;
 			if (asked[0xb0 / 8])
 				*(uint64_t*) asked[0xb0 / 8] = 0;
 			if (asked[0xc0 / 8])
-				*(uint8_t*) asked[0xc0 / 8] = 1;
+				*(uint8_t*) asked[0xc0 / 8] = (status & 0x4000000 /* CS_PLATFORM_BINARY */) != 0;
 			scratch_done(directory, room);
 			if (verbose)
-				LOG("applehost[%d]: who answers for process %d: itself, %s (%s)\n", trace_pid, pid, path, identifier);
+				LOG("applehost[%d]: who answers for process %d: %d%s, %s (%s)\n", trace_pid, (int) asked[0], pid, ended ? " (what has ended)" : "", path, identifier);
 			ret = 0;
 		}
 		else if (args[0] && strcmp((const char*) args[0], "Quarantine") == 0 && (args[1] == 0x50 || args[1] == 0x52) && args[2])
@@ -6789,28 +6830,18 @@ static bool entitled(const char* name)
 
 // A running program's status (csops, operation 0): what the signature of the file it was started from says, as on macOS 27.0.1
 // (tools/calls/code-status.mac.txt). before: the emulation's answer, which stands for the system's programs and the simulator's.
-static uint32_t code_status(int pid, uint32_t before)
+static uint32_t file_status(int fd, const char* path, uint32_t before)
 {
 	enum { VALID = 1, GET_TASK_ALLOW = 4, FORCED_LV = 0x10, HARD = 0x100, KILL = 0x200, ENFORCEMENT = 0x1000, REQUIRE_LV = 0x2000, ENTITLEMENTS = 0x4000,
 		RUNTIME = 0x10000, PLATFORM_DYLD = 0x2000000, PLATFORM = 0x4000000, SIGNED = 0x20000000 };
-	char path[1024];
-	int fd = program_open(pid);
-	if (fd < 0) // (a program of the kernel's, or one that has just ended)
+	if (is_system_file(path) || strstr(path, "/RuntimeRoot/"))
 		return before | VALID | PLATFORM | SIGNED;
-	if (program_of(pid, path, sizeof(path)) && (is_system_file(path) || strstr(path, "/RuntimeRoot/")))
-	{
-		close(fd);
-		return before | VALID | PLATFORM | SIGNED;
-	}
 	struct signature is = { 0 };
 	signature_of(fd, &is);
 	// (the signature's own flags that a running program keeps: hard, restrict, enforcement, library validation, the hardened runtime, the linker's)
 	uint32_t status = VALID | KILL | PLATFORM_DYLD | SIGNED | (is.flags & 0x33900);
 	if (is.apples_tool)
-	{
-		close(fd);
 		return status | PLATFORM | ENTITLEMENTS;
-	}
 	if (is.flags & RUNTIME)
 	{
 		bool writes_code = program_entitled(fd, "com.apple.security.cs.allow-unsigned-executable-memory");
@@ -6821,6 +6852,17 @@ static uint32_t code_status(int pid, uint32_t before)
 	}
 	if (program_entitled(fd, "com.apple.security.get-task-allow") || program_entitled(fd, "get-task-allow"))
 		status |= GET_TASK_ALLOW;
+	return status;
+}
+static uint32_t code_status(int pid, uint32_t before)
+{
+	char path[1024];
+	int fd = program_open(pid);
+	if (fd < 0) // (a program of the kernel's, or one that has just ended)
+		return before | 0x24000001 /* valid, the system's, signed */;
+	if (!program_of(pid, path, sizeof(path)))
+		path[0] = 0;
+	uint32_t status = file_status(fd, path, before);
 	close(fd);
 	return status;
 }
