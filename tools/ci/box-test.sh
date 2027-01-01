@@ -27,7 +27,7 @@ while [ $SECONDS -lt 700 ]; do
 	now=$(sed -n "s/^WRONG \(.*[:,]\) .*%, at least.*/\1/p" found.txt | tr "\n" " "); [ "$now" = "$last" ] || { last=$now; echo "$SECONDS s, not yet: $now"; }
 	sleep 3
 done; ./home-screen --draw "$1"; echo "not all there after $SECONDS s; the processes of the widgets:"
-ps -axo pid,stat,etime,time,command | sed -n -E "s/ \/Library\/Developer.*\/(chronod|GeneralMapsWidget|CalendarWidgetExtension) .*/ \1/p"; exit 1'
+ps -axo pid,stat,etime,time,command | sed -n -E "s/ \/Library\/Developer.*\/(chronod|GeneralMapsWidget|CalendarWidgetExtension)( .*)?$/ \1/p"; exit 1'
 
 [ -n "${IMAGE_PREFIX:-}" ] && [ "${1:-}" = box ] || juicebox-ci down > /dev/null 2>&1
 mkdir -p "$T"
@@ -49,6 +49,21 @@ prepared() {
 	juicebox-ci down
 	is "files written below" "$(find "$ROOT" "$IMAGE" -xdev -cnewer "$T/began" 2>/dev/null | head -5 | tr '\n' ' ')" ""
 	cd /; unset DPREFIX PREPARED
+}
+
+# Who draws the widgets and who shows them, each with its state, and what its threads wait on, equal ones counted: for a widget that
+# stays empty (S83), and from a good run to compare it with. Read from Linux, so that nothing more is asked of the simulator.
+widgets() {
+	local name p t found
+	for name in chronod CalendarWidgetExtension GeneralMapsWidget SpringBoard backboardd; do
+		found=
+		for p in /proc/[0-9]*; do
+			[[ $({ tr '\0' '\n' < "$p/cmdline" | head -1; } 2> /dev/null) == */RuntimeRoot/*/$name ]] || continue
+			found=1; echo "$name: $(awk '/^(State|Threads):/ { $1 = ""; printf "%s ", $0 }' "$p/status") threads, processor time $(ps -o time= -p "${p#/proc/}"), started $(ps -o etime= -p "${p#/proc/}") ago"
+			for t in "$p"/task/*; do echo "   $(cat "$t/wchan" 2> /dev/null), call $(cut -d ' ' -f 1 "$t/syscall" 2> /dev/null)"; done | sort | uniq -c
+		done
+		[ -n "$found" ] || echo "$name: doesn't run"
+	done
 }
 
 # the container an agent has: few rights, parts of /proc covered or only to read
@@ -77,12 +92,17 @@ box() {
 		env -i HOME=/work PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin DPREFIX="$T/boxes/one/prefix" PREPARED="$IMAGE" ROOT="$ROOT" setsid -w sh -c 'cd /work && exec "$@"' in "$@" < /dev/null; }
 	mac() { inside "$here/tools/ci/juicebox-ci" run "$@"; }
 	inside "$here/tools/ci/juicebox-ci" up 240 || { wrong "it doesn't boot"; inside cat /run/box/second/log /var/tmp/juicebox-ci/boot.log | tail -20; kill -9 $C; return; }
-	is "who runs there" "$(mac --timeout 60 -- /usr/bin/id -un)" tester
+	local user status began=$SECONDS
+	user=$(mac --timeout 60 -- /usr/bin/id -un); status=$?
+	if [ $status = 124 ]; then wrong "who runs there: no answer within 60 s"
+	elif [ $status != 0 ]; then wrong "who runs there: id ended with status $status after $((SECONDS - began)) s"
+	else is "who runs there, said after $((SECONDS - began)) s" "$user" tester; fi
 	mac --timeout 200 -- /bin/bash -c 'echo "print(6 * 7)" > six.swift && xcrun swiftc six.swift -o six && ./six' | tail -1 | { read -r n; is "a program built there says" "$n" 42; [ $bad = 0 ]; } || bad=1
 	is "its file's owner, outside" "$(stat -c %u:%g "$T/boxes/one/work/six")" 0:0
 	mac --timeout 150 -- /bin/bash -c "$desktop" desktop desktop.png && ok "the desktop is drawn" || wrong "no desktop"
 	mac --timeout 800 -- /bin/bash -c "$phone" phone home.png "/Volumes/SystemRoot$here/tools/appkit/home-screen.swift" &&
 		ok "the simulator's Home Screen has its icons and widgets" || wrong "no Home Screen, or icons or widgets are missing: look at boxes/one/work/home.png"
+	echo "the widgets' programs:"; widgets
 	# what the box's root can't do: each fails, and says why (a command that fails for another reason shows nothing)
 	refused() { local what=$1 why=$2 said; shift 2
 		if said=$(inside env LC_ALL=C "$@" 2>&1); then wrong "not so: $what"; elif [[ $said == *"$why"* ]]; then ok "$what"; else wrong "$what? It failed otherwise: $said"; fi; }
