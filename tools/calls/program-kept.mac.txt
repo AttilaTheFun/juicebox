@@ -1,0 +1,80 @@
+== the other program's contents
+  before: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  as another program asks: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  written: yes
+  after: status 22000201, hash the same, entitlements one with nothing in it, their second form Bad executable (or shared library), identifier No such file or directory, the signature's list first, offset 0
+  as another program asks: status 22000201, hash the same, entitlements one with nothing in it, their second form Bad executable (or shared library), identifier No such file or directory, the signature's list first, offset 0
+  status 0
+== its own contents again
+  before: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  as another program asks: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  written: yes
+  after: status 22000201, hash the same, entitlements one with nothing in it, their second form Bad executable (or shared library), identifier No such file or directory, the signature's list first, offset 0
+  as another program asks: status 22000201, hash the same, entitlements one with nothing in it, their second form Bad executable (or shared library), identifier No such file or directory, the signature's list first, offset 0
+  status 0
+== one byte of its text
+  before: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  as another program asks: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  written: yes
+  after: status 22000201, hash the same, entitlements one with nothing in it, their second form Bad executable (or shared library), identifier No such file or directory, the signature's list first, offset 0
+  as another program asks: status 22000201, hash the same, entitlements one with nothing in it, their second form Bad executable (or shared library), identifier No such file or directory, the signature's list first, offset 0
+  status 0
+== a name in its entitlements
+  before: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  as another program asks: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  written: yes
+  after: status 22000201, hash the same, entitlements one with nothing in it, their second form Bad executable (or shared library), identifier No such file or directory, the signature's list first, offset 0
+  as another program asks: status 22000201, hash the same, entitlements one with nothing in it, their second form Bad executable (or shared library), identifier No such file or directory, the signature's list first, offset 0
+  status 0
+== a byte after its end
+  before: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  as another program asks: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  written: yes
+  after: status 22000201, hash the same, entitlements one with nothing in it, their second form Bad executable (or shared library), identifier No such file or directory, the signature's list first, offset 0
+  as another program asks: status 22000201, hash the same, entitlements one with nothing in it, their second form Bad executable (or shared library), identifier No such file or directory, the signature's list first, offset 0
+  status 0
+== nothing, opened to write
+  before: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  as another program asks: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  after: status 22000201, hash the same, entitlements one with nothing in it, their second form Bad executable (or shared library), identifier No such file or directory, the signature's list first, offset 0
+  as another program asks: status 22000201, hash the same, entitlements one with nothing in it, their second form Bad executable (or shared library), identifier No such file or directory, the signature's list first, offset 0
+  status 0
+== its times
+  before: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  as another program asks: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  set: yes
+  after: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  as another program asks: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  status 0
+== its rights
+  before: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  as another program asks: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  set: yes
+  after: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  as another program asks: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  status 0
+== its name
+  before: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  as another program asks: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  renamed: yes
+  after: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  as another program asks: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  status 0
+== the other program put in its place
+  before: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  as another program asks: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  put there: yes
+  after: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  as another program asks: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  status 0
+== removed
+  before: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  as another program asks: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  removed: yes
+  after: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  as another program asks: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.first, the signature's list first, offset 0
+  status 0
+== a section with entitlements: section-alone
+  as it asks itself: status 22000201, hash the same, entitlements one with nothing in it, their second form one with nothing in it, identifier dev.juicebox.section-alone, the signature's list one with nothing in it, offset 0
+== a section with entitlements: section-too
+  as it asks itself: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.section-too, the signature's list first, offset 0

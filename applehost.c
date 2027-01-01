@@ -68,12 +68,19 @@ struct darling_applehost_interface
 	int (*get_tracer)(int* tracer);            // the process that traces this one, or 0
 	void (**thread_ports)(int port);           // bsdthread_terminate's: the ending thread's port name given back
 	void* (**user_state)(void* uc, void** call_uc); // a stopped thread's registers as a debugger sees them (user_state_hook)
-	int (*set_program_file)(int fd);           // the file this process runs, said once before it does: the server holds it
-	int (*program_file)(int pid, int* fd);     // ... and a process's, open for reading (not 0: none was said)
+	// the file this process runs, said once before it does, with its code directory's hash (four words; zeros: no signature) and
+	// the status it has by its signature (0: the system's or the simulator's own), and where in the file the signature is: the
+	// server holds them, and copies the signature aside when the file is opened for writing
+	int (*set_program_file)(int fd, uint64_t hash0, uint64_t hash1, uint64_t hash2, uint64_t hash3, unsigned status, uint64_t offset, uint64_t length);
+	// ... and a process's, the file open for reading, and whether it was opened for writing since (not 0: none was said)
+	int (*program_file)(int pid, int* fd, uint64_t* hash0, uint64_t* hash1, uint64_t* hash2, uint64_t* hash3, unsigned* status, bool* written);
 	// who answers for a process, as the server has it: its number (0: nobody), its version, and its program's file; `ended`: the
 	// one that did has ended, and the last two are what it was. pid_version: the process's own, from its audit token (0: not known).
 	// (not 0: there is no such process, or another has its number now)
-	int (*responsible_process)(int pid, unsigned pid_version, bool with_file, int* responsible, unsigned* version, bool* ended, int* fd);
+	int (*responsible_process)(int pid, unsigned pid_version, bool with_file, int* responsible, unsigned* version, bool* ended, int* fd,
+		uint64_t* hash0, uint64_t* hash1, uint64_t* hash2, uint64_t* hash3, unsigned* status);
+	// that copy, by the program's file and the hash it had at its start (not 0: there is none)
+	int (*program_signature)(int fd, uint64_t hash0, uint64_t hash1, uint64_t hash2, uint64_t hash3, int* signature);
 };
 extern const struct darling_applehost_interface* __darling_applehost_interface(void);
 static const struct darling_applehost_interface* kernel;
@@ -167,11 +174,18 @@ struct thread_entry
 
 static void patch_image_text(const struct mach_header_64* mh, uint64_t slide);
 static bool program_of(int pid, char* path, size_t room);
-static int program_open(int pid);
+// What the server was told of a program when it started (program_open)
+// (unknown: the server could not be asked, and then nothing is granted for it)
+struct program_said { bool said; union { uint8_t hash[32]; uint64_t words[4]; }; unsigned status; bool written, unknown; };
+static int program_open(int pid, struct program_said* said);
+static long program_blob(int fd, const struct program_said* said, uint32_t magic, uint8_t* out, size_t room);
+enum { ENTITLEMENTS_ROOM = 0x10000 };
+static long packed_list(const uint8_t* der, size_t length, uint8_t* out, size_t room);
+static void program_built_for(int fd, uint32_t platform_and_sdk[2]);
 static int own_file = -1; // the program's, while it is made ready to start
 static bool entitled(const char* name);
 static uint32_t code_status(int pid, uint32_t before);
-static uint32_t file_status(int fd, const char* path, uint32_t before);
+static uint32_t file_status(int fd, const char* path, uint32_t before, const struct program_said* said);
 
 // Memory for one call. (Not a buffer of the program's under a lock: the child of a fork, or a signal's handler, would wait for ever for a
 // thread that has it.)
@@ -3737,7 +3751,8 @@ static bool program_is_hardened(void)
 	static int answer;
 	if (!answer)
 	{
-		int fd = program_open(getpid());
+		struct program_said said;
+		int fd = program_open(getpid(), &said);
 		struct signature is = { 0 };
 		if (fd >= 0)
 		{
@@ -3745,8 +3760,8 @@ static bool program_is_hardened(void)
 			close(fd);
 		}
 		program_signature = is;
-		answer = (is.flags & 0x12000 /* CS_RUNTIME, CS_REQUIRE_LV */) && !entitled("com.apple.security.cs.disable-library-validation")
-			&& !entitled("com.apple.private.security.clear-library-validation") ? 1 : 2;
+		answer = said.unknown || ((is.flags & 0x12000 /* CS_RUNTIME, CS_REQUIRE_LV */) && !entitled("com.apple.security.cs.disable-library-validation")
+			&& !entitled("com.apple.private.security.clear-library-validation")) ? 1 : 2;
 	}
 	return answer == 1;
 }
@@ -4491,14 +4506,19 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			char path[1024] = "";
 			const uint32_t* token = nr == 170 ? (const uint32_t*) args[4] : NULL;
 			int pid = args[0] ? (int) args[0] : token && token[5] ? (int) token[5] : (int) getpid();
-			int fd = blob ? program_open(pid) : -1;
-			long length = signature_blob(fd, args[1] == 7 ? 0xfade7171u : args[1] == 16 ? 0xfade7172u : 0xfade0cc0u, blob, room);
+			struct program_said said = { 0 };
+			int fd = blob ? program_open(pid, &said) : -1;
+			long length = program_blob(fd, &said, args[1] == 7 ? 0xfade7171u : args[1] == 16 ? 0xfade7172u : 0xfade0cc0u, blob, room);
 			if (fd >= 0)
 				close(fd);
 			if (verbose)
 				program_of(pid, path, sizeof(path));
 			if (length > room)
 				length = 0;
+			// (the emulation's answer below is a simulator's program's: what it is entitled to stands in a section of its own, which
+			// the simulator's programs go by, and macOS' don't)
+			if (fd >= 0 && length == 0 && args[1] != 10 && !(program_platform(0) == 7 && program_platform(pid) == 7))
+				length = -1;
 			if (verbose)
 				LOG("applehost[%d]: csops %ld of process %ld (%s): %ld bytes of entitlements\n", trace_pid, args[1], args[0], path, length);
 			if (length > 0 && args[2])
@@ -4521,6 +4541,19 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				break;
 			}
 			scratch_done(blob, room);
+			if (length < 0 && args[2] && args[1] == 16 && said.written)
+			{
+				ret = -85; // EBADEXEC
+				break;
+			}
+			if (length < 0 && args[2])
+			{
+				// (none, or its file was written to since it started: an empty one, as XNU answers)
+				ret = (uint64_t) args[3] < 8 ? -34 : 0;
+				if (ret == 0)
+					memset((void*) args[2], 0, 8);
+				break;
+			}
 		}
 		if (args[1] == 6 && args[2] && (uint64_t) args[3] >= 8)
 		{
@@ -4546,18 +4579,21 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		}
 		if (args[1] == 5 && args[2] && (uint64_t) args[3] >= 20)
 		{
-			// (operation 5, the code directory's hash: 20 bytes of its SHA-256, or its SHA-1 for an old one)
+			// (operation 5, the code directory's hash: 20 bytes of its SHA-256, or its SHA-1 for an old one. As it was when the
+			// program started, whatever its file holds now)
 			const uint32_t* token = nr == 170 ? (const uint32_t*) args[4] : NULL;
-			int fd = program_open(args[0] ? (int) args[0] : token && token[5] ? (int) token[5] : (int) getpid());
+			struct program_said said;
+			int fd = program_open(args[0] ? (int) args[0] : token && token[5] ? (int) token[5] : (int) getpid(), &said);
 			uint8_t hash[32];
-			bool hashed = code_directory_hash(fd, hash);
+			memcpy(hash, said.hash, sizeof(hash));
+			bool hashed = said.said ? said.words[0] || said.words[1] || said.words[2] || said.words[3] : code_directory_hash(fd, hash);
 			if (hashed)
 			{
 				memcpy((void*) args[2], hash, 20);
 				ret = 0;
 			}
 			else
-				ret = fd >= 0 ? -2 : bsd(nr, args);
+				ret = said.unknown ? -3 /* ESRCH */ : fd >= 0 ? -2 : bsd(nr, args);
 			if (fd >= 0)
 				close(fd);
 			break;
@@ -4574,9 +4610,10 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			int pid = args[0] ? (int) args[0] : token && token[5] ? (int) token[5] : (int) getpid();
 			long length = 0;
 			const char* string = NULL;
-			int fd = directory ? program_open(pid) : -1;
+			struct program_said said = { 0 };
+			int fd = directory ? program_open(pid, &said) : -1;
 			bool there = fd >= 0;
-			length = signature_blob(fd, 0xfade0c02u, directory, room);
+			length = program_blob(fd, &said, 0xfade0c02u, directory, room);
 			if (fd >= 0)
 				close(fd);
 			if (verbose)
@@ -4956,7 +4993,9 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			int answers = 0, file = -1;
 			unsigned version;
 			bool ended;
-			if (kernel->responsible_process((int) (uint64_t) asked[0], 0, false, &answers, &version, &ended, &file) != 0)
+			struct program_said said;
+			if (kernel->responsible_process((int) (uint64_t) asked[0], 0, false, &answers, &version, &ended, &file,
+				&said.words[0], &said.words[1], &said.words[2], &said.words[3], &said.status) != 0)
 			{
 				ret = -3; // ESRCH
 				break;
@@ -4979,84 +5018,102 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		}
 		else if (args[0] && strcmp((const char*) args[0], "Quarantine") == 0 && args[1] == 0xb6 && args[2])
 		{
-			// ... and who that is (responsibility_get_attribution_for_audittoken): twenty-five words,
-			// the process asked about and its version, then where each thing goes, strings as a length's address (the room
-			// there, then what was written) and the buffer's: the program's path (+0x18, +0x20), its signing
-			// identifier (+0x30, +0x38), its team's (+0x40, +0x48), its entitlements (+0x60, +0x68), its audit
-			// token (+0x80), its process and version (+0x88, +0x90), its unique ID (+0x98), its signature's flags
-			// (+0xa0), where its code starts in its file (+0xa8), whether it is the system's (+0xc0).
+			// ... and who that is (responsibility_get_attribution_for_audittoken): twenty-five words, the process asked
+			// about and its version, then where each thing goes, what has no fixed size as its length's address (the room
+			// there, then what was written) and the buffer's: the audit token (+0x10), the program's path (+0x18, +0x20),
+			// its team (+0x30, +0x38), its signing identifier (+0x40, +0x48), its entitlements, as the kernel packs a
+			// property list (+0x60, +0x68), the platform and the SDK it was built for (+0x88, +0x90), its signature's flags
+			// (+0x98), its file's device and number (+0xa0, +0xa8) and whether it is signed (+0xc0). The others aren't known
+			// here: nothing is written there but lengths of 0.
+			// All of it is what the program was as it started, and stays so when its file is opened for writing later,
+			// or has other contents since, whether it still runs or has ended: a Mac takes nothing away here, unlike in csops'
+			// answers (tools/calls/program-answered.mac.txt). (Only the platform and the SDK aren't known any more when the
+			// file has other contents.)
 			uint64_t* asked = (uint64_t*) args[2];
 			int pid = 0, fd = -1;
 			unsigned version = 0;
 			bool ended = false;
-			if (kernel->responsible_process((int) asked[0], (unsigned) asked[1], true, &pid, &version, &ended, &fd) != 0 || pid == 0 || (ended && fd < 0))
+			struct program_said said = { 0 };
+			if (kernel->responsible_process((int) asked[0], (unsigned) asked[1], true, &pid, &version, &ended, &fd,
+				&said.words[0], &said.words[1], &said.words[2], &said.words[3], &said.status) != 0 || pid == 0 || (ended && fd < 0))
 			{
 				ret = -3; // ESRCH
 				break;
 			}
 			// (one that has ended is still who it was: its program is asked about, by its file)
+			said.said = fd >= 0;
 			if (fd < 0 && !ended)
-				fd = program_open(pid);
-			uint64_t slice = fd >= 0 ? slice_offset(fd) : 0;
-			uint32_t status = 0; // (no file to ask: nothing is said for it)
+				fd = program_open(pid, &said);
+			said.written = false;
+			uint32_t status = 0, built_for[2] = { 0 }; // (no file to ask: nothing is said for it)
 			char path[1024];
 			const long room = 0x40000;
 			uint8_t* directory = scratch(room);
+			uint8_t* packed = scratch(ENTITLEMENTS_ROOM);
+			long packed_length = 0;
 			const char* identifier = "";
+			struct stat file = { 0 };
 			path[0] = 0;
 			if (fd >= 0)
 			{
 				if (!file_path(fd, path) || strstr(path, " (deleted)"))
 					path[0] = 0;
-				status = file_status(fd, path, 0);
-				long length = directory ? signature_blob(fd, 0xfade0c02u, directory, room) : 0;
+				long length = directory && packed ? program_blob(fd, &said, 0xfade7172u, directory, room) : 0;
+				if (length > 8 && length <= room)
+					packed_length = packed_list(directory + 8, length - 8, packed, ENTITLEMENTS_ROOM);
+				length = directory ? program_blob(fd, &said, 0xfade0c02u, directory, room) : 0;
+				uint8_t now[32] = { 0 };
+				if (!code_directory_hash(fd, now) || memcmp(now, said.hash, sizeof(now)) == 0)
+					program_built_for(fd, built_for);
+				fstat(fd, &file);
 				close(fd);
 				if (length > room)
 					length = room; // (its strings are at its start)
 				if (length >= 52)
 				{
+					// (valid and signed, and of its own flags those that a program's signature may have)
+					status = 0x20000001 | (big32(directory + 12) & 0x33f02) | (said.status ? 0 : 0x4000000);
 					uint32_t at = big32(directory + 20);
 					if (at && at < (uint32_t) length && memchr(directory + at, 0, length - at))
 						identifier = (const char*) directory + at;
 				}
 			}
-			struct { int length_at, buffer_at; const char* string; } strings[] = { { 0x18, 0x20, path }, { 0x30, 0x38, identifier }, { 0x40, 0x48, "" } };
-			for (unsigned i = 0; i < 3; i++)
+			struct { int length_at, buffer_at; const void* what; uint64_t length; } things[] = {
+				{ 0x18, 0x20, path, path[0] ? strlen(path) + 1 : 0 }, { 0x30, 0x38, "", 0 },
+				{ 0x40, 0x48, identifier, identifier[0] ? strlen(identifier) + 1 : 0 }, { 0x60, 0x68, packed, (uint64_t) packed_length } };
+			for (unsigned i = 0; i < sizeof(things) / sizeof(things[0]); i++)
 			{
-				uint64_t* length = (uint64_t*) asked[strings[i].length_at / 8];
-				char* buffer = (char*) asked[strings[i].buffer_at / 8];
-				uint64_t need = strings[i].string[0] ? strlen(strings[i].string) + 1 : 0;
-				if (length && buffer && need && *length >= need)
-					memcpy(buffer, strings[i].string, need);
+				uint64_t* length = (uint64_t*) asked[things[i].length_at / 8];
+				char* buffer = (char*) asked[things[i].buffer_at / 8];
+				if (length && buffer && things[i].length && *length >= things[i].length)
+					memcpy(buffer, things[i].what, things[i].length);
 				if (length)
-					*length = need;
+					*length = things[i].length;
 			}
-			if (asked[0x60 / 8])
-				*(uint64_t*) asked[0x60 / 8] = 0; // (no entitlements said here: csops answers those)
-			// (its audit token, at +0x10 for the call that asks for the token alone, and at +0x80)
-			for (int at = 0x10; at <= 0x80; at += 0x70)
-				if (asked[at / 8])
-				{
-					uint32_t token[8] = { 0xffffffffu, 0, 0, 0, 0, (uint32_t) pid, 0, version };
-					memcpy((void*) asked[at / 8], token, sizeof(token));
-				}
+			if (asked[0x10 / 8])
+			{
+				uint32_t token[8] = { 0xffffffffu, 0, 0, 0, 0, (uint32_t) pid, 0, version }, about[34] = { 0 };
+				long a[9] = { 2 /* PROC_INFO_CALL_PIDINFO */, pid, 3 /* PROC_PIDTBSDINFO */, 0, (long) about, sizeof(about) };
+				if (bsd(336 /* proc_info */, a) == sizeof(about))
+					memcpy(token + 1, about + 5, 4 * 4); // (its user and group, and the real ones)
+				memcpy((void*) asked[0x10 / 8], token, sizeof(token));
+			}
 			if (asked[0x88 / 8])
-				*(uint32_t*) asked[0x88 / 8] = (uint32_t) pid;
+				*(uint32_t*) asked[0x88 / 8] = built_for[0];
 			if (asked[0x90 / 8])
-				*(uint32_t*) asked[0x90 / 8] = version;
+				*(uint32_t*) asked[0x90 / 8] = built_for[1];
 			if (asked[0x98 / 8])
-				*(uint64_t*) asked[0x98 / 8] = (uint64_t) pid;
+				*(uint64_t*) asked[0x98 / 8] = status;
 			if (asked[0xa0 / 8])
-				*(uint32_t*) asked[0xa0 / 8] = status; // (as csops says)
+				*(uint32_t*) asked[0xa0 / 8] = (uint32_t) file.st_dev;
 			if (asked[0xa8 / 8])
-				*(uint64_t*) asked[0xa8 / 8] = slice;
-			if (asked[0xb0 / 8])
-				*(uint64_t*) asked[0xb0 / 8] = 0;
+				*(uint64_t*) asked[0xa8 / 8] = file.st_ino;
 			if (asked[0xc0 / 8])
-				*(uint8_t*) asked[0xc0 / 8] = (status & 0x4000000 /* CS_PLATFORM_BINARY */) != 0;
-			scratch_done(directory, room);
+				*(uint8_t*) asked[0xc0 / 8] = status != 0;
+			scratch_done(packed, ENTITLEMENTS_ROOM);
 			if (verbose)
 				LOG("applehost[%d]: who answers for process %d: %d%s, %s (%s)\n", trace_pid, (int) asked[0], pid, ended ? " (what has ended)" : "", path, identifier);
+			scratch_done(directory, room);
 			ret = 0;
 		}
 		else if (args[0] && strcmp((const char*) args[0], "Quarantine") == 0 && (args[1] == 0x50 || args[1] == 0x52) && args[2])
@@ -6712,12 +6769,20 @@ static void audit_start(void)
 
 // The file that a process runs, open for reading: the one it was started from, which the server holds from then on. What a
 // program is (its signature, its entitlements, its UUID) is read from that, as a Mac's kernel has it from the program's start.
-static int program_open(int pid)
+// said: what the server was told of it then. The file can be written to later, by the program too: see program_blob.
+static int program_open(int pid, struct program_said* said)
 {
 	int fd = -1;
-	if (kernel->program_file(pid, &fd) == 0 && fd >= 0)
+	memset(said, 0, sizeof(*said));
+	int error = kernel->program_file(pid, &fd, &said->words[0], &said->words[1], &said->words[2], &said->words[3], &said->status, &said->written);
+	said->said = error == 0 && fd >= 0;
+	if (said->said)
 		return fd;
-	// (one of Darling's own, which says none)
+	memset(said, 0, sizeof(*said));
+	said->unknown = error != 3; // ESRCH: none was said. (A program that runs here can't bring that about: it is said before it starts.)
+	if (said->unknown)
+		return -1;
+	// (one of Darling's own, which says none, and has no entitlements)
 	char path[1024];
 	return program_of(pid, path, sizeof(path)) ? open(path, O_RDONLY | O_CLOEXEC) : -1;
 }
@@ -6740,89 +6805,285 @@ static uint32_t big32(const uint8_t* p)
 	return (uint32_t) p[0] << 24 | (uint32_t) p[1] << 16 | (uint32_t) p[2] << 8 | p[3];
 }
 
-// One blob of the code signature of a program's file (of its arm64e part), by its magic number: its length, with
-// the blob in `out`, or as much of its start as fits; 0 when there is none.
+// The same of a signature that begins at this place of a file.
+static long signature_blob_at(int fd, uint64_t offset, uint32_t magic, uint8_t* out, size_t room)
+{
+	uint8_t super[12 + 8 * 32];
+	if (pread(fd, super, sizeof(super), offset) < 12 || big32(super) != 0xfade0cc0)
+		return 0;
+	uint64_t at = 0;
+	long found = big32(super + 4);
+	if (magic != 0xfade0cc0) // (that one is the whole of it)
+	{
+		uint32_t blobs = big32(super + 8);
+		found = 0;
+		for (uint32_t k = 0; k < blobs && k < 32 && !found; k++)
+		{
+			uint8_t header[8];
+			at = big32(super + 12 + 8 * k + 4);
+			if (pread(fd, header, 8, offset + at) == 8 && big32(header) == magic)
+				found = big32(header + 4);
+		}
+	}
+	size_t part = (size_t) found < room ? (size_t) found : room;
+	return pread(fd, out, part, offset + at) == (ssize_t) part ? found : 0;
+}
+
+// Where in a program's file the code signature of the part that runs is, and how long; false when there is none.
 #define COMMANDS_ROOM 0x8000
-static long signature_blob(int fd, uint32_t magic, uint8_t* out, size_t room)
+static bool signature_place(int fd, uint64_t* offset, uint64_t* length)
 {
 	uint8_t* commands = fd >= 0 ? scratch(COMMANDS_ROOM) : NULL;
 	if (!commands)
-		return 0;
-	long found = 0;
+		return false;
+	bool found = false;
 	uint64_t base = slice_offset(fd); // (the part that runs)
 	struct mach_header_64 mh;
 	if (pread(fd, &mh, sizeof(mh), base) == sizeof(mh) && mh.magic == MH_MAGIC_64 && mh.sizeofcmds <= COMMANDS_ROOM
 		&& pread(fd, commands, mh.sizeofcmds, base + sizeof(mh)) == (ssize_t) mh.sizeofcmds)
 	{
 		const struct load_command* lc = (const struct load_command*) commands;
-		for (uint32_t i = 0; i < mh.ncmds && (const uint8_t*) lc + 16 <= commands + mh.sizeofcmds; i++,
+		for (uint32_t i = 0; i < mh.ncmds && (const uint8_t*) lc + 16 <= commands + mh.sizeofcmds && !found; i++,
 			lc = (const struct load_command*) ((const char*) lc + lc->cmdsize))
-		{
-			if (lc->cmd != 0x1d /* LC_CODE_SIGNATURE */ || lc->cmdsize < 16)
-				continue;
-			uint32_t offset = ((const uint32_t*) lc)[2];
-			uint8_t super[12 + 8 * 32];
-			if (pread(fd, super, sizeof(super), base + offset) < 12 || big32(super) != 0xfade0cc0)
-				break;
-			if (magic == 0xfade0cc0)
+			if (lc->cmd == 0x1d /* LC_CODE_SIGNATURE */ && lc->cmdsize >= 16)
 			{
-				// (the whole of it)
-				found = big32(super + 4);
-				size_t part = (size_t) found < room ? (size_t) found : room;
-				if (pread(fd, out, part, base + offset) != (ssize_t) part)
-					found = 0;
-				break;
+				*offset = base + ((const uint32_t*) lc)[2];
+				*length = ((const uint32_t*) lc)[3];
+				found = true;
 			}
-			uint32_t blobs = big32(super + 8);
-			for (uint32_t k = 0; k < blobs && k < 32; k++)
-			{
-				uint32_t at = big32(super + 12 + 8 * k + 4);
-				uint8_t header[8];
-				if (pread(fd, header, 8, base + offset + at) != 8 || big32(header) != magic)
-					continue;
-				found = big32(header + 4);
-				size_t part = (size_t) found < room ? (size_t) found : room;
-				if (pread(fd, out, part, base + offset + at) != (ssize_t) part)
-					found = 0;
-				break;
-			}
-			break;
-		}
 	}
 	scratch_done(commands, COMMANDS_ROOM);
 	return found;
 }
 
-// Whether the signature of a program's file grants it an entitlement (a property list: the key, and <true/> after it).
-static bool program_entitled(int fd, const char* name)
+// One blob of the code signature of a program's file, by its magic number: its length, with the blob in `out`, or as much of its
+// start as fits; 0 when there is none.
+static long signature_blob(int fd, uint32_t magic, uint8_t* out, size_t room)
 {
-	const long room = 0x10000;
-	char* list = scratch(room);
-	char key[256];
-	bool found = false;
-	long length = list ? signature_blob(fd, 0xfade7171u, (uint8_t*) list, room - 1) : 0;
-	if (length > 8 && length < room)
+	uint64_t offset, length;
+	return signature_place(fd, &offset, &length) ? signature_blob_at(fd, offset, magic, out, room) : 0;
+}
+
+// A blob of a whole signature, if that is the one of a running program as it started: its code directory has the hash that the
+// server was told then, and the two forms of the entitlements the hashes that this directory gives for them. -1: it isn't.
+static long blob_as_started(const uint8_t* whole, long length, const struct program_said* said, uint32_t magic, uint8_t* out, size_t room)
+{
+	long found = -1;
+	const uint8_t* directory = NULL;
+	const uint8_t* wanted = magic == 0xfade0cc0u ? whole : NULL;
+	uint32_t directory_length = 0;
+	for (uint32_t k = 0; length >= 12 && k < big32(whole + 8) && k < 32 && 12 + 8 * ((long) k + 1) <= length; k++)
 	{
-		list[length] = 0;
-		snprintf(key, sizeof(key), "<key>%s</key>", name);
-		const char* at = strstr(list + 8, key); // (after the blob's own header)
-		if (at)
+		uint64_t at = big32(whole + 12 + 8 * k + 4);
+		if (at + 8 > (uint64_t) length || big32(whole + at + 4) < 8 || at + big32(whole + at + 4) > (uint64_t) length)
+			continue;
+		if (!directory && big32(whole + at) == 0xfade0c02u)
+			directory = whole + at, directory_length = big32(whole + at + 4);
+		if (!wanted && big32(whole + at) == magic)
+			wanted = whole + at;
+	}
+	uint8_t hash[32] = { 0 };
+	if (directory && directory_length >= 44)
+		signed_hash(directory[37], directory, directory_length, hash);
+	else
+		wanted = NULL;
+	if (memcmp(hash, said->hash, sizeof(hash)) != 0)
+		return -1;
+	found = wanted ? (long) big32(wanted + 4) : 0;
+	if (wanted && (magic == 0xfade7171u || magic == 0xfade7172u))
+	{
+		uint32_t slot = magic == 0xfade7171u ? 5 : 7, hashes = big32(directory + 16), each = directory[36];
+		if (each < 20 || each > 32 || big32(directory + 24) < slot || hashes < 44 + slot * each || hashes > directory_length)
+			return -1;
+		signed_hash(directory[37], wanted, (uint32_t) found, hash);
+		if (memcmp(hash, directory + hashes - slot * each, each) != 0)
+			return -1;
+	}
+	if (found > 0)
+		memcpy(out, wanted, (size_t) found < room ? (size_t) found : room);
+	return found;
+}
+
+// The same of a running program's file, but only as its signature was when the program started. The file can have other contents
+// since; then it is the copy that the server made before they were written. Each of the two counts only with the hash that the
+// server was told at the start, and what is given is what was checked: it is all of one reading.
+// -1: nothing can be said; or, for the program itself, its file was opened for writing. On a Mac that is enough: such a program has
+// no entitlements and no identifier, while its hash, its status and the whole signature stay. (Who answers for another keeps them
+// all: there `written` is not set.)
+static long program_blob(int fd, const struct program_said* said, uint32_t magic, uint8_t* out, size_t room)
+{
+	if (said->unknown)
+		return -1;
+	if (!said->said) // (one of Darling's own programs)
+		return fd >= 0 && (magic == 0xfade7171u || magic == 0xfade7172u) ? -1 : signature_blob(fd, magic, out, room);
+	if (said->written && magic != 0xfade0cc0u)
+		return -1;
+	const long most = 0x1100000; // (a directory for a program of 2 GB, and what else is in a signature)
+	uint8_t* whole = scratch(most);
+	if (!whole)
+		return -1;
+	long length = signature_blob(fd, 0xfade0cc0u, whole, most);
+	long found = length > most ? -1 : blob_as_started(whole, length, said, magic, out, room);
+	int kept = -1;
+	if (found < 0 && kernel->program_signature(fd, said->words[0], said->words[1], said->words[2], said->words[3], &kept) == 0 && kept >= 0)
+	{
+		length = signature_blob_at(kept, 0, 0xfade0cc0u, whole, most);
+		found = length > most ? -1 : blob_as_started(whole, length, said, magic, out, room);
+		close(kept);
+	}
+	scratch_done(whole, most);
+	return found;
+}
+
+// The entitlements that the signature of a program's file grants it: the property list as a string, empty when there are none.
+static char* program_list(int fd, const struct program_said* said)
+{
+	char* list = scratch(ENTITLEMENTS_ROOM);
+	long length = list ? program_blob(fd, said, 0xfade7171u, (uint8_t*) list, ENTITLEMENTS_ROOM - 1) : 0;
+	if (list && length > 8 && length < ENTITLEMENTS_ROOM)
+	{
+		memmove(list, list + 8, length - 8); // (after the blob's own header)
+		list[length - 8] = 0;
+	}
+	else if (list)
+		list[0] = 0;
+	return list;
+}
+
+// The same as the kernel packs a property list (XNU's OSSerializeBinary), made from the form that a signature has them in as DER:
+// its length, 0 when there are none or it isn't such a form. Every thing is a word, its kind in the high byte and its size or
+// count in the others, the highest bit set for the last one of what holds it, and then what it holds, in whole words.
+struct packing { uint8_t* out; size_t room, used; bool bad; };
+static void pack(struct packing* to, uint32_t word, const void* what, size_t length)
+{
+	size_t whole = 4 + ((length + 3) & ~(size_t) 3);
+	if (to->bad || length > ENTITLEMENTS_ROOM || to->used + whole > to->room)
+	{
+		to->bad = true;
+		return;
+	}
+	memset(to->out + to->used, 0, whole);
+	memcpy(to->out + to->used, &word, 4);
+	memcpy(to->out + to->used + 4, what, length);
+	to->used += whole;
+}
+
+// One thing of DER at *at, before the end: its tag, with where it starts and its length, and *at after it; 0 when it isn't whole.
+static uint8_t der_next(const uint8_t** at, const uint8_t* end, const uint8_t** start, size_t* length)
+{
+	const uint8_t* p = *at;
+	if (end - p < 2)
+		return 0;
+	uint8_t tag = *p++;
+	size_t size = *p++;
+	if (size & 0x80)
+	{
+		unsigned bytes = size & 0x7f;
+		if (bytes < 1 || bytes > 3 || end - p < (long) bytes)
+			return 0;
+		for (size = 0; bytes; bytes--)
+			size = size << 8 | *p++;
+	}
+	if (size > (size_t) (end - p))
+		return 0;
+	*start = p;
+	*length = size;
+	*at = p + size;
+	return tag;
+}
+
+static void pack_der(struct packing* to, uint8_t tag, const uint8_t* start, size_t length, uint32_t last, int depth)
+{
+	const uint8_t* end = start + length;
+	const uint8_t* at = start;
+	const uint8_t* thing;
+	size_t size;
+	if (tag == 0x01 && length == 1)
+		pack(to, last | 0x0b000000 | (start[0] != 0), "", 0);
+	else if (tag == 0x02 && length >= 1 && length <= 8)
+	{
+		int64_t number = (int8_t) start[0];
+		for (size_t i = 1; i < length; i++)
+			number = (int64_t) ((uint64_t) number << 8 | start[i]);
+		pack(to, last | 0x04000000 | 64, &number, 8);
+	}
+	else if (tag == 0x0c)
+		pack(to, last | 0x09000000 | (uint32_t) length, start, length);
+	else if (tag == 0x04)
+		pack(to, last | 0x0a000000 | (uint32_t) length, start, length);
+	else if ((tag == 0x30 || tag == 0xb0) && depth < 16)
+	{
+		uint32_t count = 0;
+		while (at < end && der_next(&at, end, &thing, &size))
+			count++;
+		if (at != end)
+			to->bad = true;
+		pack(to, last | (tag == 0x30 ? 0x02000000 : 0x01000000) | count, "", 0);
+		at = start;
+		for (uint32_t i = 1; i <= count && !to->bad; i++)
 		{
-			at += strlen(key);
-			while (*at == ' ' || *at == '\t' || *at == '\n' || *at == '\r')
-				at++;
-			found = strncmp(at, "<true/>", 7) == 0;
+			uint8_t kind = der_next(&at, end, &thing, &size);
+			if (tag == 0xb0)
+			{
+				// (a pair: the key, and what it has)
+				const uint8_t* pair = thing;
+				const uint8_t* pair_end = thing + size;
+				char key[256] = "";
+				if (kind != 0x30 || der_next(&pair, pair_end, &thing, &size) != 0x0c || size >= sizeof(key))
+				{
+					to->bad = true;
+					break;
+				}
+				memcpy(key, thing, size);
+				pack(to, 0x08000000 | (uint32_t) (size + 1), key, size + 1);
+				kind = der_next(&pair, pair_end, &thing, &size);
+			}
+			pack_der(to, kind, thing, size, i == count ? 0x80000000u : 0, depth + 1);
 		}
 	}
-	scratch_done(list, room);
-	return found;
+	else
+		to->bad = true;
+}
+
+static long packed_list(const uint8_t* der, size_t length, uint8_t* out, size_t room)
+{
+	const uint8_t* at = der;
+	const uint8_t* start;
+	size_t size;
+	struct packing to = { out, room, 0, false };
+	if (der_next(&at, der + length, &start, &size) != 0x70) // (an application's 16: a version and the list)
+		return 0;
+	const uint8_t* end = start + size;
+	at = start;
+	if (der_next(&at, end, &start, &size) != 0x02 || der_next(&at, end, &start, &size) != 0xb0)
+		return 0;
+	pack(&to, 0xd3, "", 0);
+	pack_der(&to, 0xb0, start, size, 0x80000000u, 0);
+	return to.bad ? 0 : (long) to.used;
+}
+
+// Whether one of them is there (the key, and <true/> after it).
+static bool list_grants(const char* list, const char* name)
+{
+	char key[256];
+	snprintf(key, sizeof(key), "<key>%s</key>", name);
+	const char* at = list ? strstr(list, key) : NULL;
+	if (!at)
+		return false;
+	at += strlen(key);
+	while (*at == ' ' || *at == '\t' || *at == '\n' || *at == '\r')
+		at++;
+	return strncmp(at, "<true/>", 7) == 0;
 }
 
 // Whether this program's does.
 static bool entitled(const char* name)
 {
-	int fd = program_open(getpid());
-	bool found = program_entitled(fd, name);
+	struct program_said said;
+	int fd = program_open(getpid(), &said);
+	char* list = program_list(fd, &said);
+	bool found = list_grants(list, name);
+	scratch_done(list, ENTITLEMENTS_ROOM);
 	if (fd >= 0)
 		close(fd);
 	return found;
@@ -6830,7 +7091,7 @@ static bool entitled(const char* name)
 
 // A running program's status (csops, operation 0): what the signature of the file it was started from says, as on macOS 27.0.1
 // (tools/calls/code-status.mac.txt). before: the emulation's answer, which stands for the system's programs and the simulator's.
-static uint32_t file_status(int fd, const char* path, uint32_t before)
+static uint32_t file_status(int fd, const char* path, uint32_t before, const struct program_said* said)
 {
 	enum { VALID = 1, GET_TASK_ALLOW = 4, FORCED_LV = 0x10, HARD = 0x100, KILL = 0x200, ENFORCEMENT = 0x1000, REQUIRE_LV = 0x2000, ENTITLEMENTS = 0x4000,
 		RUNTIME = 0x10000, PLATFORM_DYLD = 0x2000000, PLATFORM = 0x4000000, SIGNED = 0x20000000 };
@@ -6842,27 +7103,43 @@ static uint32_t file_status(int fd, const char* path, uint32_t before)
 	uint32_t status = VALID | KILL | PLATFORM_DYLD | SIGNED | (is.flags & 0x33900);
 	if (is.apples_tool)
 		return status | PLATFORM | ENTITLEMENTS;
+	char* list = program_list(fd, said);
 	if (is.flags & RUNTIME)
 	{
-		bool writes_code = program_entitled(fd, "com.apple.security.cs.allow-unsigned-executable-memory");
-		bool unprotected = program_entitled(fd, "com.apple.security.cs.disable-executable-page-protection");
+		bool writes_code = list_grants(list, "com.apple.security.cs.allow-unsigned-executable-memory");
+		bool unprotected = list_grants(list, "com.apple.security.cs.disable-executable-page-protection");
 		status |= (unprotected ? 0 : HARD) | (unprotected || writes_code ? 0 : ENFORCEMENT);
-		if (!(is.flags & REQUIRE_LV) && !program_entitled(fd, "com.apple.security.cs.disable-library-validation"))
+		if (!(is.flags & REQUIRE_LV) && !list_grants(list, "com.apple.security.cs.disable-library-validation"))
 			status |= FORCED_LV;
 	}
-	if (program_entitled(fd, "com.apple.security.get-task-allow") || program_entitled(fd, "get-task-allow"))
+	if (list_grants(list, "com.apple.security.get-task-allow") || list_grants(list, "get-task-allow"))
 		status |= GET_TASK_ALLOW;
+	scratch_done(list, ENTITLEMENTS_ROOM);
 	return status;
+}
+// This program's file as it is now: its code directory's hash, its status (0: one of the system's or the simulator's), its times
+static void own_as_it_is(struct program_said* is, struct file_key* key)
+{
+	char path[1024];
+	file_key(own_file, key);
+	if (!code_directory_hash(own_file, is->hash))
+		memset(is->hash, 0, sizeof(is->hash));
+	bool whose = file_path(own_file, path);
+	is->status = whose && (is_system_file(path) || strstr(path, "/RuntimeRoot/")) ? 0 : file_status(own_file, whose ? path : "", 0, is);
 }
 static uint32_t code_status(int pid, uint32_t before)
 {
 	char path[1024];
-	int fd = program_open(pid);
+	struct program_said said;
+	int fd = program_open(pid, &said);
+	if (said.unknown)
+		return 0;
 	if (fd < 0) // (a program of the kernel's, or one that has just ended)
 		return before | 0x24000001 /* valid, the system's, signed */;
-	if (!program_of(pid, path, sizeof(path)))
+	if (!said.status && !program_of(pid, path, sizeof(path)))
 		path[0] = 0;
-	uint32_t status = file_status(fd, path, before);
+	// (as it was when the program started, whatever its file holds now)
+	uint32_t status = said.status ? said.status : file_status(fd, path, before, &said);
 	close(fd);
 	return status;
 }
@@ -7015,7 +7292,8 @@ static uint64_t slice_offset(int fd)
 
 static uint64_t program_offset(int pid)
 {
-	int fd = program_open(pid);
+	struct program_said said;
+	int fd = program_open(pid, &said);
 	if (fd < 0)
 		return 0;
 	uint64_t base = slice_offset(fd);
@@ -7025,7 +7303,8 @@ static uint64_t program_offset(int pid)
 
 static void program_uuid(int pid, uint8_t* uuid)
 {
-	int fd = program_open(pid ? pid : (int) getpid());
+	struct program_said said;
+	int fd = program_open(pid ? pid : (int) getpid(), &said);
 	if (fd < 0)
 		return;
 	uint64_t base = slice_offset(fd);
@@ -7047,15 +7326,10 @@ static void program_uuid(int pid, uint8_t* uuid)
 	close(fd);
 }
 
-// The platform a program was built for, as its build version says (LC_BUILD_VERSION; the older LC_VERSION_MIN
-// commands for what has none): 1 macOS, 2 iOS, 6 Mac Catalyst, 7 the iOS simulator and so on. macOS for a program
-// that says nothing.
-static uint32_t program_platform(int pid)
+// The platform and the SDK a program was built for, as its build version says (LC_BUILD_VERSION; the older LC_VERSION_MIN
+// commands for what has none): 1 macOS, 2 iOS, 6 Mac Catalyst, 7 the iOS simulator and so on. What its file doesn't say stays.
+static void program_built_for(int fd, uint32_t platform_and_sdk[2])
 {
-	uint32_t platform = 1;
-	int fd = program_open(pid ? pid : (int) getpid());
-	if (fd < 0)
-		return platform;
 	uint64_t base = slice_offset(fd);
 	struct mach_header_64 mh;
 	uint8_t* commands = scratch(COMMANDS_ROOM);
@@ -7066,22 +7340,32 @@ static uint32_t program_platform(int pid)
 		for (uint32_t i = 0; i < mh.ncmds && (const uint8_t*) lc + 24 <= commands + mh.sizeofcmds; i++,
 			lc = (const struct load_command*) ((const char*) lc + lc->cmdsize))
 		{
-			if (lc->cmd == 0x32 /* LC_BUILD_VERSION */)
-			{
-				memcpy(&platform, (const uint8_t*) lc + 8, 4);
+			const bool build = lc->cmd == 0x32 /* LC_BUILD_VERSION */;
+			const uint32_t older = lc->cmd == 0x24 /* LC_VERSION_MIN_MACOSX */ ? 1 : lc->cmd == 0x25 /* _IPHONEOS */ ? 2 : lc->cmd == 0x2f /* _TVOS */ ? 3 : lc->cmd == 0x30 /* _WATCHOS */ ? 4 : 0;
+			if (build)
+				memcpy(platform_and_sdk, (const uint8_t*) lc + 8, 4);
+			else if (older)
+				platform_and_sdk[0] = older;
+			if (build || older)
+				memcpy(platform_and_sdk + 1, (const uint8_t*) lc + (build ? 16 : 12), 4);
+			if (build)
 				break;
-			}
-			if (lc->cmd == 0x25 /* LC_VERSION_MIN_IPHONEOS */)
-				platform = 2;
-			else if (lc->cmd == 0x2f /* LC_VERSION_MIN_TVOS */)
-				platform = 3;
-			else if (lc->cmd == 0x30 /* LC_VERSION_MIN_WATCHOS */)
-				platform = 4;
 		}
 	}
 	scratch_done(commands, COMMANDS_ROOM);
+}
+
+// The platform of a running one: macOS for a program that says nothing.
+static uint32_t program_platform(int pid)
+{
+	uint32_t built_for[2] = { 1, 0 };
+	struct program_said said;
+	int fd = program_open(pid ? pid : (int) getpid(), &said);
+	if (fd < 0)
+		return built_for[0];
+	program_built_for(fd, built_for);
 	close(fd);
-	return platform;
+	return built_for[0];
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -7792,7 +8076,12 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 		return 71;
 	}
 	// (the very file that was mapped, before anybody can ask about the process or stop it)
-	if (kernel->set_program_file(own_file) != 0)
+	struct program_said own = { .said = true };
+	struct file_key own_key = { 0 };
+	own_as_it_is(&own, &own_key);
+	uint64_t signature_offset = 0, signature_length = 0;
+	signature_place(own_file, &signature_offset, &signature_length);
+	if (kernel->set_program_file(own_file, own.words[0], own.words[1], own.words[2], own.words[3], own.status, signature_offset, signature_length) != 0)
 	{
 		last_words("process %ld does not run: the server doesn't take the file of %s\n", linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */), path);
 		return 71;
@@ -7877,6 +8166,14 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 #endif
 	// (after the server knows the process, as a Mac's is there while the person is asked: `open` returns)
 	signature_check_program(own_file, path);
+	{
+		// (what was looked at is what the server was told)
+		struct program_said now = { .said = true };
+		struct file_key key = { 0 };
+		own_as_it_is(&now, &key);
+		if (key.key != own_key.key || memcmp(now.hash, own.hash, sizeof(now.hash)) != 0 || now.status != own.status)
+			signature_kill("%s was written to while it started%.*s", path, "", 0);
+	}
 	quarantine_hold(own_file, path);
 	long tid = linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid);
 	struct thread_entry* t = thread_entry(tid, true);

@@ -1,0 +1,9 @@
+== a simulator's program: plain
+  as it asks itself: status 22000201, hash the same, entitlements one with nothing in it, their second form one with nothing in it, identifier dev.juicebox.plain, the signature's list one with nothing in it, offset 0
+  as another program asks: status 22000201, hash the same, entitlements one with nothing in it, their second form one with nothing in it, identifier dev.juicebox.plain, the signature's list one with nothing in it, offset 0
+== a simulator's program: section-alone
+  as it asks itself: status 22000201, hash the same, entitlements section, their second form one with nothing in it, identifier dev.juicebox.section-alone, the signature's list one with nothing in it, offset 0
+  as another program asks: status 22000201, hash the same, entitlements one with nothing in it, their second form one with nothing in it, identifier dev.juicebox.section-alone, the signature's list one with nothing in it, offset 0
+== a simulator's program: section-too
+  as it asks itself: status 22000201, hash the same, entitlements section, their second form first, identifier dev.juicebox.section-too, the signature's list first, offset 0
+  as another program asks: status 22000201, hash the same, entitlements first, their second form first, identifier dev.juicebox.section-too, the signature's list first, offset 0

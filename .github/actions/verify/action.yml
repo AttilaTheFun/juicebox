@@ -93,10 +93,12 @@ runs:
         juicebox-ci run --timeout 120 -- tools/calls/birth-time.sh
         juicebox-ci run --timeout 120 -- tools/calls/entitlements.sh
         juicebox-ci run --timeout 120 -- tools/calls/program-identity.sh
+        juicebox-ci run --timeout 120 -- tools/calls/program-kept.sh
+        juicebox-ci run --timeout 60 -- tools/calls/program-answered.sh
         juicebox-ci run --timeout 120 -- tools/calls/responsible.sh
         tools/calls/responsible-number.sh
         juicebox-ci run --root --timeout 120 -- /bin/bash -c 'xcrun clang -O1 -o /tmp/suspender-ended tools/calls/suspender-ended.c && /tmp/suspender-ended'
-        juicebox-ci run --root --timeout 120 -- /bin/bash -c 'xcrun clang -O1 -o /tmp/suspended-memory tools/calls/suspended-memory.c && /tmp/suspended-memory 10000'
+        tools/calls/suspended-memory.sh
         juicebox-ci run --timeout 120 -- tools/calls/unix-peer.sh
         juicebox-ci run --timeout 120 -- tools/calls/unix-peer-pid.sh
         juicebox-ci run --timeout 360 -- tools/calls/quarantine.sh
@@ -111,7 +113,7 @@ runs:
         case $(head -1 /etc/ci-image) in local/ci:3[23]\ *) wait=--wait ;; *) wait= ;; esac
         juicebox-ci run --timeout 120 -- tools/calls/launch-list.sh $wait
         juicebox-ci run --timeout 240 -- /bin/bash -c 'xcrun swiftc -O -o /tmp/window-shadows tools/appkit/window-shadows.swift && /tmp/window-shadows'
-        juicebox-ci run --timeout 700 -- /bin/bash -c 'U=$(xcrun simctl list devices available | grep "iPhone 17 (" | head -1 | grep -oE "[0-9A-F-]{36}"); xcrun simctl boot "$U"; xcrun simctl bootstatus "$U" > /dev/null; tools/calls/interrupted-sim.sh "$U" 20 && tools/calls/entitlements.sh --simulator "$U" && tools/calls/simulator-cache.sh; r=$?; xcrun simctl shutdown "$U"; exit $r'
+        juicebox-ci run --timeout 700 -- /bin/bash -c 'U=$(xcrun simctl list devices available | grep "iPhone 17 (" | head -1 | grep -oE "[0-9A-F-]{36}"); xcrun simctl boot "$U"; xcrun simctl bootstatus "$U" > /dev/null; tools/calls/interrupted-sim.sh "$U" 20 && tools/calls/entitlements.sh --simulator "$U" && tools/calls/program-kept.sh --simulator "$U" && tools/calls/simulator-cache.sh; r=$?; xcrun simctl shutdown "$U"; exit $r'
         check 60 tools/surfaces/surface-unmap.c -framework IOSurface -framework CoreFoundation
         check 120 tools/metal/buffers-freed.m -framework Foundation -framework Metal
         check 240 tools/metal/own-memory.m -framework Foundation -framework Metal
