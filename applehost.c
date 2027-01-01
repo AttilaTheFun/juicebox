@@ -4039,11 +4039,26 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			changed_pages_again((uint64_t) args[0], (uint64_t) args[1], false);
 		break;
 	case SYS_shared_region_check_np:
-		// the cache is mapped, at its own address. (-1 is not an address: dyld says it is done with
-		// map_with_linking_np; NULL neither: it gives its shared region up.)
-		if (args[0] && args[0] != -1)
-			*(uint64_t*) args[0] = cache_base;
-		ret = 0;
+		// Where the cache is mapped: at its own address. (-1 is not an address: dyld says it is done with
+		// map_with_linking_np.) NULL: the process gives the cache up, as dyld does before it starts the simulator's own.
+		// It has none from then on: who looks at its memory (`sample`) must not take it for a process with the Mac's.
+		if (!cache_size)
+			ret = -22; // EINVAL: no cache (given up)
+		else if (args[0])
+		{
+			if (args[0] != -1)
+				*(uint64_t*) args[0] = cache_base;
+			ret = 0;
+		}
+		else
+		{
+			ret = 0;
+			if (mc->pc < cache_base || mc->pc >= cache_base + cache_size) // (code of the cache's own couldn't go on)
+			{
+				ret = linux_syscall((long) cache_base, (long) cache_size, 0, 0, 0, 0, LINUX_NR_munmap);
+				cache_size = ret == 0 ? 0 : cache_size;
+			}
+		}
 		break;
 	case SYS_objc_bp_assist_cfg_np:
 		ret = -78; // ENOSYS: no branch predictor to configure for objc_msgSend
