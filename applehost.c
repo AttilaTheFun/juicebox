@@ -170,6 +170,7 @@ static int program_open(int pid);
 static int own_file = -1; // the program's, while it is made ready to start
 static bool entitled(const char* name);
 static uint32_t code_status(int pid, uint32_t before);
+static uint32_t file_status(int fd, const char* path, uint32_t before);
 
 // Memory for one call. (Not a buffer of the program's under a lock: the child of a fork, or a signal's handler, would wait for ever for a
 // thread that has it.)
@@ -4981,6 +4982,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			if (fd < 0 && !ended)
 				fd = program_open(pid);
 			uint64_t slice = fd >= 0 ? slice_offset(fd) : 0;
+			uint32_t status = 0; // (no file to ask: nothing is said for it)
 			char path[1024];
 			const long room = 0x40000;
 			uint8_t* directory = scratch(room);
@@ -4990,6 +4992,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			{
 				if (!file_path(fd, path) || strstr(path, " (deleted)"))
 					path[0] = 0;
+				status = file_status(fd, path, 0);
 				long length = directory ? signature_blob(fd, 0xfade0c02u, directory, room) : 0;
 				close(fd);
 				if (length > room)
@@ -5028,13 +5031,13 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			if (asked[0x98 / 8])
 				*(uint64_t*) asked[0x98 / 8] = (uint64_t) pid;
 			if (asked[0xa0 / 8])
-				*(uint32_t*) asked[0xa0 / 8] = code_status(pid, 0); // (as csops says)
+				*(uint32_t*) asked[0xa0 / 8] = status; // (as csops says)
 			if (asked[0xa8 / 8])
 				*(uint64_t*) asked[0xa8 / 8] = slice;
 			if (asked[0xb0 / 8])
 				*(uint64_t*) asked[0xb0 / 8] = 0;
 			if (asked[0xc0 / 8])
-				*(uint8_t*) asked[0xc0 / 8] = 1;
+				*(uint8_t*) asked[0xc0 / 8] = (status & 0x4000000 /* CS_PLATFORM_BINARY */) != 0;
 			scratch_done(directory, room);
 			if (verbose)
 				LOG("applehost[%d]: who answers for process %d: %d%s, %s (%s)\n", trace_pid, (int) asked[0], pid, ended ? " (what has ended)" : "", path, identifier);
@@ -6811,28 +6814,18 @@ static bool entitled(const char* name)
 
 // A running program's status (csops, operation 0): what the signature of the file it was started from says, as on macOS 27.0.1
 // (tools/calls/code-status.mac.txt). before: the emulation's answer, which stands for the system's programs and the simulator's.
-static uint32_t code_status(int pid, uint32_t before)
+static uint32_t file_status(int fd, const char* path, uint32_t before)
 {
 	enum { VALID = 1, GET_TASK_ALLOW = 4, FORCED_LV = 0x10, HARD = 0x100, KILL = 0x200, ENFORCEMENT = 0x1000, REQUIRE_LV = 0x2000, ENTITLEMENTS = 0x4000,
 		RUNTIME = 0x10000, PLATFORM_DYLD = 0x2000000, PLATFORM = 0x4000000, SIGNED = 0x20000000 };
-	char path[1024];
-	int fd = program_open(pid);
-	if (fd < 0) // (a program of the kernel's, or one that has just ended)
+	if (is_system_file(path) || strstr(path, "/RuntimeRoot/"))
 		return before | VALID | PLATFORM | SIGNED;
-	if (program_of(pid, path, sizeof(path)) && (is_system_file(path) || strstr(path, "/RuntimeRoot/")))
-	{
-		close(fd);
-		return before | VALID | PLATFORM | SIGNED;
-	}
 	struct signature is = { 0 };
 	signature_of(fd, &is);
 	// (the signature's own flags that a running program keeps: hard, restrict, enforcement, library validation, the hardened runtime, the linker's)
 	uint32_t status = VALID | KILL | PLATFORM_DYLD | SIGNED | (is.flags & 0x33900);
 	if (is.apples_tool)
-	{
-		close(fd);
 		return status | PLATFORM | ENTITLEMENTS;
-	}
 	if (is.flags & RUNTIME)
 	{
 		bool writes_code = program_entitled(fd, "com.apple.security.cs.allow-unsigned-executable-memory");
@@ -6843,6 +6836,17 @@ static uint32_t code_status(int pid, uint32_t before)
 	}
 	if (program_entitled(fd, "com.apple.security.get-task-allow") || program_entitled(fd, "get-task-allow"))
 		status |= GET_TASK_ALLOW;
+	return status;
+}
+static uint32_t code_status(int pid, uint32_t before)
+{
+	char path[1024];
+	int fd = program_open(pid);
+	if (fd < 0) // (a program of the kernel's, or one that has just ended)
+		return before | 0x24000001 /* valid, the system's, signed */;
+	if (!program_of(pid, path, sizeof(path)))
+		path[0] = 0;
+	uint32_t status = file_status(fd, path, before);
 	close(fd);
 	return status;
 }
