@@ -18,7 +18,8 @@ jobs:
     # (a fork's code never runs on Nimbus)
     if: github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
     runs-on: [self-hosted, ci]
-    timeout-minutes: 60
+    # 40 to 48 on a quiet Mac, over 60 on a full one. Back to 60 once each part has its own limit.
+    timeout-minutes: 90
     env:
       JOBS: "8"
     steps:
