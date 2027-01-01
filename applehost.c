@@ -3239,11 +3239,11 @@ static bool quarantine_refuses_program(const char* path)
 
 static bool file_path(int fd, char path[1024]);
 
-// The outermost bundle a file is in, or false: a folder called .app, or one with any other ending that has a Contents/MacOS, a
-// Contents/Info.plist or an Info.plist in it.
-static bool outermost_bundle(const char* file, char bundle[1048])
+// The outermost bundle a file is in, or false: a folder whose name ends in .app, or one with any other ending that has a
+// Contents/MacOS or an Info.plist where an app, a flat bundle or a framework has it.
+static bool outermost_bundle(const char* file, char bundle[1072])
 {
-	static const char* const inside[] = { "/Contents/MacOS", "/Contents/Info.plist", "/Info.plist" };
+	static const char* const inside[] = { "/Contents/MacOS", "/Contents/Info.plist", "/Info.plist", "/Versions/Current/Resources/Info.plist" };
 	for (const char *name = file, *end; *name == '/' && (end = strchr(name + 1, '/')); name = end)
 	{
 		const char* ending = end;
@@ -3254,7 +3254,7 @@ static bool outermost_bundle(const char* file, char bundle[1048])
 			continue;
 		memcpy(bundle, file, length);
 		bundle[length] = 0;
-		if (end - ending == 4 && memcmp(ending, ".app", 4) == 0)
+		if (end - ending == 4 && (ending[1] | 32) == 'a' && (ending[2] | 32) == 'p' && (ending[3] | 32) == 'p')
 			return true;
 		for (unsigned i = 0; i < sizeof(inside) / sizeof(inside[0]); i++)
 		{
@@ -3274,7 +3274,7 @@ static bool outermost_bundle(const char* file, char bundle[1048])
 // outermost bundle's, however the program was started, and the program's own only outside any (tools/calls/quarantine-bundle.sh).
 static void quarantine_hold(int fd, const char* path)
 {
-	char file[1024], bundle[1048];
+	char file[1024], bundle[1072];
 	const char* what = file_path(fd, file) ? file : path;
 	if (outermost_bundle(what, bundle))
 		what = bundle;

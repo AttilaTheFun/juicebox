@@ -63,3 +63,14 @@ a flagged app in Out.framework that isn't: waits
 a flagged app in Out/Contents that isn't: waits
 only the app's Contents folder flagged: runs
 a flagged program right in a .app that isn't: runs
+a program right in a flagged A.APP: waits
+a program right in a flagged A.App: waits
+a program right in a flagged .app: runs
+in Contents/MacOS of a flagged A.app.old, no Info.plist: waits
+in Contents/MacOS of a flagged .APP, no Info.plist: runs
+in Versions/A of a flagged A.framework, with Versions/Current and its Info.plist: waits
+in Versions/A of a flagged A.old, with Versions/Current and its Info.plist: waits
+in Versions/A of a flagged A, with Versions/Current and its Info.plist: runs
+the same without Versions/Current: runs
+the same with a link to its Resources instead: runs
+the same with Versions/Current and no Info.plist: runs

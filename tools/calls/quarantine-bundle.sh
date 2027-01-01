@@ -56,4 +56,11 @@ bare A.xyz; echo '<plist version="1.0"><dict><key>CFBundleExecutable</key><strin
 for e in Out.app Out.app/Contents Out.xyz Out.xyz/Contents Out.framework Out/Contents; do in_out $e; q "$D/$e/In.app"; start "a flagged app in $e that isn't" "$D/$e/In.app/Contents/MacOS/app"; done
 app A.app; q "$D/A.app/Contents"; start "only the app's Contents folder flagged" "$D/A.app/Contents/MacOS/app"
 bare A.app; q "$D/A.app/app"; start "a flagged program right in a .app that isn't" "$D/A.app/app"
+for e in A.APP A.App .app; do bare $e; q "$D/$e"; start "a program right in a flagged $e" "$D/$e/app"; done
+for e in A.app.old .APP; do deep $e; q "$D/$e"; start "in Contents/MacOS of a flagged $e, no Info.plist" "$D/$e/Contents/MacOS/app"; done
+versions() { fresh; F_="$D/$1"; mkdir -p "$F_/Versions/A/Resources"; cp p "$F_/Versions/A/app"; echo '<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.juicebox.versions</string></dict></plist>' > "$F_/Versions/A/Resources/Info.plist"; }
+for e in A.framework A.old A; do versions $e; ln -s A "$F_/Versions/Current"; q "$F_"; start "in Versions/A of a flagged $e, with Versions/Current and its Info.plist" "$F_/Versions/A/app"; done
+versions A.framework; q "$F_"; start "the same without Versions/Current" "$F_/Versions/A/app"
+versions A.framework; ln -s Versions/A/Resources "$F_/Resources"; q "$F_"; start "the same with a link to its Resources instead" "$F_/Versions/A/app"
+versions A.framework; ln -s A "$F_/Versions/Current"; rm "$F_/Versions/A/Resources/Info.plist"; q "$F_"; start "the same with Versions/Current and no Info.plist" "$F_/Versions/A/app"
 wait; cat "$W"/said.*
